@@ -1,0 +1,37 @@
+[gd_scene load_steps=9 format=3 uid="uid://bastrosolworld01"]
+
+[ext_resource type="PackedScene" uid="uid://bastrosolplayer01" path="res://scenes/player/player.tscn" id="1_player"]
+[ext_resource type="PackedScene" path="res://scenes/ui/hud.tscn" id="2_hud"]
+[ext_resource type="Script" path="res://scripts/world/terrain_setup.gd" id="3_setup"]
+[ext_resource type="Script" path="res://scripts/world/sky_rig.gd" id="4_sky"]
+[ext_resource type="Script" path="res://scripts/world/environment_sim.gd" id="5_env"]
+[ext_resource type="Script" path="res://scripts/survival/survival_stats.gd" id="6_stats"]
+[ext_resource type="Script" path="res://scripts/inventory/inventory.gd" id="7_inv"]
+[ext_resource type="Script" path="res://scripts/grox/grox_ai.gd" id="8_grox"]
+
+[node name="World" type="Node3D"]
+
+[node name="VoxelTerrain" type="VoxelTerrain" parent="." groups=["voxel_terrain"]]
+
+[node name="TerrainSetup" type="Node" parent="VoxelTerrain"]
+script = ExtResource("3_setup")
+
+[node name="Player" parent="." instance=ExtResource("1_player")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 90, 0)
+
+[node name="SkyRig" type="Node3D" parent="."]
+script = ExtResource("4_sky")
+
+[node name="EnvironmentSim" type="Node" parent="."]
+script = ExtResource("5_env")
+
+[node name="SurvivalStats" type="Node" parent="."]
+script = ExtResource("6_stats")
+
+[node name="Inventory" type="Node" parent="."]
+script = ExtResource("7_inv")
+
+[node name="Grox" type="Node" parent="."]
+script = ExtResource("8_grox")
+
+[node name="HUD" parent="." instance=ExtResource("2_hud")]
