@@ -24,6 +24,7 @@ const COLOR_MUTED := Color(0.52, 0.56, 0.54, 1)
 @onready var _dose_readout: Label = $"%DoseReadout"
 @onready var _exposure_label: Label = $"%ExposureLabel"
 @onready var _core_label: Label = $"%CoreLabel"
+@onready var _damage_label: Label = $"%DamageSourcesLabel"
 @onready var _grox_log: Label = $"%GroxLog"
 @onready var _inventory_panel: PanelContainer = $"%InventoryPanel"
 @onready var _inventory_list: VBoxContainer = $"%InventoryList"
@@ -52,7 +53,6 @@ var _dead := false
 
 func _ready() -> void:
 	# Escape is read here while the tree is running and while it is paused.
-	# Survival, sky, and the player stay pausable.
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_pause_overlay.process_mode = Node.PROCESS_MODE_WHEN_PAUSED
 	_cache_slots()
@@ -60,6 +60,7 @@ func _ready() -> void:
 	_inventory_panel.visible = false
 	_death_overlay.visible = false
 	_pause_overlay.visible = false
+	_damage_label.visible = false
 	_crosshair.visible = true
 	_rads_bar.max_value = RADS_BAR_MAX
 	_resume_button.pressed.connect(_on_resume_pressed)
@@ -79,19 +80,37 @@ func _ready() -> void:
 func _input(event: InputEvent) -> void:
 	if _is_escape(event):
 		if not _dead:
-			_set_paused(not _paused)
-		get_viewport().set_input_as_handled()
+			if _inventory_open and not _paused:
+				_set_inventory_open(false)
+			else:
+				_set_paused(not _paused)
+		_handle_input()
 		return
 	if _dead:
 		if _is_restart_key(event):
-			get_tree().change_scene_to_file("res://scenes/restart.tscn")
-			get_viewport().set_input_as_handled()
+			_restart_world()
 		return
 	if _paused:
 		return
 	if event.is_action_pressed("toggle_inventory"):
 		_set_inventory_open(not _inventory_open)
-		get_viewport().set_input_as_handled()
+		_handle_input()
+
+
+func _restart_world() -> void:
+	var tree := get_tree()
+	if tree == null:
+		return
+	tree.call_deferred(&"change_scene_to_file", "res://scenes/restart.tscn")
+
+
+func _handle_input() -> void:
+	if not is_inside_tree():
+		return
+	var viewport := get_viewport()
+	if viewport == null:
+		return
+	viewport.set_input_as_handled()
 
 
 func _cache_slots() -> void:
@@ -99,13 +118,13 @@ func _cache_slots() -> void:
 	for i in count:
 		var slot := _hotbar.get_child(i) as PanelContainer
 		_slot_panels.append(slot)
+		var number := slot.get_node("Number") as Label
+		number.text = str(i + 1)
 		_slot_swatches.append(slot.get_node("Box/Swatch") as ColorRect)
 		var name_label := slot.get_node("Box/Initials") as Label
 		name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		name_label.clip_text = true
-		name_label.add_theme_font_size_override("font_size", 11)
-		name_label.add_theme_color_override("font_color", COLOR_READOUT)
 		_slot_names.append(name_label)
 		_slot_counts.append(slot.get_node("Box/Count") as Label)
 		slot.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -118,11 +137,10 @@ func _prepare_slot_styles() -> void:
 		return
 	var base := _slot_panels[0].get_theme_stylebox("panel")
 	if base is StyleBoxFlat:
-		_slot_idle = base as StyleBoxFlat
-		_slot_hot = _slot_idle.duplicate() as StyleBoxFlat
+		_slot_idle = (base as StyleBoxFlat).duplicate() as StyleBoxFlat
 	else:
 		_slot_idle = _make_slot_style(Color(0.32, 0.34, 0.32, 0.7), Color(0.05, 0.06, 0.07, 0.82))
-		_slot_hot = _slot_idle.duplicate() as StyleBoxFlat
+	_slot_hot = _slot_idle.duplicate() as StyleBoxFlat
 	_slot_hot.bg_color = Color(0.16, 0.13, 0.08, 0.92)
 	_slot_hot.border_color = Color(0.9, 0.72, 0.36, 0.95)
 	_slot_hot.set_border_width_all(2)
@@ -145,8 +163,7 @@ func _connect_runtime() -> void:
 	var stats := _first_in_group("survival_stats")
 	if stats != null:
 		_stats = stats
-		if stats.has_signal("stats_changed") and not stats.is_connected("stats_changed", _on_stats_changed):
-			stats.connect("stats_changed", _on_stats_changed)
+		_listen(stats, "stats_changed", _on_stats_changed)
 		if stats.has_method("snapshot"):
 			var snap: Variant = stats.call("snapshot")
 			if snap is Dictionary:
@@ -154,17 +171,20 @@ func _connect_runtime() -> void:
 	var inventory := _first_in_group("inventory")
 	if inventory != null:
 		_inventory = inventory
-		if inventory.has_signal("changed") and not inventory.is_connected("changed", _on_inventory_changed):
-			inventory.connect("changed", _on_inventory_changed)
+		_listen(inventory, "changed", _on_inventory_changed)
 		_refresh_hotbar()
 		if _inventory_open:
 			_refresh_inventory_list()
 	var grox := _first_in_group("grox")
 	if grox != null:
 		_grox = grox
-		if grox.has_signal("spoke") and not grox.is_connected("spoke", _on_grox_spoke):
-			grox.connect("spoke", _on_grox_spoke)
+		_listen(grox, "spoke", _on_grox_spoke)
 		_refresh_grox()
+
+
+func _listen(node: Node, sig_name: String, callback: Callable) -> void:
+	if node.has_signal(sig_name) and not node.is_connected(sig_name, callback):
+		node.connect(sig_name, callback)
 
 
 func _connect_death() -> void:
@@ -201,12 +221,10 @@ func _apply_snapshot(snapshot: Dictionary) -> void:
 	var rads := float(snapshot.get("rads_per_sec", snapshot.get("radiation_field", 0.0)))
 	_rads_bar.value = clampf(rads, _rads_bar.min_value, _rads_bar.max_value)
 	_rads_readout.text = "%.1f" % rads
-	_rads_readout.add_theme_color_override(
-		"font_color",
-		COLOR_WARN if rads > RADS_WARN_ABOVE else COLOR_READOUT
-	)
+	_tint(_rads_readout, rads > RADS_WARN_ABOVE)
 	_set_meter(_dose_bar, _dose_readout, float(snapshot.get("radiation", 0.0)), true)
 	_apply_temperatures(snapshot)
+	_apply_damage_line(snapshot)
 	_apply_suit_line(float(snapshot.get("suit_integrity", 0.0)))
 
 
@@ -214,24 +232,32 @@ func _apply_temperatures(snapshot: Dictionary) -> void:
 	var exposure := float(snapshot.get("exposure_c", snapshot.get("temperature", 0.0)))
 	var core := float(snapshot.get("core_c", 0.0))
 	_exposure_label.text = "Exposure  %d°C" % int(round(exposure))
-	_exposure_label.add_theme_color_override(
-		"font_color",
-		COLOR_WARN if exposure < 0.0 or exposure > 30.0 else COLOR_READOUT
-	)
+	_tint(_exposure_label, exposure < 0.0 or exposure > 30.0)
 	_core_label.text = "Core  %d°C" % int(round(core))
-	_core_label.add_theme_color_override(
-		"font_color",
-		COLOR_WARN if core < 30.0 or core > 42.0 else COLOR_READOUT
-	)
+	_tint(_core_label, core < 30.0 or core > 42.0)
+
+
+func _apply_damage_line(snapshot: Dictionary) -> void:
+	var parts := _source_names(snapshot.get("damage_sources", []))
+	_damage_label.visible = not parts.is_empty()
+	_damage_label.text = ", ".join(parts)
+	_tint(_damage_label, true)
+
+
+func _source_names(raw: Variant) -> PackedStringArray:
+	var parts := PackedStringArray()
+	if raw is PackedStringArray:
+		return raw
+	if raw is Array:
+		for item in raw:
+			parts.append(str(item))
+	return parts
 
 
 func _apply_suit_line(integrity: float) -> void:
 	var clamped := clampf(integrity, 0.0, 100.0)
 	_suit_label.text = "Suit integrity %d%%" % int(round(clamped))
-	_suit_label.add_theme_color_override(
-		"font_color",
-		COLOR_WARN if clamped <= 50.0 else COLOR_READOUT
-	)
+	_tint(_suit_label, clamped <= 50.0)
 
 
 func _set_meter(bar: ProgressBar, readout: Label, value: float, warn_when_high: bool) -> void:
@@ -239,7 +265,11 @@ func _set_meter(bar: ProgressBar, readout: Label, value: float, warn_when_high: 
 	bar.value = clamped
 	readout.text = str(int(round(clamped)))
 	var warn := clamped >= 40.0 if warn_when_high else clamped <= 15.0
-	readout.add_theme_color_override("font_color", COLOR_WARN if warn else COLOR_READOUT)
+	_tint(readout, warn)
+
+
+func _tint(label: Label, warn: bool) -> void:
+	label.add_theme_color_override("font_color", COLOR_WARN if warn else COLOR_READOUT)
 
 
 func _on_inventory_changed() -> void:
@@ -257,16 +287,15 @@ func _refresh_hotbar() -> void:
 		selected_index = int(_inventory.call("selected_slot"))
 	var amounts: Dictionary = _inventory.call("amounts_dict")
 	for i in _slot_panels.size():
-		var id := 0
-		if i < ids.size():
-			id = int(ids[i])
+		var id := int(ids[i]) if i < ids.size() else 0
 		if id != 0:
 			_slot_names[i].text = MaterialDB.display_name(id)
-			_slot_counts[i].text = str(_amount_of(amounts, id))
+			var amount := _amount_of(amounts, id)
+			_slot_counts[i].text = str(amount) if amount > 0 else ""
 			_slot_swatches[i].color = MaterialDB.color_of(id)
 		else:
 			_slot_names[i].text = ""
-			_slot_counts[i].text = "0"
+			_slot_counts[i].text = ""
 			_slot_swatches[i].color = Color(0, 0, 0, 0)
 		var style := _slot_hot if i == selected_index else _slot_idle
 		if style != null:
@@ -278,10 +307,16 @@ func _on_slot_gui_input(event: InputEvent, index: int) -> void:
 		return
 	if event is InputEventMouseButton:
 		var mouse := event as InputEventMouseButton
-		if mouse.pressed and mouse.button_index == MOUSE_BUTTON_LEFT:
+		if not mouse.pressed:
+			return
+		if mouse.button_index == MOUSE_BUTTON_LEFT:
 			_inventory.call("select_hotbar", index)
 			_refresh_hotbar()
-			get_viewport().set_input_as_handled()
+			_handle_input()
+		elif mouse.button_index == MOUSE_BUTTON_RIGHT:
+			_inventory.call("clear_hotbar_slot", index)
+			_refresh_hotbar()
+			_handle_input()
 
 
 func _can_drop_on_slot(_at: Vector2, data: Variant) -> bool:
@@ -410,10 +445,7 @@ func _refresh_grox() -> void:
 		for item in raw:
 			lines.append(str(item))
 	_grox_log.text = "\n".join(lines)
-	if lines.is_empty():
-		_last_grox_label.text = ""
-	else:
-		_last_grox_label.text = lines[lines.size() - 1]
+	_last_grox_label.text = "" if lines.is_empty() else lines[lines.size() - 1]
 
 
 func _on_player_died() -> void:
@@ -449,10 +481,7 @@ func _set_paused(pause_on: bool) -> void:
 	_crosshair.visible = not _inventory_open
 	_hotbar.z_index = 2 if _inventory_open else 0
 	_set_player_input_locked(_inventory_open)
-	if _inventory_open:
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	else:
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if _inventory_open else Input.MOUSE_MODE_CAPTURED
 
 
 func _on_resume_pressed() -> void:

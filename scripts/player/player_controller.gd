@@ -1,11 +1,10 @@
 extends CharacterBody3D
 
-## First-person body. Gravity comes from project settings (2.2).
+## First-person body. Gravity comes from project settings (2.2), not balance.cfg.
+## Jump and the fall-damage threshold are read from balance.cfg.
 ## Feet are the bottom of the capsule; the body origin is the capsule center.
 
 const MOVE_SPEED: float = 5.0
-const JUMP_VELOCITY: float = 3.2
-const IMPACT_SPEED: float = 9.0
 const MOUSE_SENSITIVITY: float = 0.0025
 const PITCH_LIMIT_DEG: float = 89.0
 const SPAWN_CLEARANCE: float = 2.0
@@ -75,7 +74,7 @@ func _physics_process(delta: float) -> void:
 
 	var can_control := alive and not _input_locked
 	if can_control and Input.is_action_just_pressed(&"jump") and is_on_floor():
-		velocity.y = JUMP_VELOCITY
+		velocity.y = Balance.jump_velocity
 
 	var wish := Vector3.ZERO
 	if can_control:
@@ -123,7 +122,7 @@ func _clear_fall_tracking() -> void:
 
 
 func _apply_fall_impact(speed: float) -> void:
-	if speed <= IMPACT_SPEED:
+	if speed <= Balance.fall_speed_threshold:
 		return
 	var stats: Node = get_tree().get_first_node_in_group(&"survival_stats")
 	if stats != null and stats.has_method(&"apply_impact"):

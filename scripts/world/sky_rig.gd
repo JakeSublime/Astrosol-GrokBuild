@@ -1,13 +1,8 @@
 extends Node3D
 ## Sun, gas giant, and starfield. Keep this node at the world origin.
 ## Directions are in world space. The rig is not parented to the camera.
+## Day length, periods, and light energies live in balance.cfg.
 
-const DAY_LENGTH := 480.0
-const GIANT_PERIOD := 1200.0
-## 480 and 1200 share a 2400s cycle, so wrapping the clock keeps both phases exact.
-const CLOCK_CYCLE := 2400.0
-const SUN_START_ELEV_DEG := -6.0
-const SUN_DAY_ENERGY := 1.1
 ## Full strength once the body is clearly up; zero this far below the horizon.
 const SUN_CLEAR_ELEV_DEG := 4.0
 const TWILIGHT_DEPTH_DEG := 8.0
@@ -19,11 +14,11 @@ const SHADOW_NORMAL_BIAS := 2.0
 const GIANT_RADIUS := 40.0
 const GIANT_DISTANCE := 400.0
 const GIANT_TILT_DEG := 25.0
-const GIANT_LIGHT_ENERGY := 0.30
 ## t=0 is about +10° on the western horizon. Angle increases, so the giant sets.
 const GIANT_PHASE := -10.0 * PI / 180.0
 
 var _elapsed: float = 0.0
+var _clock_cycle: float = 2400.0
 var _sun_dir: Vector3 = Vector3.RIGHT
 var _giant_offset: Vector3 = Vector3.UP
 var _was_day: bool = false
@@ -33,6 +28,7 @@ var _giant: MeshInstance3D
 
 func _ready() -> void:
 	add_to_group(&"sky_rig")
+	_clock_cycle = _shared_cycle()
 	_build_sun()
 	_build_gas_giant()
 	_build_stars()
@@ -41,7 +37,7 @@ func _ready() -> void:
 	_was_day = is_day()
 
 func _process(delta: float) -> void:
-	_elapsed = fposmod(_elapsed + delta, CLOCK_CYCLE)
+	_elapsed = fposmod(_elapsed + delta, _clock_cycle)
 	_apply_bodies()
 	var day_now := is_day()
 	if day_now == _was_day:
@@ -70,47 +66,27 @@ func _build_sun() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.name = "Sun"
 	sun.light_color = Color(1.0, 0.94, 0.82)
-	sun.light_energy = SUN_DAY_ENERGY
+	sun.light_energy = Balance.sun_light_energy
 	_configure_shadows(sun)
 	add_child(sun)
 	_sun = sun
-
-	var sphere := SphereMesh.new()
-	sphere.radius = SUN_DISC_RADIUS
-	sphere.height = SUN_DISC_RADIUS * 2.0
-	sphere.radial_segments = 24
-	sphere.rings = 12
-
-	var material := StandardMaterial3D.new()
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.albedo_color = Color(1.0, 0.95, 0.82)
 
 	# Sits on the light's +Z, which is the direction toward the sun.
 	# The light itself shines along -Z. The mesh is not a light and has no collision.
 	var disc := MeshInstance3D.new()
 	disc.name = "SunDisc"
-	disc.mesh = sphere
-	disc.material_override = material
+	disc.mesh = _sphere(SUN_DISC_RADIUS, 24, 12)
+	disc.material_override = _unshaded(Color(1.0, 0.95, 0.82))
 	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	disc.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	disc.position = Vector3(0.0, 0.0, SUN_DISTANCE)
 	sun.add_child(disc)
 
 func _build_gas_giant() -> void:
-	var sphere := SphereMesh.new()
-	sphere.radius = GIANT_RADIUS
-	sphere.height = GIANT_RADIUS * 2.0
-	sphere.radial_segments = 32
-	sphere.rings = 16
-
-	var material := StandardMaterial3D.new()
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.albedo_color = Color(0.35, 0.75, 0.55)
-
 	var giant := MeshInstance3D.new()
 	giant.name = "GasGiant"
-	giant.mesh = sphere
-	giant.material_override = material
+	giant.mesh = _sphere(GIANT_RADIUS, 32, 16)
+	giant.material_override = _unshaded(Color(0.35, 0.75, 0.55))
 	giant.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	giant.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	add_child(giant)
@@ -119,7 +95,7 @@ func _build_gas_giant() -> void:
 	var light := DirectionalLight3D.new()
 	light.name = "GasGiantLight"
 	light.light_color = Color(0.40, 0.82, 0.58)
-	light.light_energy = GIANT_LIGHT_ENERGY
+	light.light_energy = Balance.giant_light_energy
 	_configure_shadows(light)
 	add_child(light)
 	_giant_light = light
@@ -137,7 +113,7 @@ func _build_stars() -> void:
 	environment.sky = sky
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	environment.ambient_light_color = Color(0.18, 0.22, 0.34)
-	environment.ambient_light_energy = 0.03
+	environment.ambient_light_energy = Balance.ambient_energy
 	environment.ambient_light_sky_contribution = 0.0
 
 	var world_env := WorldEnvironment.new()
@@ -166,16 +142,19 @@ func _make_star_texture() -> ImageTexture:
 	return ImageTexture.create_from_image(image)
 
 func _apply_bodies() -> void:
-	var sun_angle := deg_to_rad(SUN_START_ELEV_DEG) + TAU * (_elapsed / DAY_LENGTH)
+	var day_length := maxf(Balance.day_length, 0.001)
+	var sun_angle := deg_to_rad(Balance.sun_start_elevation) + TAU * (_elapsed / day_length)
 	# Eastern horizon is +X. Negative elevation sits just under that horizon.
 	_sun_dir = Vector3(cos(sun_angle), sin(sun_angle), 0.0).normalized()
-	_orient_light(_sun, _sun_dir)
-	_sun.light_energy = SUN_DAY_ENERGY * _horizon_gain(sun_elevation_degrees())
+	_drive_light(_sun, _sun_dir, Balance.sun_light_energy)
 
 	_giant_offset = _gas_giant_offset(_elapsed)
 	_giant.global_position = _giant_offset
-	_orient_light(_giant_light, gas_giant_direction())
-	_giant_light.light_energy = GIANT_LIGHT_ENERGY * _horizon_gain(gas_giant_elevation_degrees())
+	_drive_light(_giant_light, gas_giant_direction(), Balance.giant_light_energy)
+
+func _drive_light(light: DirectionalLight3D, direction: Vector3, full_energy: float) -> void:
+	_orient_light(light, direction)
+	light.light_energy = full_energy * _horizon_gain(_elevation_degrees(direction))
 
 func _horizon_gain(elev_deg: float) -> float:
 	if elev_deg >= SUN_CLEAR_ELEV_DEG:
@@ -185,6 +164,20 @@ func _horizon_gain(elev_deg: float) -> float:
 	var span := SUN_CLEAR_ELEV_DEG + TWILIGHT_DEPTH_DEG
 	var t := clampf((elev_deg + TWILIGHT_DEPTH_DEG) / span, 0.0, 1.0)
 	return t * t * (3.0 - 2.0 * t)
+
+func _sphere(radius: float, radial_segments: int, rings: int) -> SphereMesh:
+	var sphere := SphereMesh.new()
+	sphere.radius = radius
+	sphere.height = radius * 2.0
+	sphere.radial_segments = radial_segments
+	sphere.rings = rings
+	return sphere
+
+func _unshaded(color: Color) -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.albedo_color = color
+	return material
 
 func _configure_shadows(light: DirectionalLight3D) -> void:
 	light.shadow_enabled = true
@@ -212,13 +205,29 @@ func _gas_giant_offset(elapsed: float) -> Vector3:
 		u = axis.cross(Vector3.RIGHT)
 	u = u.normalized()
 	var v := axis.cross(u).normalized()
-	var angle := GIANT_PHASE + TAU * (elapsed / GIANT_PERIOD)
+	var period := maxf(Balance.giant_period, 0.001)
+	var angle := GIANT_PHASE + TAU * (elapsed / period)
 	return (u * cos(angle) + v * sin(angle)) * GIANT_DISTANCE
 
 func _elevation_degrees(direction: Vector3) -> float:
 	if direction.length_squared() < 0.000001:
 		return 0.0
 	return rad_to_deg(asin(clampf(direction.normalized().y, -1.0, 1.0)))
+
+func _shared_cycle() -> float:
+	# Wrapping on a common multiple keeps both orbital phases exact.
+	var day := maxi(1, roundi(Balance.day_length))
+	var giant := maxi(1, roundi(Balance.giant_period))
+	return float(day / _gcd(day, giant) * giant)
+
+func _gcd(a: int, b: int) -> int:
+	var x := absi(a)
+	var y := absi(b)
+	while y != 0:
+		var next := x % y
+		x = y
+		y = next
+	return maxi(1, x)
 
 func _emit_day_night(day: bool) -> void:
 	var events := get_node_or_null(^"/root/GameEvents")

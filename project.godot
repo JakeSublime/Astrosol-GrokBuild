@@ -22,6 +22,7 @@ config/features=PackedStringArray("4.8", "Forward Plus")
 
 MaterialDB="*res://scripts/autoload/material_db.gd"
 GameEvents="*res://scripts/autoload/game_events.gd"
+Balance="*res://scripts/autoload/balance.gd"
 
 [display]
 

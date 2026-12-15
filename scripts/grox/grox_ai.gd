@@ -11,6 +11,13 @@ const MINE_WINDOW_SEC := 30.0
 const MINE_COOLDOWN_SEC := 60.0
 const STATUS_MIN_SEC := 45.0
 const STATUS_MAX_SEC := 70.0
+const NEED_WARN_BELOW := 25.0
+const NEED_WARN_CLEAR := 40.0
+const CORE_WARN_MARGIN := 1.5
+const CORE_WARN_RESET := 2.5
+const DOSE_WARN_GAP := 10.0
+const DOSE_WARN_RESET := 15.0
+const DAMAGE_CAUSES: PackedStringArray = ["Cold", "Heat", "Radiation", "Fall", "Hunger", "Thirst", "Oxygen"]
 
 var _status_lines: PackedStringArray = PackedStringArray([
 	"Status steady. Continue the current task.",
@@ -30,6 +37,15 @@ var _mine_lock_until: float = 0.0
 var _status_timer: Timer
 var _last_status_index: int = -1
 var _death_spoken: bool = false
+var _said_mine: bool = false
+var _said_place: bool = false
+var _said_ice: bool = false
+var _said_fall: bool = false
+var _said_shelter: bool = false
+var _said_sun: bool = false
+var _damage_latched: Dictionary = {}
+var _approach_latched: Dictionary = {}
+var _shelter_wait: float = 1.0
 
 
 func _ready() -> void:
@@ -40,6 +56,24 @@ func _ready() -> void:
 	# The handler must not emit booted, or this call would loop.
 	GameEvents.booted.emit()
 	_arm_status_timer()
+	call_deferred("_bind_stats")
+
+
+func _process(delta: float) -> void:
+	if _said_shelter:
+		return
+	_shelter_wait -= delta
+	if _shelter_wait > 0.0:
+		return
+	_shelter_wait = 0.5
+	if not _operator_is_alive():
+		return
+	var env := get_tree().get_first_node_in_group(&"environment_sim")
+	if env == null or not env.has_method(&"is_sheltered"):
+		return
+	if bool(env.call(&"is_sheltered")):
+		_said_shelter = true
+		_say("Shade or underground. Sky exposure is down.")
 
 
 func last_lines(max_count: int) -> PackedStringArray:
@@ -56,10 +90,19 @@ func _connect_game_events() -> void:
 	GameEvents.booted.connect(_on_booted)
 	GameEvents.material_discovered.connect(_on_material_discovered)
 	GameEvents.stat_critical.connect(_on_stat_critical)
-	GameEvents.radiation_high.connect(_on_radiation_high)
 	GameEvents.day_night_changed.connect(_on_day_night_changed)
 	GameEvents.player_died.connect(_on_player_died)
 	GameEvents.mined.connect(_on_mined)
+	GameEvents.block_placed.connect(_on_block_placed)
+	GameEvents.ice_processed.connect(_on_ice_processed)
+
+
+func _bind_stats() -> void:
+	var stats := get_tree().get_first_node_in_group(&"survival_stats")
+	if stats == null or not stats.has_signal(&"stats_changed"):
+		return
+	if not stats.is_connected(&"stats_changed", _on_stats):
+		stats.connect(&"stats_changed", _on_stats)
 
 
 func _on_booted() -> void:
@@ -101,16 +144,13 @@ func _on_stat_critical(stat_name: String, value: float) -> void:
 			_say("Critical reading. %s at %.2f." % [stat_name, value])
 
 
-func _on_radiation_high(level: float) -> void:
-	if not _operator_is_alive():
-		return
-	_say("Radiation is high (%.2f). Seek shade or dig." % level)
-
-
 func _on_day_night_changed(is_day: bool) -> void:
 	if not _operator_is_alive():
 		return
 	if is_day:
+		if not _said_sun:
+			_said_sun = true
+			_say("Sun clear of the horizon.")
 		_say("Daylight. Stellar radiation is up. Keep exposure short.")
 	else:
 		_say("Night. Radiation should ease. Surface work is safer.")
@@ -126,6 +166,9 @@ func _on_player_died() -> void:
 func _on_mined(_id: int) -> void:
 	if not _operator_is_alive():
 		return
+	if not _said_mine:
+		_said_mine = true
+		_say("First voxel mined.")
 	var now := _now_sec()
 	if now < _mine_lock_until:
 		return
@@ -140,6 +183,86 @@ func _on_mined(_id: int) -> void:
 		_say("Extended mining confirmed. Watch oxygen and suit heat.")
 		_mine_times.clear()
 		_mine_lock_until = now + MINE_COOLDOWN_SEC
+
+
+func _on_block_placed(_id: int) -> void:
+	if _said_place or not _operator_is_alive():
+		return
+	_said_place = true
+	_say("First block placed.")
+
+
+func _on_ice_processed() -> void:
+	if _said_ice or not _operator_is_alive():
+		return
+	_said_ice = true
+	_say("First ice processed.")
+
+
+func _on_stats(snapshot: Dictionary) -> void:
+	if not _operator_is_alive():
+		return
+	_watch_damage(snapshot)
+	_watch_approaches(snapshot)
+
+
+func _watch_damage(snapshot: Dictionary) -> void:
+	var active: Dictionary = {}
+	var raw: Variant = snapshot.get("damage_sources", [])
+	if raw is Array:
+		for item in raw:
+			active[str(item)] = true
+	for cause in DAMAGE_CAUSES:
+		var happening := bool(active.get(cause, false))
+		var latched := bool(_damage_latched.get(cause, false))
+		if happening:
+			if latched:
+				continue
+			_damage_latched[cause] = true
+			if cause == "Fall" and not _said_fall:
+				_said_fall = true
+				_say("First damaging fall.")
+			_say("%s." % cause)
+		elif latched:
+			_damage_latched[cause] = false
+
+
+func _watch_approaches(snapshot: Dictionary) -> void:
+	var core := float(snapshot.get("core_c", 37.0))
+	var safe_min := Balance.core_safe_min
+	var safe_max := Balance.core_safe_max
+	_approach(
+		"cold",
+		core <= safe_min + CORE_WARN_MARGIN and core > safe_min,
+		core >= safe_min + CORE_WARN_RESET,
+		"Cold nearing."
+	)
+	_approach(
+		"heat",
+		core >= safe_max - CORE_WARN_MARGIN and core < safe_max,
+		core <= safe_max - CORE_WARN_RESET,
+		"Heat nearing."
+	)
+	var dose := float(snapshot.get("radiation", 0.0))
+	var light_at := Balance.dose_light_at
+	_approach(
+		"radiation",
+		dose >= light_at - DOSE_WARN_GAP and dose < light_at,
+		dose <= light_at - DOSE_WARN_RESET,
+		"Radiation nearing."
+	)
+	_approach("hunger", float(snapshot.get("hunger", 100.0)) <= NEED_WARN_BELOW, float(snapshot.get("hunger", 100.0)) >= NEED_WARN_CLEAR, "Hunger nearing.")
+	_approach("thirst", float(snapshot.get("thirst", 100.0)) <= NEED_WARN_BELOW, float(snapshot.get("thirst", 100.0)) >= NEED_WARN_CLEAR, "Thirst nearing.")
+	_approach("oxygen", float(snapshot.get("oxygen", 100.0)) <= NEED_WARN_BELOW, float(snapshot.get("oxygen", 100.0)) >= NEED_WARN_CLEAR, "Oxygen nearing.")
+
+
+func _approach(key: String, entered: bool, receded: bool, line: String) -> void:
+	var latched := bool(_approach_latched.get(key, false))
+	if not latched and entered:
+		_approach_latched[key] = true
+		_say(line)
+	elif latched and receded:
+		_approach_latched[key] = false
 
 
 func _arm_status_timer() -> void:

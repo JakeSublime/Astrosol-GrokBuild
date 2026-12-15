@@ -4,6 +4,17 @@ Tested with Godot 4.8.stable.official (`C:\Users\Jacob\# Utilities\@@@LocalInsta
 
 ## What changed
 
+Balance, hotbar, and the restart crash:
+
+- `balance.cfg` at the project root, loaded by the `Balance` autoload. Sky, radiation, temperature, and body knobs are read from it. Gravity stays **2.2** in project settings.
+- Default core follow is `(exposure - core) * 0.0002` per second with suit insulation 0. A night spawn near -70°C stays above the 35°C cold line for at least 60 seconds (about 35.7°C). Full sun adds 0.50 dose per second, so dose is 30 after 60 seconds and reaches 50 in about 100 seconds.
+- Uraninite falls off with distance: `0.4 * (1 - distance / 6)`, summed, then capped at 2.
+- Hotbar slots are nine instances of `scenes/ui/hotbar_slot.tscn`: squares, faint 1–9, no zero counts. Right-click clears a shortcut. Scroll down moves the highlight right. Esc closes the inventory before it pauses.
+- While health drops, the HUD lists Cold, Heat, Radiation, Fall, Hunger, Thirst, or Oxygen. Grox says the same word when that cause starts, plus one-time lines for the first mine, place, ice process, damaging fall, shade, and sunrise.
+- Restart defers `res://scenes/restart.tscn` and does not call `set_input_as_handled` on the viewport.
+
+## What changed earlier
+
 Playtest fixes are integrated and were checked against each other. No missing methods, snapshot-key mismatches, HUD path errors, or restart-load failures showed up, and nothing in that pass needed a code change.
 
 - Gravity is 2.2. Jump impulse is 3.2 m/s. Landing faster than 9 m/s calls `apply_impact` (4 health per extra m/s). Esc is handled by the HUD, not the player.
@@ -34,15 +45,15 @@ The player snaps to the surface and waits there until ground collision exists. A
 1. Open the project in Godot 4.8 and press Play, or press New Game.
 2. WASD move, mouse look, Space jump.
 3. Left mouse mines the voxel you look at. Right mouse places the selected hotbar material.
-4. The hotbar starts blank. Press Tab, drag regolith or ice from the list onto a slot, then use 1–9 or the wheel to select it.
+4. The hotbar starts blank. Press Tab, drag regolith or ice from the list onto a slot, then use 1–9 or the wheel. Scroll down moves the highlight right. Right-click a slot to clear it. Empty slots show no count.
 5. E processes one ice from the backpack (oxygen and thirst), whether or not that ice is on the hotbar.
 6. Watch Rads/s versus Dose, and Exposure versus Core. Shade or a few blocks of cover should drop the body you blocked. Digging should pull exposure toward a milder underground temperature.
-7. Esc pauses. Needs and the sky should freeze until Resume or Esc. Quit to Menu returns to the title.
+7. Esc closes the inventory if it is open. Esc again pauses. Needs and the sky should freeze until Resume or Esc. Quit to Menu returns to the title.
 8. After death, R starts a fresh world. A normal jump should not hurt. A long drop (downward speed above 9 m/s) should.
 
 ## Known issues
 
-- At spawn the sun is still below the horizon, so exposure starts near -69°C. Core starts at 37°C and moves toward that cold at about 1°C per second, so health can tick from cold until the sun climbs or you get underground. Morning is close (a day is 480 seconds). Full sun then swings exposure hot, and core lags behind it.
+- At spawn the sun is still below the horizon, so exposure starts near -69°C. Core starts at 37°C and follows the gap slowly (`core_follow_rate` 0.0002), so a night at about -70°C stays above cold damage for at least a minute. The sun still rises on a 480 second day, and full sun later pulls core the other way just as slowly.
 - Dose damage is slow. The rate can read a few rads/s for a long time before dose reaches 50.
 - A hop is only about 2.3 m, so fall damage needs a real drop, not a jump.
 - View distance is intentionally short. Walking a long way streams new chunks; do not raise it until that stays smooth.
@@ -60,4 +71,4 @@ The player snaps to the surface and waits there until ground collision exists. A
 
 1. Install Godot 4.4.1 or newer (this slice was run on 4.8 stable) and keep `addons/zylann.voxel` in the project.
 2. Open the project and press Play, or press New Game on the main menu.
-3. Controls: WASD move, mouse look, Space jump, left mouse mine, right mouse place, 1–9 and wheel hotbar, E process ice, Tab inventory (drag onto the hotbar), Esc pause, R restart after death.
+3. Controls: WASD move, mouse look, Space jump, left mouse mine, right mouse place, 1–9 and wheel hotbar (scroll down moves right, right-click clears a slot), E process ice, Tab inventory (drag onto the hotbar), Esc closes inventory then pauses, R restart after death.

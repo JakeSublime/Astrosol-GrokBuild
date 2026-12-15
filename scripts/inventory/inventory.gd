@@ -1,20 +1,12 @@
 extends Node
 ## Voxel backpack. One stored unit equals one mined voxel. Air is never stored.
-## Hotbar slots start empty (id 0). Number keys and the wheel pick a slot.
+## Hotbar slots are shortcuts into this backpack, not a second stack.
 
 signal changed
 
 const AIR := 0
 const REGOLITH := 1
-const BASALT := 2
 const ICE := 3
-const IRON := 4
-const COPPER := 5
-const BAUXITE := 6
-const SILICA := 10
-const NICKEL := 11
-const ILMENITE := 9
-
 const HOTBAR_SIZE := 9
 
 var _counts: Dictionary[int, int] = {}
@@ -32,12 +24,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var wheel := (event as InputEventMouseButton).button_index
 		if wheel == MOUSE_BUTTON_WHEEL_UP:
-			_step_hotbar(1)
-			get_viewport().set_input_as_handled()
+			_step_hotbar(-1)
+			_mark_input_handled()
 			return
 		if wheel == MOUSE_BUTTON_WHEEL_DOWN:
-			_step_hotbar(-1)
-			get_viewport().set_input_as_handled()
+			_step_hotbar(1)
+			_mark_input_handled()
 			return
 	for slot in HOTBAR_SIZE:
 		var action_name := "slot_%d" % (slot + 1)
@@ -45,11 +37,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			continue
 		if event.is_action_pressed(action_name):
 			select_hotbar(slot)
-			get_viewport().set_input_as_handled()
+			_mark_input_handled()
 			return
 	if InputMap.has_action("process_ice") and event.is_action_pressed("process_ice"):
 		_process_ice()
-		get_viewport().set_input_as_handled()
+		_mark_input_handled()
 
 
 func add(id: int, amount: int) -> void:
@@ -74,13 +66,6 @@ func try_consume(id: int, amount: int) -> bool:
 		_blank_hotbar_slots(id)
 	changed.emit()
 	return true
-
-
-func clear_hotbar_if_empty(id: int) -> void:
-	if id == AIR or count(id) > 0:
-		return
-	if _blank_hotbar_slots(id):
-		changed.emit()
 
 
 func count(id: int) -> int:
@@ -122,6 +107,10 @@ func assign_hotbar(index: int, id: int) -> void:
 	changed.emit()
 
 
+func clear_hotbar_slot(index: int) -> void:
+	assign_hotbar(index, AIR)
+
+
 func hotbar_ids() -> Array:
 	return _hotbar.duplicate()
 
@@ -155,4 +144,14 @@ func _process_ice() -> void:
 	var stats := get_tree().get_first_node_in_group("survival_stats")
 	if stats != null and stats.has_method("restore_from_ice"):
 		stats.call("restore_from_ice")
+	var events := get_node_or_null(^"/root/GameEvents")
+	if events != null and events.has_signal(&"ice_processed"):
+		events.emit_signal(&"ice_processed")
 	changed.emit()
+
+
+func _mark_input_handled() -> void:
+	var viewport := get_viewport()
+	if viewport == null:
+		return
+	viewport.set_input_as_handled()

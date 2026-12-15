@@ -137,47 +137,42 @@ static func _pick3(x: int, y: int, z: int, a: int, b: int, c: int) -> int:
 static func _value_noise2(x: int, z: int, period: int) -> float:
 	var x0 := _floor_div(x, period)
 	var z0 := _floor_div(z, period)
-	var tx := _smooth(float(posmod(x, period)) / float(period))
-	var tz := _smooth(float(posmod(z, period)) / float(period))
-	var v00 := _unit2(x0, z0)
-	var v10 := _unit2(x0 + 1, z0)
-	var v01 := _unit2(x0, z0 + 1)
-	var v11 := _unit2(x0 + 1, z0 + 1)
-	return lerpf(lerpf(v00, v10, tx), lerpf(v01, v11, tx), tz)
+	return _bilinear(x0, z0, _fade_t(x, period), _fade_t(z, period))
 
 
 static func _noise3(x: int, y: int, z: int, period: int) -> float:
 	var x0 := _floor_div(x, period)
 	var y0 := _floor_div(y, period)
 	var z0 := _floor_div(z, period)
-	var tx := _smooth(float(posmod(x, period)) / float(period))
-	var ty := _smooth(float(posmod(y, period)) / float(period))
-	var tz := _smooth(float(posmod(z, period)) / float(period))
-	var c000 := _unit3(x0, y0, z0)
-	var c100 := _unit3(x0 + 1, y0, z0)
-	var c010 := _unit3(x0, y0 + 1, z0)
-	var c110 := _unit3(x0 + 1, y0 + 1, z0)
-	var c001 := _unit3(x0, y0, z0 + 1)
-	var c101 := _unit3(x0 + 1, y0, z0 + 1)
-	var c011 := _unit3(x0, y0 + 1, z0 + 1)
-	var c111 := _unit3(x0 + 1, y0 + 1, z0 + 1)
-	var x00 := lerpf(c000, c100, tx)
-	var x10 := lerpf(c010, c110, tx)
-	var x01 := lerpf(c001, c101, tx)
-	var x11 := lerpf(c011, c111, tx)
+	return _trilinear(x0, y0, z0, _fade_t(x, period), _fade_t(y, period), _fade_t(z, period))
+
+
+static func _bilinear(x0: int, z0: int, tx: float, tz: float) -> float:
+	var v00 := _unit(_hash2(x0, z0))
+	var v10 := _unit(_hash2(x0 + 1, z0))
+	var v01 := _unit(_hash2(x0, z0 + 1))
+	var v11 := _unit(_hash2(x0 + 1, z0 + 1))
+	return lerpf(lerpf(v00, v10, tx), lerpf(v01, v11, tx), tz)
+
+
+static func _trilinear(x0: int, y0: int, z0: int, tx: float, ty: float, tz: float) -> float:
+	var x00 := lerpf(_unit(_hash3(x0, y0, z0)), _unit(_hash3(x0 + 1, y0, z0)), tx)
+	var x10 := lerpf(_unit(_hash3(x0, y0 + 1, z0)), _unit(_hash3(x0 + 1, y0 + 1, z0)), tx)
+	var x01 := lerpf(_unit(_hash3(x0, y0, z0 + 1)), _unit(_hash3(x0 + 1, y0, z0 + 1)), tx)
+	var x11 := lerpf(_unit(_hash3(x0, y0 + 1, z0 + 1)), _unit(_hash3(x0 + 1, y0 + 1, z0 + 1)), tx)
 	return lerpf(lerpf(x00, x10, ty), lerpf(x01, x11, ty), tz)
+
+
+static func _fade_t(v: int, period: int) -> float:
+	return _smooth(float(posmod(v, period)) / float(period))
 
 
 static func _smooth(t: float) -> float:
 	return t * t * (3.0 - 2.0 * t)
 
 
-static func _unit2(x: int, z: int) -> float:
-	return float(_hash2(x, z) & 0xffff) / 65535.0
-
-
-static func _unit3(x: int, y: int, z: int) -> float:
-	return float(_hash3(x, y, z) & 0xffff) / 65535.0
+static func _unit(h: int) -> float:
+	return float(h & 0xffff) / 65535.0
 
 
 static func _hash2(x: int, z: int) -> int:

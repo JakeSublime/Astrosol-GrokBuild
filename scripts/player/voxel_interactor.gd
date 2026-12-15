@@ -75,6 +75,9 @@ func _place(tool: VoxelTool, hit: VoxelRaycastResult, player: CharacterBody3D) -
 	if not bool(inventory.call(&"try_consume", selected, 1)):
 		return false
 	tool.set_voxel(target, selected)
+	var events := get_node_or_null(^"/root/GameEvents")
+	if events != null and events.has_signal(&"block_placed"):
+		events.emit_signal(&"block_placed", selected)
 	return true
 
 

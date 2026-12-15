@@ -2,6 +2,8 @@
 
 [ext_resource type="Script" path="res://scripts/ui/hud.gd" id="1_hud"]
 
+[ext_resource type="PackedScene" path="res://scenes/ui/hotbar_slot.tscn" id="2_slot"]
+
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_panel"]
 content_margin_left = 12.0
 content_margin_top = 10.0
@@ -13,22 +15,6 @@ border_width_top = 1
 border_width_right = 1
 border_width_bottom = 1
 border_color = Color(0.42, 0.4, 0.34, 0.55)
-corner_radius_top_left = 2
-corner_radius_top_right = 2
-corner_radius_bottom_right = 2
-corner_radius_bottom_left = 2
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_slot"]
-content_margin_left = 4.0
-content_margin_top = 4.0
-content_margin_right = 4.0
-content_margin_bottom = 4.0
-bg_color = Color(0.05, 0.058, 0.066, 0.82)
-border_width_left = 1
-border_width_top = 1
-border_width_right = 1
-border_width_bottom = 1
-border_color = Color(0.32, 0.34, 0.32, 0.65)
 corner_radius_top_left = 2
 corner_radius_top_right = 2
 corner_radius_bottom_right = 2
@@ -196,7 +182,7 @@ anchors_preset = 2
 anchor_top = 1.0
 anchor_bottom = 1.0
 offset_left = 18.0
-offset_top = -252.0
+offset_top = -276.0
 offset_right = 372.0
 offset_bottom = -16.0
 mouse_filter = 2
@@ -451,6 +437,15 @@ theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
 theme_override_font_sizes/font_size = 14
 text = "Core  --°C"
 
+[node name="DamageSourcesLabel" type="Label" parent="VitalsPanel/Vitals"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.86, 0.55, 0.28, 1)
+theme_override_font_sizes/font_size = 14
+text = ""
+
 [node name="Hotbar" type="HBoxContainer" parent="."]
 unique_name_in_owner = true
 layout_mode = 3
@@ -459,382 +454,40 @@ anchor_left = 0.5
 anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
-offset_left = -290.0
-offset_top = -108.0
-offset_right = 290.0
+offset_left = -328.0
+offset_top = -84.0
+offset_right = 328.0
 offset_bottom = -16.0
 grow_horizontal = 2
 theme_override_constants/separation = 6
 alignment = 1
 
-[node name="Slot0" type="PanelContainer" parent="Hotbar"]
-custom_minimum_size = Vector2(54, 78)
+[node name="Slot1" parent="Hotbar" instance=ExtResource("2_slot")]
 layout_mode = 2
-theme_override_styles/panel = SubResource("StyleBoxFlat_slot")
 
-[node name="Box" type="VBoxContainer" parent="Hotbar/Slot0"]
+[node name="Slot2" parent="Hotbar" instance=ExtResource("2_slot")]
 layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 2
-alignment = 1
 
-[node name="Key" type="Label" parent="Hotbar/Slot0/Box"]
+[node name="Slot3" parent="Hotbar" instance=ExtResource("2_slot")]
 layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.45, 0.48, 0.46, 1)
-theme_override_font_sizes/font_size = 10
-text = "1"
-horizontal_alignment = 1
 
-[node name="Swatch" type="ColorRect" parent="Hotbar/Slot0/Box"]
-custom_minimum_size = Vector2(22, 8)
+[node name="Slot4" parent="Hotbar" instance=ExtResource("2_slot")]
 layout_mode = 2
-size_flags_horizontal = 4
-mouse_filter = 2
-color = Color(0, 0, 0, 0)
 
-[node name="Initials" type="Label" parent="Hotbar/Slot0/Box"]
+[node name="Slot5" parent="Hotbar" instance=ExtResource("2_slot")]
 layout_mode = 2
-mouse_filter = 2
-theme_override_font_sizes/font_size = 15
-text = ""
-horizontal_alignment = 1
 
-[node name="Count" type="Label" parent="Hotbar/Slot0/Box"]
+[node name="Slot6" parent="Hotbar" instance=ExtResource("2_slot")]
 layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.68, 0.72, 0.68, 1)
-theme_override_font_sizes/font_size = 12
-text = "0"
-horizontal_alignment = 1
 
-[node name="Slot1" type="PanelContainer" parent="Hotbar"]
-custom_minimum_size = Vector2(54, 78)
+[node name="Slot7" parent="Hotbar" instance=ExtResource("2_slot")]
 layout_mode = 2
-theme_override_styles/panel = SubResource("StyleBoxFlat_slot")
 
-[node name="Box" type="VBoxContainer" parent="Hotbar/Slot1"]
+[node name="Slot8" parent="Hotbar" instance=ExtResource("2_slot")]
 layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 2
-alignment = 1
 
-[node name="Key" type="Label" parent="Hotbar/Slot1/Box"]
+[node name="Slot9" parent="Hotbar" instance=ExtResource("2_slot")]
 layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.45, 0.48, 0.46, 1)
-theme_override_font_sizes/font_size = 10
-text = "2"
-horizontal_alignment = 1
-
-[node name="Swatch" type="ColorRect" parent="Hotbar/Slot1/Box"]
-custom_minimum_size = Vector2(22, 8)
-layout_mode = 2
-size_flags_horizontal = 4
-mouse_filter = 2
-color = Color(0, 0, 0, 0)
-
-[node name="Initials" type="Label" parent="Hotbar/Slot1/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_font_sizes/font_size = 15
-text = ""
-horizontal_alignment = 1
-
-[node name="Count" type="Label" parent="Hotbar/Slot1/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.68, 0.72, 0.68, 1)
-theme_override_font_sizes/font_size = 12
-text = "0"
-horizontal_alignment = 1
-
-[node name="Slot2" type="PanelContainer" parent="Hotbar"]
-custom_minimum_size = Vector2(54, 78)
-layout_mode = 2
-theme_override_styles/panel = SubResource("StyleBoxFlat_slot")
-
-[node name="Box" type="VBoxContainer" parent="Hotbar/Slot2"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 2
-alignment = 1
-
-[node name="Key" type="Label" parent="Hotbar/Slot2/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.45, 0.48, 0.46, 1)
-theme_override_font_sizes/font_size = 10
-text = "3"
-horizontal_alignment = 1
-
-[node name="Swatch" type="ColorRect" parent="Hotbar/Slot2/Box"]
-custom_minimum_size = Vector2(22, 8)
-layout_mode = 2
-size_flags_horizontal = 4
-mouse_filter = 2
-color = Color(0, 0, 0, 0)
-
-[node name="Initials" type="Label" parent="Hotbar/Slot2/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_font_sizes/font_size = 15
-text = ""
-horizontal_alignment = 1
-
-[node name="Count" type="Label" parent="Hotbar/Slot2/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.68, 0.72, 0.68, 1)
-theme_override_font_sizes/font_size = 12
-text = "0"
-horizontal_alignment = 1
-
-[node name="Slot3" type="PanelContainer" parent="Hotbar"]
-custom_minimum_size = Vector2(54, 78)
-layout_mode = 2
-theme_override_styles/panel = SubResource("StyleBoxFlat_slot")
-
-[node name="Box" type="VBoxContainer" parent="Hotbar/Slot3"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 2
-alignment = 1
-
-[node name="Key" type="Label" parent="Hotbar/Slot3/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.45, 0.48, 0.46, 1)
-theme_override_font_sizes/font_size = 10
-text = "4"
-horizontal_alignment = 1
-
-[node name="Swatch" type="ColorRect" parent="Hotbar/Slot3/Box"]
-custom_minimum_size = Vector2(22, 8)
-layout_mode = 2
-size_flags_horizontal = 4
-mouse_filter = 2
-color = Color(0, 0, 0, 0)
-
-[node name="Initials" type="Label" parent="Hotbar/Slot3/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_font_sizes/font_size = 15
-text = ""
-horizontal_alignment = 1
-
-[node name="Count" type="Label" parent="Hotbar/Slot3/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.68, 0.72, 0.68, 1)
-theme_override_font_sizes/font_size = 12
-text = "0"
-horizontal_alignment = 1
-
-[node name="Slot4" type="PanelContainer" parent="Hotbar"]
-custom_minimum_size = Vector2(54, 78)
-layout_mode = 2
-theme_override_styles/panel = SubResource("StyleBoxFlat_slot")
-
-[node name="Box" type="VBoxContainer" parent="Hotbar/Slot4"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 2
-alignment = 1
-
-[node name="Key" type="Label" parent="Hotbar/Slot4/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.45, 0.48, 0.46, 1)
-theme_override_font_sizes/font_size = 10
-text = "5"
-horizontal_alignment = 1
-
-[node name="Swatch" type="ColorRect" parent="Hotbar/Slot4/Box"]
-custom_minimum_size = Vector2(22, 8)
-layout_mode = 2
-size_flags_horizontal = 4
-mouse_filter = 2
-color = Color(0, 0, 0, 0)
-
-[node name="Initials" type="Label" parent="Hotbar/Slot4/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_font_sizes/font_size = 15
-text = ""
-horizontal_alignment = 1
-
-[node name="Count" type="Label" parent="Hotbar/Slot4/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.68, 0.72, 0.68, 1)
-theme_override_font_sizes/font_size = 12
-text = "0"
-horizontal_alignment = 1
-
-[node name="Slot5" type="PanelContainer" parent="Hotbar"]
-custom_minimum_size = Vector2(54, 78)
-layout_mode = 2
-theme_override_styles/panel = SubResource("StyleBoxFlat_slot")
-
-[node name="Box" type="VBoxContainer" parent="Hotbar/Slot5"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 2
-alignment = 1
-
-[node name="Key" type="Label" parent="Hotbar/Slot5/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.45, 0.48, 0.46, 1)
-theme_override_font_sizes/font_size = 10
-text = "6"
-horizontal_alignment = 1
-
-[node name="Swatch" type="ColorRect" parent="Hotbar/Slot5/Box"]
-custom_minimum_size = Vector2(22, 8)
-layout_mode = 2
-size_flags_horizontal = 4
-mouse_filter = 2
-color = Color(0, 0, 0, 0)
-
-[node name="Initials" type="Label" parent="Hotbar/Slot5/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_font_sizes/font_size = 15
-text = ""
-horizontal_alignment = 1
-
-[node name="Count" type="Label" parent="Hotbar/Slot5/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.68, 0.72, 0.68, 1)
-theme_override_font_sizes/font_size = 12
-text = "0"
-horizontal_alignment = 1
-
-[node name="Slot6" type="PanelContainer" parent="Hotbar"]
-custom_minimum_size = Vector2(54, 78)
-layout_mode = 2
-theme_override_styles/panel = SubResource("StyleBoxFlat_slot")
-
-[node name="Box" type="VBoxContainer" parent="Hotbar/Slot6"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 2
-alignment = 1
-
-[node name="Key" type="Label" parent="Hotbar/Slot6/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.45, 0.48, 0.46, 1)
-theme_override_font_sizes/font_size = 10
-text = "7"
-horizontal_alignment = 1
-
-[node name="Swatch" type="ColorRect" parent="Hotbar/Slot6/Box"]
-custom_minimum_size = Vector2(22, 8)
-layout_mode = 2
-size_flags_horizontal = 4
-mouse_filter = 2
-color = Color(0, 0, 0, 0)
-
-[node name="Initials" type="Label" parent="Hotbar/Slot6/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_font_sizes/font_size = 15
-text = ""
-horizontal_alignment = 1
-
-[node name="Count" type="Label" parent="Hotbar/Slot6/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.68, 0.72, 0.68, 1)
-theme_override_font_sizes/font_size = 12
-text = "0"
-horizontal_alignment = 1
-
-[node name="Slot7" type="PanelContainer" parent="Hotbar"]
-custom_minimum_size = Vector2(54, 78)
-layout_mode = 2
-theme_override_styles/panel = SubResource("StyleBoxFlat_slot")
-
-[node name="Box" type="VBoxContainer" parent="Hotbar/Slot7"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 2
-alignment = 1
-
-[node name="Key" type="Label" parent="Hotbar/Slot7/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.45, 0.48, 0.46, 1)
-theme_override_font_sizes/font_size = 10
-text = "8"
-horizontal_alignment = 1
-
-[node name="Swatch" type="ColorRect" parent="Hotbar/Slot7/Box"]
-custom_minimum_size = Vector2(22, 8)
-layout_mode = 2
-size_flags_horizontal = 4
-mouse_filter = 2
-color = Color(0, 0, 0, 0)
-
-[node name="Initials" type="Label" parent="Hotbar/Slot7/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_font_sizes/font_size = 15
-text = ""
-horizontal_alignment = 1
-
-[node name="Count" type="Label" parent="Hotbar/Slot7/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.68, 0.72, 0.68, 1)
-theme_override_font_sizes/font_size = 12
-text = "0"
-horizontal_alignment = 1
-
-[node name="Slot8" type="PanelContainer" parent="Hotbar"]
-custom_minimum_size = Vector2(54, 78)
-layout_mode = 2
-theme_override_styles/panel = SubResource("StyleBoxFlat_slot")
-
-[node name="Box" type="VBoxContainer" parent="Hotbar/Slot8"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 2
-alignment = 1
-
-[node name="Key" type="Label" parent="Hotbar/Slot8/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.45, 0.48, 0.46, 1)
-theme_override_font_sizes/font_size = 10
-text = "9"
-horizontal_alignment = 1
-
-[node name="Swatch" type="ColorRect" parent="Hotbar/Slot8/Box"]
-custom_minimum_size = Vector2(22, 8)
-layout_mode = 2
-size_flags_horizontal = 4
-mouse_filter = 2
-color = Color(0, 0, 0, 0)
-
-[node name="Initials" type="Label" parent="Hotbar/Slot8/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_font_sizes/font_size = 15
-text = ""
-horizontal_alignment = 1
-
-[node name="Count" type="Label" parent="Hotbar/Slot8/Box"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.68, 0.72, 0.68, 1)
-theme_override_font_sizes/font_size = 12
-text = "0"
-horizontal_alignment = 1
 
 [node name="GroxPanel" type="PanelContainer" parent="."]
 clip_contents = true
@@ -905,8 +558,9 @@ horizontal_alignment = 1
 layout_mode = 2
 theme_override_colors/font_color = Color(0.5, 0.54, 0.52, 1)
 theme_override_font_sizes/font_size = 12
-text = "Drag a material onto the hotbar. Tab to close."
+text = "Drag a material onto a slot. Right-click a slot to clear it. Esc or Tab closes this."
 horizontal_alignment = 1
+autowrap_mode = 3
 
 [node name="SuitIntegrityLabel" type="Label" parent="InventoryPanel/InventoryBox"]
 unique_name_in_owner = true

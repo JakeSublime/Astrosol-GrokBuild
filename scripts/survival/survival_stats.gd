@@ -1,38 +1,21 @@
 extends Node
 ## Suit needs. Most stats are 0..100. radiation is accumulated dose, not the sky rate.
 ## core_c is body temperature in Celsius. exposure_c comes from the environment.
+## Rates live in balance.cfg. Gravity does not.
 
 signal stats_changed(snapshot: Dictionary)
 
 const TICK_SEC := 1.0
 const MAX_CATCHUP := 5.0
-const HUNGER_DRAIN := 0.15
-const THIRST_DRAIN := 0.22
-const OXYGEN_DRAIN := 0.35
 const OXYGEN_SUIT_DRAIN := 0.25
 const SUIT_LEAK_BELOW := 50.0
-const DOSE_GAIN_PER_RAD := 0.35
-const DOSE_RECOVER_PER_SEC := 0.2
-const DOSE_LIGHT_AT := 50.0
-const DOSE_HEAVY_AT := 80.0
-const DOSE_LIGHT_DPS := 1.5
-const DOSE_HEAVY_DPS := 8.0
 const RAD_HIGH_AT := 40.0
 ## Rads/sec above this wears the suit. Shade is 0. Full sun is about 7.
 const SUIT_DEGRADE_ABOVE := 1.0
-const SUIT_DEGRADE_PER_SEC := 0.4
-const CORE_STEP_PER_SEC := 1.0
-const CORE_SAFE_MIN := 35.0
-const CORE_SAFE_MAX := 39.0
-const CORE_LIGHT_MIN := 30.0
-const CORE_LIGHT_MAX := 42.0
-const CORE_LIGHT_DPS := 1.5
-const CORE_HEAVY_DPS := 8.0
-const IMPACT_SAFE_SPEED := 9.0
-const IMPACT_DAMAGE_PER_MPS := 4.0
 const NEED_CRITICAL_BELOW := 15.0
 const STARVE_DAMAGE := 1.0
 const OXYGEN_DAMAGE := 4.0
+const CAUSES: PackedStringArray = ["Cold", "Heat", "Radiation", "Fall", "Hunger", "Thirst", "Oxygen"]
 
 var health: float = 100.0
 var hunger: float = 80.0
@@ -46,6 +29,8 @@ var _accum: float = 0.0
 var _dead: bool = false
 var _radiation_high: bool = false
 var _need_below: Dictionary = {}
+var _causes: Dictionary = {}
+var _report_fall: bool = false
 var _env: Node
 
 func _ready() -> void:
@@ -71,9 +56,11 @@ func restore_from_ice() -> void:
 	_emit_snapshot()
 
 func apply_impact(downward_speed: float) -> void:
-	if _dead or downward_speed <= IMPACT_SAFE_SPEED:
+	if _dead or downward_speed <= Balance.fall_speed_threshold:
 		return
-	health -= (downward_speed - IMPACT_SAFE_SPEED) * IMPACT_DAMAGE_PER_MPS
+	_causes.clear()
+	var excess := downward_speed - Balance.fall_speed_threshold
+	_hurt(excess * Balance.fall_damage_scale, "Fall")
 	health = clampf(health, 0.0, 100.0)
 	_watch_need("health", health)
 	_commit_death()
@@ -92,23 +79,27 @@ func snapshot() -> Dictionary:
 		"exposure_c": _env_float(&"exposure_celsius", core_c),
 		"core_c": core_c,
 		"radiation_field": rate,
+		"damage_sources": _cause_names(),
 	}
 
 func _tick() -> void:
-	hunger -= HUNGER_DRAIN
-	thirst -= THIRST_DRAIN
-	oxygen -= OXYGEN_DRAIN
+	_causes.clear()
+	hunger -= Balance.hunger_drain * TICK_SEC
+	thirst -= Balance.thirst_drain * TICK_SEC
+	oxygen -= Balance.oxygen_drain * TICK_SEC
 	if suit_integrity < SUIT_LEAK_BELOW:
-		oxygen -= OXYGEN_SUIT_DRAIN
+		oxygen -= OXYGEN_SUIT_DRAIN * TICK_SEC
 
 	var rate := _env_float(&"rads_per_sec", 0.0)
-	radiation += rate * DOSE_GAIN_PER_RAD
-	radiation -= DOSE_RECOVER_PER_SEC
+	var resist := clampf(Balance.suit_radiation_resistance, 0.0, 1.0)
+	radiation += rate * Balance.dose_gain_per_rad * (1.0 - resist) * TICK_SEC
+	radiation -= Balance.dose_recover_per_sec * TICK_SEC
 	if rate > SUIT_DEGRADE_ABOVE:
-		suit_integrity -= SUIT_DEGRADE_PER_SEC
+		suit_integrity -= Balance.suit_integrity_loss_rate * TICK_SEC
 
 	var exposure := _env_float(&"exposure_celsius", core_c)
-	core_c = move_toward(core_c, exposure, CORE_STEP_PER_SEC)
+	var insulation := clampf(Balance.suit_thermal_insulation, 0.0, 1.0)
+	core_c += (exposure - core_c) * Balance.core_follow_rate * (1.0 - insulation) * TICK_SEC
 
 	hunger = clampf(hunger, 0.0, 100.0)
 	thirst = clampf(thirst, 0.0, 100.0)
@@ -116,14 +107,18 @@ func _tick() -> void:
 	radiation = clampf(radiation, 0.0, 100.0)
 	suit_integrity = clampf(suit_integrity, 0.0, 100.0)
 
-	if hunger <= 0.0:
-		health -= STARVE_DAMAGE
-	if thirst <= 0.0:
-		health -= STARVE_DAMAGE
-	if oxygen <= 0.0:
-		health -= OXYGEN_DAMAGE
-	health -= _radiation_damage()
-	health -= _core_damage()
+	_hurt_if(hunger <= 0.0, STARVE_DAMAGE, "Hunger")
+	_hurt_if(thirst <= 0.0, STARVE_DAMAGE, "Thirst")
+	_hurt_if(oxygen <= 0.0, OXYGEN_DAMAGE, "Oxygen")
+	_hurt(_tier_damage(radiation, radiation < Balance.dose_light_at, radiation <= Balance.dose_heavy_at, Balance.dose_light_dps, Balance.dose_heavy_dps), "Radiation")
+	var thermal := _tier_damage(
+		core_c,
+		core_c >= Balance.core_safe_min and core_c <= Balance.core_safe_max,
+		core_c >= Balance.core_heavy_min and core_c <= Balance.core_heavy_max,
+		Balance.thermal_light_dps,
+		Balance.thermal_heavy_dps
+	)
+	_hurt(thermal, "Cold" if core_c < Balance.core_safe_min else "Heat")
 	health = clampf(health, 0.0, 100.0)
 
 	_watch_need("hunger", hunger)
@@ -133,22 +128,34 @@ func _tick() -> void:
 	_watch_need("suit_integrity", suit_integrity)
 	_watch_radiation()
 	_commit_death()
-
 	_emit_snapshot()
+	_report_fall = false
 
-func _radiation_damage() -> float:
-	if radiation < DOSE_LIGHT_AT:
-		return 0.0
-	if radiation <= DOSE_HEAVY_AT:
-		return DOSE_LIGHT_DPS
-	return DOSE_HEAVY_DPS
+func _hurt_if(active: bool, amount: float, cause: String) -> void:
+	if active:
+		_hurt(amount, cause)
 
-func _core_damage() -> float:
-	if core_c >= CORE_SAFE_MIN and core_c <= CORE_SAFE_MAX:
+func _hurt(amount: float, cause: String) -> void:
+	if _dead or amount <= 0.0:
+		return
+	health -= amount
+	_causes[cause] = true
+	if cause == "Fall":
+		_report_fall = true
+
+func _tier_damage(value: float, in_safe: bool, in_light: bool, light_dps: float, heavy_dps: float) -> float:
+	if in_safe:
 		return 0.0
-	if core_c >= CORE_LIGHT_MIN and core_c <= CORE_LIGHT_MAX:
-		return CORE_LIGHT_DPS
-	return CORE_HEAVY_DPS
+	if in_light:
+		return light_dps
+	return heavy_dps
+
+func _cause_names() -> Array:
+	var names: Array = []
+	for cause in CAUSES:
+		if bool(_causes.get(cause, false)) or (cause == "Fall" and _report_fall):
+			names.append(cause)
+	return names
 
 func _commit_death() -> void:
 	if health > 0.0 or _dead:

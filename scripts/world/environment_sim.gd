@@ -1,24 +1,13 @@
 extends Node
 ## Radiation rate and air temperature from the sky rig, the body, and nearby voxels.
 ## Sky occlusion is two cached rays. Uraninite is the only source that ignores the sky.
+## Rates live in balance.cfg.
 
-const SUN_RADS := 7.0
-const GIANT_RADS := 2.3
-const HORIZON_CLEAR_DEG := 8.0
 const URANINITE_ID := 8
 const AIR_ID := 0
-const ORE_RADIUS := 6
-const ORE_PER_BLOCK := 0.4
-const ORE_CAP := 2.0
 const OCCLUSION_DISTANCE := 64.0
 const SAMPLE_INTERVAL := 0.25
-const NIGHT_C := -80.0
-const SUNLIT_C := 70.0
-const GIANT_HEAT_C := 12.0
-const REGULATED_C := 5.0
-const BURY_BLOCKS := 6.0
 const ALTITUDE_BLOCKS := 20.0
-const ALTITUDE_FLOOR_C := -110.0
 const FEET_FALLBACK := 0.9
 
 var _ore_spike: float = 0.0
@@ -41,26 +30,22 @@ func _process(delta: float) -> void:
 	_refresh_samples()
 
 func rads_per_sec() -> float:
-	return SUN_RADS * _sun_gain() + GIANT_RADS * _giant_gain() + _ore_spike
-
-func radiation_field() -> float:
-	return rads_per_sec()
+	return Balance.sun_rads * _sky_gain(_sun_blocked, &"sun_elevation_degrees") + Balance.giant_rads * _sky_gain(_giant_blocked, &"gas_giant_elevation_degrees") + _ore_spike
 
 func exposure_celsius() -> float:
-	var exposure := lerpf(NIGHT_C, SUNLIT_C, _sun_gain()) + GIANT_HEAT_C * _giant_gain()
+	var exposure := lerpf(Balance.night_c, Balance.sunlit_c, _sky_gain(_sun_blocked, &"sun_elevation_degrees"))
+	exposure += Balance.giant_warmth * _sky_gain(_giant_blocked, &"gas_giant_elevation_degrees")
 	var player := _player_body()
 	if player == null:
 		return exposure
 	var local := _terrain_local(_feet_world(player))
 	var above := local.y - _surface_y(local)
 	if above >= 0.0:
-		var climb := smoothstep(0.0, ALTITUDE_BLOCKS, above)
-		return lerpf(exposure, ALTITUDE_FLOOR_C, climb)
-	var bury := clampf(-above / BURY_BLOCKS, 0.0, 1.0)
-	return lerpf(exposure, REGULATED_C, bury)
-
-func temperature_target() -> float:
-	return exposure_celsius()
+		return lerpf(exposure, Balance.altitude_floor_c, smoothstep(0.0, ALTITUDE_BLOCKS, above))
+	var depth := Balance.underground_depth
+	if depth <= 0.0:
+		return Balance.underground_c
+	return lerpf(exposure, Balance.underground_c, clampf(-above / depth, 0.0, 1.0))
 
 func underground() -> bool:
 	var player := _player_body()
@@ -68,6 +53,15 @@ func underground() -> bool:
 		return false
 	var local := _terrain_local(_feet_world(player))
 	return local.y < _surface_y(local) - 0.05
+
+## Terrain shade while the sun is up, or any time the body is under the surface.
+## Night itself is not shade: the sun is simply down.
+func is_sheltered() -> bool:
+	if underground():
+		return true
+	if _sky_float(&"sun_elevation_degrees") <= 0.0:
+		return false
+	return _sun_blocked
 
 func _refresh_samples() -> void:
 	_refresh_occlusion()
@@ -77,22 +71,18 @@ func _refresh_occlusion() -> void:
 	_sun_blocked = _ray_hits_solid(_body_direction(&"sun_direction", &"sun_elevation_degrees"))
 	_giant_blocked = _ray_hits_solid(_body_direction(&"gas_giant_direction", &"gas_giant_elevation_degrees"))
 
-func _sun_gain() -> float:
-	if _sun_blocked:
+func _sky_gain(blocked: bool, elevation_method: StringName) -> float:
+	if blocked:
 		return 0.0
-	return _horizon_factor(_sky_float(&"sun_elevation_degrees"))
-
-func _giant_gain() -> float:
-	if _giant_blocked:
-		return 0.0
-	return _horizon_factor(_sky_float(&"gas_giant_elevation_degrees"))
+	return _horizon_factor(_sky_float(elevation_method))
 
 func _horizon_factor(elevation_deg: float) -> float:
 	if elevation_deg <= 0.0:
 		return 0.0
-	if elevation_deg >= HORIZON_CLEAR_DEG:
+	var ramp := Balance.horizon_ramp_deg
+	if ramp <= 0.0 or elevation_deg >= ramp:
 		return 1.0
-	return smoothstep(0.0, HORIZON_CLEAR_DEG, elevation_deg)
+	return smoothstep(0.0, ramp, elevation_deg)
 
 func _ray_hits_solid(direction: Vector3) -> bool:
 	if direction.length_squared() < 0.000001:
@@ -111,19 +101,25 @@ func _measure_ore_spike() -> float:
 	var tool := _voxel_tool()
 	if player == null or tool == null:
 		return 0.0
+	var max_distance := Balance.uraninite_max_distance
+	var max_rads := Balance.uraninite_max_rads
+	var cap := Balance.uraninite_cap
+	if max_distance <= 0.0 or max_rads <= 0.0 or cap <= 0.0:
+		return 0.0
 	var origin := _world_to_voxel(_terrain_node(), _chest_world(player))
-	var radius_sq := ORE_RADIUS * ORE_RADIUS
+	var radius := int(ceil(max_distance))
 	var spike := 0.0
-	for y in range(-ORE_RADIUS, ORE_RADIUS + 1):
-		for x in range(-ORE_RADIUS, ORE_RADIUS + 1):
-			for z in range(-ORE_RADIUS, ORE_RADIUS + 1):
-				if x * x + y * y + z * z > radius_sq:
+	for y in range(-radius, radius + 1):
+		for x in range(-radius, radius + 1):
+			for z in range(-radius, radius + 1):
+				var dist := sqrt(float(x * x + y * y + z * z))
+				if dist >= max_distance:
 					continue
 				if int(tool.get_voxel(origin + Vector3i(x, y, z))) != URANINITE_ID:
 					continue
-				spike += ORE_PER_BLOCK
-				if spike >= ORE_CAP:
-					return ORE_CAP
+				spike += max_rads * (1.0 - dist / max_distance)
+				if spike >= cap:
+					return cap
 	return spike
 
 func _body_direction(direction_method: StringName, elevation_method: StringName) -> Vector3:

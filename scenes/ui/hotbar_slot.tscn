@@ -1,0 +1,62 @@
+[gd_scene load_steps=2 format=3]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_slot"]
+content_margin_left = 4.0
+content_margin_top = 4.0
+content_margin_right = 4.0
+content_margin_bottom = 4.0
+bg_color = Color(0.05, 0.058, 0.066, 0.82)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.32, 0.34, 0.32, 0.65)
+corner_radius_top_left = 2
+corner_radius_top_right = 2
+corner_radius_bottom_right = 2
+corner_radius_bottom_left = 2
+
+[node name="HotbarSlot" type="PanelContainer"]
+custom_minimum_size = Vector2(64, 64)
+mouse_filter = 0
+theme_override_styles/panel = SubResource("StyleBoxFlat_slot")
+
+[node name="Number" type="Label" parent="."]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 0.16)
+theme_override_font_sizes/font_size = 28
+text = "1"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Box" type="VBoxContainer" parent="."]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 1
+alignment = 1
+
+[node name="Swatch" type="ColorRect" parent="Box"]
+custom_minimum_size = Vector2(22, 22)
+layout_mode = 2
+size_flags_horizontal = 4
+mouse_filter = 2
+color = Color(0, 0, 0, 0)
+
+[node name="Initials" type="Label" parent="Box"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
+theme_override_font_sizes/font_size = 11
+text = ""
+horizontal_alignment = 1
+clip_text = true
+text_overrun_behavior = 3
+
+[node name="Count" type="Label" parent="Box"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.68, 0.72, 0.68, 1)
+theme_override_font_sizes/font_size = 12
+text = ""
+horizontal_alignment = 1
