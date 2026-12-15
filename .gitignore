@@ -1,0 +1,34 @@
+# Godot 4+ specific ignores
+.godot/
+*.translation
+
+# Imported files
+*.import
+
+# Addons
+addons/
+
+# Export presets and builds
+export_presets.cfg
+export.cfg
+builds/
+*.exe
+*.pck
+*.zip
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.vscode/
+.idea/
+*.code-workspace
+
+# Temporary / cache
+*.tmp
+*.log
+
+# Draw.io / diagrams.net backup files that are unnecessary to push to the repo
+*.bkp

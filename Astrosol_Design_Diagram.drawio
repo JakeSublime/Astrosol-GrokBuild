@@ -1,0 +1,152 @@
+<mxfile host="Electron" agent="Grok">
+  <diagram name="Astrosol Design Overview" id="astrosol-overview">
+    <mxGraphModel dx="377" dy="550" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3000" pageHeight="2000" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=8;fontStyle=1;" value="Astrosol - Complete Design Breakdown&lt;br&gt;Crash-land on barren moon with Grox AI. Survive, mine, build industrial bases, research via compute.&lt;br&gt;Inspiration: Xenominer, Minecraft, Empyrion, Space Engineers (design stands alone)." vertex="1">
+          <mxGeometry height="31.72" width="390.91" x="501.59000000000003" y="10" as="geometry" />
+        </mxCell>
+        <mxCell id="splash" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=7;fontStyle=1;fontColor=#666666;" value="Splash Screen" vertex="1">
+          <mxGeometry height="19.83" width="78.18" x="657.95" y="59.99999999999998" as="geometry" />
+        </mxCell>
+        <mxCell id="mainmenu" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=7;align=left;spacingLeft=10;fontColor=#666666;" value="Main Menu&#xa;□ New Game&#xa;□ Continue Game&#xa;□ Load Game&#xa;□ Settings&#xa;□ Exit" vertex="1">
+          <mxGeometry height="55.52" width="127.05" x="633.52" y="111.38" as="geometry" />
+        </mxCell>
+        <mxCell id="e_splash_menu" edge="1" parent="1" source="splash" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontColor=#666666;fontSize=6;" target="mainmenu">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="load" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=6;align=left;spacingLeft=8;fontColor=#666666;" value="Load Game&lt;br&gt;□ Single rolling Autosave (every 5-10 min)&lt;br&gt;□ Manual saves (unlimited / many)&lt;div&gt;&lt;br&gt;Saves contain: player state, inventory energy types, suit config, research progress, explored chunk data&lt;/div&gt;" vertex="1">
+          <mxGeometry height="55.52" width="156.36" x="848" y="111.38" as="geometry" />
+        </mxCell>
+        <mxCell id="e_menu_load" edge="1" parent="1" source="mainmenu" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontColor=#666666;fontSize=6;" target="load">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="startseq" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=6;align=left;spacingLeft=8;fontColor=#666666;" value="Starting Sequence (New Game)&#xa;□ Wake outside escape pod (door opens, pushed out)&#xa;□ Emergency AI boot (Grox on backup core - survival only)&#xa;□ Grab emergency ration + water from pod, consume&#xa;□ Suit diagnostics / emergency repair&#xa;□ Both player &amp;amp; Grox have amnesia / damaged memory" vertex="1">
+          <mxGeometry height="63.45" width="156.36" x="390" y="107.41999999999999" as="geometry" />
+        </mxCell>
+        <mxCell id="e_menu_start" edge="1" parent="1" source="mainmenu" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontColor=#666666;fontSize=6;" target="startseq">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="gameloop" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=6;fontStyle=1;align=center;fontColor=#666666;" value="MAIN GAME LOOP&lt;br&gt;(Procedural voxel world, chunks, Godot with voxel addon + optional C++ offload for high intensity number crunching for added performance)" vertex="1">
+          <mxGeometry height="31.72" width="175.91" x="609.0899999999999" y="198.62" as="geometry" />
+        </mxCell>
+        <mxCell id="e_start_loop" edge="1" parent="1" source="startseq" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontColor=#666666;fontSize=6;entryX=0.25;entryY=0;entryDx=0;entryDy=0;" target="gameloop">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="590" y="160" />
+              <mxPoint x="590" y="180" />
+              <mxPoint x="653.1" y="180" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_load_loop" edge="1" parent="1" source="load" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontColor=#666666;fontSize=6;entryX=0.75;entryY=0;entryDx=0;entryDy=0;exitX=0;exitY=0.75;exitDx=0;exitDy=0;" target="gameloop">
+          <mxGeometry relative="1" x="-0.2743" as="geometry">
+            <Array as="points">
+              <mxPoint x="800" y="153" />
+              <mxPoint x="800" y="180" />
+              <mxPoint x="741" y="180" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="suit" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=6;align=left;spacingLeft=8;verticalAlign=top;fontColor=#666666;" value="Player &amp;amp; Suit Systems&#xa;□ Health, Hunger, Thirst, Oxygen, Radiation, Temperature&#xa;□ Modular Exosuit: external plates (integrity = suit &#39;health&#39;)&#xa;□ Internal modules (life support, shielding, thrusters, inventory, tools) that degrade&#xa;□ Customizable plates &amp;amp; modules, repair/crafting loop&#xa;□ Grox AI upgrades (perceptiveness, memory recovery, suggestions)&#xa;□ Free mining &amp;amp; placing (no tool heat limit)&#xa;□ Low gravity: higher jumps, slower falls&#xa;□ Early O2 from ice processed by suit&#xa;□ Later: pressurize structures, advanced crops" vertex="1">
+          <mxGeometry height="87.24" width="205.23" x="341.13" y="318.86" as="geometry" />
+        </mxCell>
+        <mxCell id="grox" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=6;align=left;spacingLeft=8;verticalAlign=top;fontColor=#666666;" value="Grox AI Companion (Guided Response for Operator eXosuit)&#xa;□ Constant Jarvis-style presence (reduces isolation)&#xa;□ Commentary on mining duration, nearby materials/structures, threats (sometimes obvious)&#xa;□ Random/unsolicited conversation&#xa;□ Voice lines (possibly player voice)&#xa;□ Leads single research focus based on discoveries&#xa;□ Memory fragment recovery on discoveries, first damage, experiences&#xa;□ Upgrades improve analysis &amp;amp; dialogue" vertex="1">
+          <mxGeometry height="79.31" width="205.23" x="341.13" y="210" as="geometry" />
+        </mxCell>
+        <mxCell id="world" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=6;align=left;spacingLeft=8;verticalAlign=top;fontColor=#666666;" value="World &amp;amp; Environment&#xa;□ Procedural voxel terrain, chunks&#xa;□ Barren airless moon orbiting gas giant&#xa;□ Radiation: Sun primary (day), Gas giant secondary (when visible), near-zero otherwise + rare spikes&#xa;□ Underground radioactive materials (RTGs, extreme ones needing research, surface/mining spikes)&#xa;□ Dust &amp;amp; electrostatic (reduce solar, jam equipment)&#xa;□ Ice &amp;amp; volatiles (O2, water, coolant, feedstock, propellant)&#xa;□ Subsurface anomalies (voids, crystals, geothermal)&#xa;□ Deeper = better materials, extreme depths unique&#xa;□ Sparse empty surface, rare non-building anomalies (no implied aliens)&#xa;□ Vertical focus: elevators preferred (industrial, not exotic gravity boots)" vertex="1">
+          <mxGeometry height="103.1" width="234.55" x="579.77" y="274.9" as="geometry" />
+        </mxCell>
+        <mxCell id="inv" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=6;align=left;spacingLeft=8;verticalAlign=top;fontColor=#666666;" value="Inventory &amp;amp; Resources&#xa;□ Laser mines → type-specific energy in backpack (only converts back to same material/refined)&#xa;□ Explains large capacity without physical bulk&#xa;□ Discover new materials → Grox studies molecular makeup" vertex="1">
+          <mxGeometry height="55.52" width="185.68" x="850" y="210" as="geometry" />
+        </mxCell>
+        <mxCell id="power" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=6;align=left;spacingLeft=8;verticalAlign=top;fontColor=#666666;" value="Power Systems&#xa;□ Cables (tiers: capacity/range limits)&#xa;□ Generators: solar (day only), RTGs (from radioactive), others&#xa;□ Storage: batteries, capacitors, supercapacitors&#xa;□ Simplified charge model (0 to full, voltage-style scale)&#xa;□ Multiple independent grids&#xa;□ Basic grid readout (generation vs load, storage, cable status)&#xa;□ Power needed for research compute, automation, base systems" vertex="1">
+          <mxGeometry height="71.38" width="205.23" x="341.13" y="435.86" as="geometry" />
+        </mxCell>
+        <mxCell id="research" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=6;align=left;spacingLeft=8;verticalAlign=top;fontColor=#666666;" value="Research &amp;amp; Compute&#xa;□ Compute cards/units/farms (analog → digital → quantum tiers)&#xa;□ Single active research focus preferred (Grox leads based on discoveries)&#xa;□ Chance-based unlocks over time (scaled by compute amount/tier)&#xa;□ More compute = faster but higher power use&#xa;□ Discoveries unlock recipes, processes, capabilities&#xa;□ Memory fragments recovered during research/experiences" vertex="1">
+          <mxGeometry height="71.38" width="205.23" x="850" y="469.99999999999994" as="geometry" />
+        </mxCell>
+        <mxCell id="build" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=6;align=left;spacingLeft=8;verticalAlign=top;fontColor=#666666;" value="Building &amp;amp; Automation&#xa;□ Industrial focus: elevators for vertical travel&#xa;□ Storage containers, conveyors/item ducts&#xa;□ Autocraft chains (raw → components → items → higher-tier)&#xa;□ Compute dual-use (prefer single research)&#xa;□ Shelters, power grids, fabrication systems&#xa;□ Progression: depth + power + compute + research unlocks" vertex="1">
+          <mxGeometry height="63.45" width="205.23" x="850" y="377.9999999999999" as="geometry" />
+        </mxCell>
+        <mxCell id="threats" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=6;align=left;spacingLeft=8;verticalAlign=top;fontColor=#666666;" value="Threats &amp;amp; Defense&#xa;□ Environment primary early threat (radiation, temp, O2, hunger)&#xa;□ Later: deeper threats / rare anomaly-related&#xa;□ Possible insects or life deeper&#xa;□ Defenses: weapons, turrets, barriers, armor (research unlocked)" vertex="1">
+          <mxGeometry height="55.52" width="185.68" x="850" y="293.78999999999996" as="geometry" />
+        </mxCell>
+        <mxCell id="ui" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=6;align=left;spacingLeft=8;verticalAlign=top;fontColor=#666666;" value="UI / HUD &amp;amp; Technical&lt;br&gt;□ Suit status, Grox dialogue/log, inventory energy list, research status, power readout&lt;br&gt;□ Settings menu&lt;br&gt;□ Technical: Godot with voxel engine, C++ modules for heavy computation&lt;br&gt;□ Chunk streaming + persistent saves" vertex="1">
+          <mxGeometry height="55.52" width="244.32" x="574.88" y="410" as="geometry" />
+        </mxCell>
+        <mxCell id="prog" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontSize=6;align=left;spacingLeft=8;verticalAlign=top;fontColor=#666666;" value="Progression Notes&#xa;Early: survive first day/night, seal suit, basic ice/O2/power, first research node&#xa;Mid: expand power/compute, refined materials, automation, dig deeper, handle threats&#xa;Late: extreme depths, quantum research, advanced fabrication, full memory recovery optional&#xa;□ Checkboxes indicate planned features (mark done as implemented)" vertex="1">
+          <mxGeometry height="55.52" width="244.32" x="145.67999999999998" y="24.310000000000002" as="geometry" />
+        </mxCell>
+        <mxCell id="e_loop_suit" edge="1" parent="1" source="gameloop" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;dashed=1;fontColor=#666666;fontSize=6;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" target="suit">
+          <mxGeometry relative="1" x="0.6989" as="geometry">
+            <Array as="points">
+              <mxPoint x="560" y="214.5" />
+              <mxPoint x="560" y="362.5" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_loop_grox" edge="1" parent="1" source="gameloop" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;dashed=1;fontColor=#666666;fontSize=6;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" target="grox">
+          <mxGeometry relative="1" x="0.3431" as="geometry">
+            <Array as="points">
+              <mxPoint x="560" y="214.5" />
+              <mxPoint x="560" y="249.7" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_loop_world" edge="1" parent="1" source="gameloop" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;dashed=1;fontColor=#666666;fontSize=6;" target="world">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_loop_inv" edge="1" parent="1" source="gameloop" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;dashed=1;fontColor=#666666;fontSize=6;" target="inv">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="830" y="214.5" />
+              <mxPoint x="830" y="237.8" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_loop_power" edge="1" parent="1" source="gameloop" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;dashed=1;fontColor=#666666;fontSize=6;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" target="power">
+          <mxGeometry relative="1" x="0.4883" as="geometry">
+            <Array as="points">
+              <mxPoint x="560" y="214.5" />
+              <mxPoint x="560" y="471.6" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_loop_research" edge="1" parent="1" source="gameloop" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;dashed=1;fontColor=#666666;fontSize=6;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" target="research">
+          <mxGeometry relative="1" x="-0.0006" as="geometry">
+            <Array as="points">
+              <mxPoint x="830" y="214.5" />
+              <mxPoint x="830" y="505.7" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_loop_build" edge="1" parent="1" source="gameloop" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;dashed=1;fontColor=#666666;fontSize=6;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" target="build">
+          <mxGeometry relative="1" x="0.2759" as="geometry">
+            <Array as="points">
+              <mxPoint x="830" y="214.5" />
+              <mxPoint x="830" y="409.7" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_loop_threats" edge="1" parent="1" source="gameloop" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;dashed=1;fontColor=#666666;fontSize=6;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" target="threats">
+          <mxGeometry relative="1" x="0.2667" as="geometry">
+            <Array as="points">
+              <mxPoint x="830" y="214.5" />
+              <mxPoint x="830" y="321.6" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_loop_ui" edge="1" parent="1" source="gameloop" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;dashed=1;fontColor=#666666;fontSize=6;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" target="ui">
+          <mxGeometry relative="1" x="-0.0044" as="geometry">
+            <Array as="points">
+              <mxPoint x="560" y="214.5" />
+              <mxPoint x="560" y="437.8" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
