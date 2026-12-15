@@ -8,18 +8,27 @@ const GIANT_PERIOD := 1200.0
 const CLOCK_CYCLE := 2400.0
 const SUN_START_ELEV_DEG := -6.0
 const SUN_DAY_ENERGY := 1.1
-const TWILIGHT_DEPTH_DEG := 10.0
+## Full strength once the body is clearly up; zero this far below the horizon.
+const SUN_CLEAR_ELEV_DEG := 4.0
+const TWILIGHT_DEPTH_DEG := 8.0
+const SUN_DISTANCE := 480.0
+const SUN_DISC_RADIUS := 16.0
+const SHADOW_DISTANCE := 100.0
+const SHADOW_BIAS := 0.06
+const SHADOW_NORMAL_BIAS := 2.0
 const GIANT_RADIUS := 40.0
 const GIANT_DISTANCE := 400.0
 const GIANT_TILT_DEG := 25.0
-## Zenith at t=0, while the sun is still below the eastern horizon.
-const GIANT_PHASE := -PI * 0.5
+const GIANT_LIGHT_ENERGY := 0.30
+## t=0 is about +10° on the western horizon. Angle increases, so the giant sets.
+const GIANT_PHASE := -10.0 * PI / 180.0
 
 var _elapsed: float = 0.0
 var _sun_dir: Vector3 = Vector3.RIGHT
 var _giant_offset: Vector3 = Vector3.UP
 var _was_day: bool = false
 var _sun: DirectionalLight3D
+var _giant_light: DirectionalLight3D
 var _giant: MeshInstance3D
 
 func _ready() -> void:
@@ -49,6 +58,11 @@ func gas_giant_elevation_degrees() -> float:
 func sun_direction() -> Vector3:
 	return _sun_dir
 
+func gas_giant_direction() -> Vector3:
+	if _giant_offset.length_squared() < 0.000001:
+		return Vector3.UP
+	return _giant_offset.normalized()
+
 func is_day() -> bool:
 	return sun_elevation_degrees() > 0.0
 
@@ -57,9 +71,30 @@ func _build_sun() -> void:
 	sun.name = "Sun"
 	sun.light_color = Color(1.0, 0.94, 0.82)
 	sun.light_energy = SUN_DAY_ENERGY
-	sun.shadow_enabled = true
+	_configure_shadows(sun)
 	add_child(sun)
 	_sun = sun
+
+	var sphere := SphereMesh.new()
+	sphere.radius = SUN_DISC_RADIUS
+	sphere.height = SUN_DISC_RADIUS * 2.0
+	sphere.radial_segments = 24
+	sphere.rings = 12
+
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.albedo_color = Color(1.0, 0.95, 0.82)
+
+	# Sits on the light's +Z, which is the direction toward the sun.
+	# The light itself shines along -Z. The mesh is not a light and has no collision.
+	var disc := MeshInstance3D.new()
+	disc.name = "SunDisc"
+	disc.mesh = sphere
+	disc.material_override = material
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	disc.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	disc.position = Vector3(0.0, 0.0, SUN_DISTANCE)
+	sun.add_child(disc)
 
 func _build_gas_giant() -> void:
 	var sphere := SphereMesh.new()
@@ -70,7 +105,7 @@ func _build_gas_giant() -> void:
 
 	var material := StandardMaterial3D.new()
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.albedo_color = Color(0.86, 0.58, 0.34)
+	material.albedo_color = Color(0.35, 0.75, 0.55)
 
 	var giant := MeshInstance3D.new()
 	giant.name = "GasGiant"
@@ -80,6 +115,14 @@ func _build_gas_giant() -> void:
 	giant.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	add_child(giant)
 	_giant = giant
+
+	var light := DirectionalLight3D.new()
+	light.name = "GasGiantLight"
+	light.light_color = Color(0.40, 0.82, 0.58)
+	light.light_energy = GIANT_LIGHT_ENERGY
+	_configure_shadows(light)
+	add_child(light)
+	_giant_light = light
 
 func _build_stars() -> void:
 	var panorama := PanoramaSkyMaterial.new()
@@ -93,8 +136,9 @@ func _build_stars() -> void:
 	environment.background_mode = Environment.BG_SKY
 	environment.sky = sky
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	environment.ambient_light_color = Color(0.58, 0.64, 0.74)
-	environment.ambient_light_energy = 0.14
+	environment.ambient_light_color = Color(0.18, 0.22, 0.34)
+	environment.ambient_light_energy = 0.03
+	environment.ambient_light_sky_contribution = 0.0
 
 	var world_env := WorldEnvironment.new()
 	world_env.name = "Stars"
@@ -125,31 +169,39 @@ func _apply_bodies() -> void:
 	var sun_angle := deg_to_rad(SUN_START_ELEV_DEG) + TAU * (_elapsed / DAY_LENGTH)
 	# Eastern horizon is +X. Negative elevation sits just under that horizon.
 	_sun_dir = Vector3(cos(sun_angle), sin(sun_angle), 0.0).normalized()
-	_orient_sun(_sun_dir)
-	var elev := sun_elevation_degrees()
-	_sun.light_energy = _sun_energy(elev)
+	_orient_light(_sun, _sun_dir)
+	_sun.light_energy = SUN_DAY_ENERGY * _horizon_gain(sun_elevation_degrees())
 
 	_giant_offset = _gas_giant_offset(_elapsed)
 	_giant.global_position = _giant_offset
+	_orient_light(_giant_light, gas_giant_direction())
+	_giant_light.light_energy = GIANT_LIGHT_ENERGY * _horizon_gain(gas_giant_elevation_degrees())
 
-func _sun_energy(elev_deg: float) -> float:
-	if elev_deg >= 0.0:
-		return SUN_DAY_ENERGY
+func _horizon_gain(elev_deg: float) -> float:
+	if elev_deg >= SUN_CLEAR_ELEV_DEG:
+		return 1.0
 	if elev_deg <= -TWILIGHT_DEPTH_DEG:
 		return 0.0
-	var t := (elev_deg + TWILIGHT_DEPTH_DEG) / TWILIGHT_DEPTH_DEG
-	return lerpf(0.02, SUN_DAY_ENERGY, t * t)
+	var span := SUN_CLEAR_ELEV_DEG + TWILIGHT_DEPTH_DEG
+	var t := clampf((elev_deg + TWILIGHT_DEPTH_DEG) / span, 0.0, 1.0)
+	return t * t * (3.0 - 2.0 * t)
 
-func _orient_sun(direction_to_sun: Vector3) -> void:
-	# DirectionalLight3D emits along -Z. Point +Z at the sun so rays travel inward.
-	var z := direction_to_sun.normalized()
+func _configure_shadows(light: DirectionalLight3D) -> void:
+	light.shadow_enabled = true
+	light.directional_shadow_max_distance = SHADOW_DISTANCE
+	light.shadow_bias = SHADOW_BIAS
+	light.shadow_normal_bias = SHADOW_NORMAL_BIAS
+
+func _orient_light(light: DirectionalLight3D, direction_to_body: Vector3) -> void:
+	# DirectionalLight3D emits along -Z. Point +Z at the body so rays travel inward.
+	var z := direction_to_body.normalized()
 	var reference := Vector3.UP
 	if absf(z.dot(reference)) > 0.999:
 		reference = Vector3.FORWARD
 	var x := reference.cross(z).normalized()
 	var y := z.cross(x).normalized()
-	_sun.global_basis = Basis(x, y, z)
-	_sun.position = Vector3.ZERO
+	light.global_basis = Basis(x, y, z)
+	light.position = Vector3.ZERO
 
 func _gas_giant_offset(elapsed: float) -> Vector3:
 	var tilt := deg_to_rad(GIANT_TILT_DEG)

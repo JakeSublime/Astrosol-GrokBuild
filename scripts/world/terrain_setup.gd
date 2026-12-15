@@ -26,6 +26,8 @@ func _ready() -> void:
 
 	terrain.generator = _MoonGenerator.new()
 	terrain.mesher = mesher
+	# Block meshes have to cast shadows or directional light passes through them.
+	terrain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	terrain.generate_collisions = true
 	terrain.collision_layer = 1
 	terrain.collision_mask = 1
@@ -73,6 +75,7 @@ func _make_cube(id: int) -> VoxelBlockyModelCube:
 	var cube := VoxelBlockyModelCube.new()
 	cube.culls_neighbors = true
 	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
 	material.albedo_color = MaterialDB.color_of(id)
 	material.roughness = 0.96
 	material.metallic = 0.0

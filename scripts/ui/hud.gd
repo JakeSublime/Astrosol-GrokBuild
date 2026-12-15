@@ -2,6 +2,8 @@ extends CanvasLayer
 
 const HOTBAR_SLOTS := 9
 const GROX_LINES := 4
+const RADS_BAR_MAX := 12.0
+const RADS_WARN_ABOVE := 0.4
 
 const COLOR_READOUT := Color(0.78, 0.82, 0.78, 1)
 const COLOR_WARN := Color(0.86, 0.55, 0.28, 1)
@@ -12,25 +14,30 @@ const COLOR_MUTED := Color(0.52, 0.56, 0.54, 1)
 @onready var _hunger_bar: ProgressBar = $"%HungerBar"
 @onready var _thirst_bar: ProgressBar = $"%ThirstBar"
 @onready var _oxygen_bar: ProgressBar = $"%OxygenBar"
-@onready var _radiation_bar: ProgressBar = $"%RadiationBar"
-@onready var _suit_bar: ProgressBar = $"%SuitBar"
+@onready var _rads_bar: ProgressBar = $"%RadsBar"
+@onready var _dose_bar: ProgressBar = $"%DoseBar"
 @onready var _health_readout: Label = $"%HealthReadout"
 @onready var _hunger_readout: Label = $"%HungerReadout"
 @onready var _thirst_readout: Label = $"%ThirstReadout"
 @onready var _oxygen_readout: Label = $"%OxygenReadout"
-@onready var _radiation_readout: Label = $"%RadiationReadout"
-@onready var _suit_readout: Label = $"%SuitReadout"
-@onready var _temperature_label: Label = $"%TemperatureLabel"
-@onready var _radiation_field_label: Label = $"%RadiationFieldLabel"
+@onready var _rads_readout: Label = $"%RadsReadout"
+@onready var _dose_readout: Label = $"%DoseReadout"
+@onready var _exposure_label: Label = $"%ExposureLabel"
+@onready var _core_label: Label = $"%CoreLabel"
 @onready var _grox_log: Label = $"%GroxLog"
 @onready var _inventory_panel: PanelContainer = $"%InventoryPanel"
 @onready var _inventory_list: VBoxContainer = $"%InventoryList"
+@onready var _suit_label: Label = $"%SuitIntegrityLabel"
+@onready var _hotbar: HBoxContainer = $"%Hotbar"
 @onready var _death_overlay: Control = $"%DeathOverlay"
 @onready var _last_grox_label: Label = $"%LastGroxLabel"
+@onready var _pause_overlay: Control = $"%PauseOverlay"
+@onready var _resume_button: Button = $"%ResumeButton"
+@onready var _quit_button: Button = $"%QuitButton"
 
 var _slot_panels: Array[PanelContainer] = []
 var _slot_swatches: Array[ColorRect] = []
-var _slot_initials: Array[Label] = []
+var _slot_names: Array[Label] = []
 var _slot_counts: Array[Label] = []
 var _slot_idle: StyleBoxFlat
 var _slot_hot: StyleBoxFlat
@@ -39,15 +46,24 @@ var _stats: Node
 var _inventory: Node
 var _grox: Node
 var _inventory_open := false
+var _paused := false
 var _dead := false
 
 
 func _ready() -> void:
+	# Escape is read here while the tree is running and while it is paused.
+	# Survival, sky, and the player stay pausable.
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_pause_overlay.process_mode = Node.PROCESS_MODE_WHEN_PAUSED
 	_cache_slots()
 	_prepare_slot_styles()
 	_inventory_panel.visible = false
 	_death_overlay.visible = false
+	_pause_overlay.visible = false
 	_crosshair.visible = true
+	_rads_bar.max_value = RADS_BAR_MAX
+	_resume_button.pressed.connect(_on_resume_pressed)
+	_quit_button.pressed.connect(_on_quit_pressed)
 	_connect_runtime()
 	var waits := 0
 	while (_stats == null or _inventory == null or _grox == null) and waits < 3:
@@ -61,10 +77,17 @@ func _ready() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _is_escape(event):
+		if not _dead:
+			_set_paused(not _paused)
+		get_viewport().set_input_as_handled()
+		return
 	if _dead:
 		if _is_restart_key(event):
-			get_tree().reload_current_scene()
+			get_tree().change_scene_to_file("res://scenes/restart.tscn")
 			get_viewport().set_input_as_handled()
+		return
+	if _paused:
 		return
 	if event.is_action_pressed("toggle_inventory"):
 		_set_inventory_open(not _inventory_open)
@@ -72,15 +95,22 @@ func _input(event: InputEvent) -> void:
 
 
 func _cache_slots() -> void:
-	var bar := $"%Hotbar"
-	var count := mini(HOTBAR_SLOTS, bar.get_child_count())
+	var count := mini(HOTBAR_SLOTS, _hotbar.get_child_count())
 	for i in count:
-		var slot := bar.get_child(i) as PanelContainer
+		var slot := _hotbar.get_child(i) as PanelContainer
 		_slot_panels.append(slot)
 		_slot_swatches.append(slot.get_node("Box/Swatch") as ColorRect)
-		_slot_initials.append(slot.get_node("Box/Initials") as Label)
+		var name_label := slot.get_node("Box/Initials") as Label
+		name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		name_label.clip_text = true
+		name_label.add_theme_font_size_override("font_size", 11)
+		name_label.add_theme_color_override("font_color", COLOR_READOUT)
+		_slot_names.append(name_label)
 		_slot_counts.append(slot.get_node("Box/Count") as Label)
+		slot.mouse_filter = Control.MOUSE_FILTER_STOP
 		slot.gui_input.connect(_on_slot_gui_input.bind(i))
+		slot.set_drag_forwarding(Callable(), _can_drop_on_slot, _drop_on_slot.bind(i))
 
 
 func _prepare_slot_styles() -> void:
@@ -168,19 +198,39 @@ func _apply_snapshot(snapshot: Dictionary) -> void:
 	_set_meter(_hunger_bar, _hunger_readout, float(snapshot.get("hunger", 0.0)), false)
 	_set_meter(_thirst_bar, _thirst_readout, float(snapshot.get("thirst", 0.0)), false)
 	_set_meter(_oxygen_bar, _oxygen_readout, float(snapshot.get("oxygen", 0.0)), false)
-	_set_meter(_radiation_bar, _radiation_readout, float(snapshot.get("radiation", 0.0)), true)
-	_set_meter(_suit_bar, _suit_readout, float(snapshot.get("suit_integrity", 0.0)), false)
-	var temperature := float(snapshot.get("temperature", 0.0))
-	_temperature_label.text = "Temperature  %d°C" % int(round(temperature))
-	_temperature_label.add_theme_color_override(
+	var rads := float(snapshot.get("rads_per_sec", snapshot.get("radiation_field", 0.0)))
+	_rads_bar.value = clampf(rads, _rads_bar.min_value, _rads_bar.max_value)
+	_rads_readout.text = "%.1f" % rads
+	_rads_readout.add_theme_color_override(
 		"font_color",
-		COLOR_WARN if temperature < 0.0 or temperature > 30.0 else COLOR_READOUT
+		COLOR_WARN if rads > RADS_WARN_ABOVE else COLOR_READOUT
 	)
-	var field := float(snapshot.get("radiation_field", 0.0))
-	_radiation_field_label.text = "Radiation field  %.2f" % field
-	_radiation_field_label.add_theme_color_override(
+	_set_meter(_dose_bar, _dose_readout, float(snapshot.get("radiation", 0.0)), true)
+	_apply_temperatures(snapshot)
+	_apply_suit_line(float(snapshot.get("suit_integrity", 0.0)))
+
+
+func _apply_temperatures(snapshot: Dictionary) -> void:
+	var exposure := float(snapshot.get("exposure_c", snapshot.get("temperature", 0.0)))
+	var core := float(snapshot.get("core_c", 0.0))
+	_exposure_label.text = "Exposure  %d°C" % int(round(exposure))
+	_exposure_label.add_theme_color_override(
 		"font_color",
-		COLOR_WARN if field > 0.4 else COLOR_READOUT
+		COLOR_WARN if exposure < 0.0 or exposure > 30.0 else COLOR_READOUT
+	)
+	_core_label.text = "Core  %d°C" % int(round(core))
+	_core_label.add_theme_color_override(
+		"font_color",
+		COLOR_WARN if core < 30.0 or core > 42.0 else COLOR_READOUT
+	)
+
+
+func _apply_suit_line(integrity: float) -> void:
+	var clamped := clampf(integrity, 0.0, 100.0)
+	_suit_label.text = "Suit integrity %d%%" % int(round(clamped))
+	_suit_label.add_theme_color_override(
+		"font_color",
+		COLOR_WARN if clamped <= 50.0 else COLOR_READOUT
 	)
 
 
@@ -202,28 +252,29 @@ func _refresh_hotbar() -> void:
 	if _inventory == null:
 		return
 	var ids: Array = _inventory.call("hotbar_ids")
-	var selected := int(_inventory.call("selected_id"))
+	var selected_index := 0
+	if _inventory.has_method("selected_slot"):
+		selected_index = int(_inventory.call("selected_slot"))
 	var amounts: Dictionary = _inventory.call("amounts_dict")
 	for i in _slot_panels.size():
 		var id := 0
 		if i < ids.size():
 			id = int(ids[i])
-		var filled := id != 0
-		if filled:
-			_slot_initials[i].text = _initials(MaterialDB.display_name(id))
+		if id != 0:
+			_slot_names[i].text = MaterialDB.display_name(id)
 			_slot_counts[i].text = str(_amount_of(amounts, id))
 			_slot_swatches[i].color = MaterialDB.color_of(id)
 		else:
-			_slot_initials[i].text = ""
-			_slot_counts[i].text = ""
+			_slot_names[i].text = ""
+			_slot_counts[i].text = "0"
 			_slot_swatches[i].color = Color(0, 0, 0, 0)
-		var style := _slot_hot if filled and id == selected else _slot_idle
+		var style := _slot_hot if i == selected_index else _slot_idle
 		if style != null:
 			_slot_panels[i].add_theme_stylebox_override("panel", style)
 
 
 func _on_slot_gui_input(event: InputEvent, index: int) -> void:
-	if _dead or _inventory == null:
+	if _dead or _paused or _inventory == null:
 		return
 	if event is InputEventMouseButton:
 		var mouse := event as InputEventMouseButton
@@ -231,6 +282,27 @@ func _on_slot_gui_input(event: InputEvent, index: int) -> void:
 			_inventory.call("select_hotbar", index)
 			_refresh_hotbar()
 			get_viewport().set_input_as_handled()
+
+
+func _can_drop_on_slot(_at: Vector2, data: Variant) -> bool:
+	return _material_id_from_drag(data) > 0
+
+
+func _drop_on_slot(_at: Vector2, data: Variant, index: int) -> void:
+	if _dead or _paused or _inventory == null:
+		return
+	var id := _material_id_from_drag(data)
+	if id <= 0:
+		return
+	_inventory.call("assign_hotbar", index, id)
+
+
+func _material_id_from_drag(data: Variant) -> int:
+	if data is Dictionary:
+		return int((data as Dictionary).get("material_id", 0))
+	if data is int or data is float:
+		return int(data)
+	return 0
 
 
 func _amount_of(amounts: Dictionary, id: int) -> int:
@@ -241,27 +313,13 @@ func _amount_of(amounts: Dictionary, id: int) -> int:
 	return 0
 
 
-func _initials(material_name: String) -> String:
-	var parts := material_name.split(" ", false)
-	if parts.is_empty():
-		return ""
-	if parts.size() == 1:
-		var word := parts[0]
-		return word.substr(0, mini(3, word.length())).to_upper()
-	var letters := ""
-	for part in parts:
-		if str(part).is_empty():
-			continue
-		letters += str(part).substr(0, 1).to_upper()
-	return letters
-
-
 func _set_inventory_open(open: bool) -> void:
-	if _dead:
+	if _dead or _paused:
 		return
 	_inventory_open = open
 	_inventory_panel.visible = open
 	_crosshair.visible = not open
+	_hotbar.z_index = 2 if open else 0
 	if open:
 		_refresh_inventory_list()
 	_set_player_input_locked(open)
@@ -296,7 +354,8 @@ func _clear_inventory_rows() -> void:
 func _add_inventory_row(id: int, amount: int) -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.mouse_filter = Control.MOUSE_FILTER_STOP
+	row.set_drag_forwarding(_drag_material.bind(row, id), Callable(), Callable())
 	var swatch := ColorRect.new()
 	swatch.custom_minimum_size = Vector2(14, 14)
 	swatch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -310,6 +369,22 @@ func _add_inventory_row(id: int, amount: int) -> void:
 	row.add_child(swatch)
 	row.add_child(label)
 	_inventory_list.add_child(row)
+
+
+func _drag_material(_at: Vector2, row: Control, id: int) -> Variant:
+	var preview := HBoxContainer.new()
+	preview.add_theme_constant_override("separation", 8)
+	var swatch := ColorRect.new()
+	swatch.custom_minimum_size = Vector2(14, 14)
+	swatch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	swatch.color = MaterialDB.color_of(id)
+	var label := Label.new()
+	label.text = MaterialDB.display_name(id)
+	label.add_theme_color_override("font_color", COLOR_READOUT)
+	preview.add_child(swatch)
+	preview.add_child(label)
+	row.set_drag_preview(preview)
+	return {"material_id": id}
 
 
 func _set_player_input_locked(locked: bool) -> void:
@@ -348,8 +423,58 @@ func _on_player_died() -> void:
 	_inventory_open = false
 	_inventory_panel.visible = false
 	_crosshair.visible = false
+	_hotbar.z_index = 0
+	if _paused:
+		_paused = false
+		_pause_overlay.visible = false
+		get_tree().paused = false
 	_refresh_grox()
 	_death_overlay.visible = true
+
+
+func _set_paused(pause_on: bool) -> void:
+	if _dead:
+		return
+	_paused = pause_on
+	get_tree().paused = pause_on
+	_pause_overlay.visible = pause_on
+	if pause_on:
+		_inventory_panel.visible = false
+		_crosshair.visible = false
+		_set_player_input_locked(true)
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		_resume_button.grab_focus()
+		return
+	_inventory_panel.visible = _inventory_open
+	_crosshair.visible = not _inventory_open
+	_hotbar.z_index = 2 if _inventory_open else 0
+	_set_player_input_locked(_inventory_open)
+	if _inventory_open:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	else:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _on_resume_pressed() -> void:
+	_set_paused(false)
+
+
+func _on_quit_pressed() -> void:
+	_paused = false
+	_pause_overlay.visible = false
+	get_tree().paused = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
+
+
+func _is_escape(event: InputEvent) -> bool:
+	if event.is_action_pressed(&"ui_cancel"):
+		return true
+	if event is InputEventKey:
+		var key := event as InputEventKey
+		if key.pressed and not key.echo:
+			return key.keycode == KEY_ESCAPE or key.physical_keycode == KEY_ESCAPE
+	return false
 
 
 func _is_restart_key(event: InputEvent) -> bool:

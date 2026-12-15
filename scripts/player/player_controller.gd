@@ -1,10 +1,11 @@
 extends CharacterBody3D
 
-## First-person body. Moon gravity comes from project settings (1.62).
+## First-person body. Gravity comes from project settings (2.2).
 ## Feet are the bottom of the capsule; the body origin is the capsule center.
 
 const MOVE_SPEED: float = 5.0
-const JUMP_VELOCITY: float = 4.5
+const JUMP_VELOCITY: float = 3.2
+const IMPACT_SPEED: float = 9.0
 const MOUSE_SENSITIVITY: float = 0.0025
 const PITCH_LIMIT_DEG: float = 89.0
 const SPAWN_CLEARANCE: float = 2.0
@@ -20,6 +21,9 @@ var _spawn_hold: Vector3 = Vector3.ZERO
 var _ground_ready: bool = false
 var _ground_wait: float = 0.0
 var _ground_wait_warned: bool = false
+var _was_airborne: bool = false
+var _downward_speed: float = 0.0
+var _touched_ground: bool = false
 
 @onready var _head: Marker3D = $Head
 @onready var _camera: Camera3D = $Head/Camera3D
@@ -38,10 +42,6 @@ func _ready() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _is_escape(event):
-		_toggle_mouse_capture()
-		get_viewport().set_input_as_handled()
-		return
 	if not alive or _input_locked:
 		return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
@@ -54,12 +54,14 @@ func _unhandled_input(event: InputEvent) -> void:
 func _physics_process(delta: float) -> void:
 	if not _spawn_snapped:
 		velocity = Vector3.ZERO
+		_clear_fall_tracking()
 		return
 	if not _ground_ready:
 		# Collisions stream in after the viewer asks for chunks. Hold the spawn
 		# point until a ray hits solid ground so the body cannot fall through.
 		global_position = _spawn_hold
 		velocity = Vector3.ZERO
+		_clear_fall_tracking()
 		if not _surface_collision_ready():
 			_ground_wait += delta
 			if not _ground_wait_warned and _ground_wait > 8.0:
@@ -84,7 +86,17 @@ func _physics_process(delta: float) -> void:
 
 	velocity.x = wish.x * MOVE_SPEED
 	velocity.z = wish.z * MOVE_SPEED
+	# Positive downward speed is how fast the body is falling before the slide.
+	_downward_speed = -velocity.y if velocity.y < 0.0 else 0.0
+	var was_airborne := _was_airborne
 	move_and_slide()
+	if _touched_ground and was_airborne and is_on_floor():
+		_apply_fall_impact(_downward_speed)
+	if is_on_floor():
+		_touched_ground = true
+		_was_airborne = false
+	elif _touched_ground:
+		_was_airborne = true
 
 
 func set_input_locked(locked: bool) -> void:
@@ -104,14 +116,18 @@ func get_camera() -> Camera3D:
 	return _camera
 
 
-func _toggle_mouse_capture() -> void:
-	# Inventory and death own the cursor through set_input_locked.
-	if _input_locked or not alive:
+func _clear_fall_tracking() -> void:
+	_was_airborne = false
+	_downward_speed = 0.0
+	_touched_ground = false
+
+
+func _apply_fall_impact(speed: float) -> void:
+	if speed <= IMPACT_SPEED:
 		return
-	if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	else:
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	var stats: Node = get_tree().get_first_node_in_group(&"survival_stats")
+	if stats != null and stats.has_method(&"apply_impact"):
+		stats.call(&"apply_impact", speed)
 
 
 func _on_player_died() -> void:
@@ -140,6 +156,7 @@ func _try_snap_to_surface() -> void:
 	_spawn_hold = global_position
 	_spawn_snapped = true
 	_ground_ready = false
+	_clear_fall_tracking()
 
 
 func _read_surface_height(generator: Object) -> Variant:
@@ -160,12 +177,6 @@ func _script_declares(script: Script, method_name: StringName) -> bool:
 		if StringName(info[&"name"]) == method_name:
 			return true
 	return false
-
-
-func _is_escape(event: InputEvent) -> bool:
-	if event.is_action_pressed(&"ui_cancel"):
-		return true
-	return event is InputEventKey and event.pressed and not event.echo and (event as InputEventKey).keycode == KEY_ESCAPE
 
 
 func _origin_y_for_feet(feet_y: float) -> float:

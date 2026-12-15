@@ -1,6 +1,6 @@
 extends Node
-## Suit needs. Most stats are 0..100. Temperature is degrees C.
-## radiation is accumulated dose, not the environment field.
+## Suit needs. Most stats are 0..100. radiation is accumulated dose, not the sky rate.
+## core_c is body temperature in Celsius. exposure_c comes from the environment.
 
 signal stats_changed(snapshot: Dictionary)
 
@@ -11,17 +11,25 @@ const THIRST_DRAIN := 0.22
 const OXYGEN_DRAIN := 0.35
 const OXYGEN_SUIT_DRAIN := 0.25
 const SUIT_LEAK_BELOW := 50.0
-const DOSE_RISE_PER_SEC := 4.0
-const DOSE_FALL_PER_SEC := 1.25
-const RAD_HURT_ABOVE := 25.0
+const DOSE_GAIN_PER_RAD := 0.35
+const DOSE_RECOVER_PER_SEC := 0.2
+const DOSE_LIGHT_AT := 50.0
+const DOSE_HEAVY_AT := 80.0
+const DOSE_LIGHT_DPS := 1.5
+const DOSE_HEAVY_DPS := 8.0
 const RAD_HIGH_AT := 40.0
-const SUIT_DEGRADE_FIELD := 0.4
+## Rads/sec above this wears the suit. Shade is 0. Full sun is about 7.
+const SUIT_DEGRADE_ABOVE := 1.0
 const SUIT_DEGRADE_PER_SEC := 0.4
-const TEMP_BLEND := 0.3
-const TEMP_SAFE_MIN := 0.0
-const TEMP_SAFE_MAX := 30.0
-const COLD_DAMAGE_PER_DEGREE := 0.02
-const HEAT_DAMAGE_PER_DEGREE := 0.03
+const CORE_STEP_PER_SEC := 1.0
+const CORE_SAFE_MIN := 35.0
+const CORE_SAFE_MAX := 39.0
+const CORE_LIGHT_MIN := 30.0
+const CORE_LIGHT_MAX := 42.0
+const CORE_LIGHT_DPS := 1.5
+const CORE_HEAVY_DPS := 8.0
+const IMPACT_SAFE_SPEED := 9.0
+const IMPACT_DAMAGE_PER_MPS := 4.0
 const NEED_CRITICAL_BELOW := 15.0
 const STARVE_DAMAGE := 1.0
 const OXYGEN_DAMAGE := 4.0
@@ -31,8 +39,8 @@ var hunger: float = 80.0
 var thirst: float = 70.0
 var oxygen: float = 100.0
 var radiation: float = 0.0
-var temperature: float = 20.0
 var suit_integrity: float = 65.0
+var core_c: float = 37.0
 
 var _accum: float = 0.0
 var _dead: bool = false
@@ -62,16 +70,28 @@ func restore_from_ice() -> void:
 	_watch_need("thirst", thirst)
 	_emit_snapshot()
 
+func apply_impact(downward_speed: float) -> void:
+	if _dead or downward_speed <= IMPACT_SAFE_SPEED:
+		return
+	health -= (downward_speed - IMPACT_SAFE_SPEED) * IMPACT_DAMAGE_PER_MPS
+	health = clampf(health, 0.0, 100.0)
+	_watch_need("health", health)
+	_commit_death()
+	_emit_snapshot()
+
 func snapshot() -> Dictionary:
+	var rate := _env_float(&"rads_per_sec", 0.0)
 	return {
 		"health": health,
 		"hunger": hunger,
 		"thirst": thirst,
 		"oxygen": oxygen,
-		"radiation": radiation,
-		"temperature": temperature,
 		"suit_integrity": suit_integrity,
-		"radiation_field": _env_float(&"radiation_field", 0.0),
+		"rads_per_sec": rate,
+		"radiation": radiation,
+		"exposure_c": _env_float(&"exposure_celsius", core_c),
+		"core_c": core_c,
+		"radiation_field": rate,
 	}
 
 func _tick() -> void:
@@ -81,12 +101,14 @@ func _tick() -> void:
 	if suit_integrity < SUIT_LEAK_BELOW:
 		oxygen -= OXYGEN_SUIT_DRAIN
 
-	var field := _env_float(&"radiation_field", 0.0)
-	var temp_target := _env_float(&"temperature_target", temperature)
-	_approach_dose(field)
-	if field > SUIT_DEGRADE_FIELD:
+	var rate := _env_float(&"rads_per_sec", 0.0)
+	radiation += rate * DOSE_GAIN_PER_RAD
+	radiation -= DOSE_RECOVER_PER_SEC
+	if rate > SUIT_DEGRADE_ABOVE:
 		suit_integrity -= SUIT_DEGRADE_PER_SEC
-	temperature = lerpf(temperature, temp_target, TEMP_BLEND)
+
+	var exposure := _env_float(&"exposure_celsius", core_c)
+	core_c = move_toward(core_c, exposure, CORE_STEP_PER_SEC)
 
 	hunger = clampf(hunger, 0.0, 100.0)
 	thirst = clampf(thirst, 0.0, 100.0)
@@ -101,7 +123,7 @@ func _tick() -> void:
 	if oxygen <= 0.0:
 		health -= OXYGEN_DAMAGE
 	health -= _radiation_damage()
-	health -= _temperature_damage()
+	health -= _core_damage()
 	health = clampf(health, 0.0, 100.0)
 
 	_watch_need("hunger", hunger)
@@ -110,45 +132,31 @@ func _tick() -> void:
 	_watch_need("health", health)
 	_watch_need("suit_integrity", suit_integrity)
 	_watch_radiation()
-
-	if health <= 0.0:
-		health = 0.0
-		if not _dead:
-			_dead = true
-			_emit_player_died()
-			_lock_player_input()
+	_commit_death()
 
 	_emit_snapshot()
 
-func _approach_dose(field: float) -> void:
-	var target := clampf(field * 100.0, 0.0, 100.0)
-	if radiation < target:
-		radiation = move_toward(radiation, target, DOSE_RISE_PER_SEC)
-	else:
-		radiation = move_toward(radiation, target, DOSE_FALL_PER_SEC)
-
 func _radiation_damage() -> float:
-	if radiation <= RAD_HURT_ABOVE:
+	if radiation < DOSE_LIGHT_AT:
 		return 0.0
-	var excess := radiation - RAD_HURT_ABOVE
-	# Intact plating keeps a fraction of the dose. A ruined suit takes the full hit.
-	var resisted := lerpf(0.25, 1.0, _suit_gap())
-	return (excess / 30.0) * resisted
+	if radiation <= DOSE_HEAVY_AT:
+		return DOSE_LIGHT_DPS
+	return DOSE_HEAVY_DPS
 
-func _temperature_damage() -> float:
-	var degrees := 0.0
-	var per_degree := COLD_DAMAGE_PER_DEGREE
-	if temperature < TEMP_SAFE_MIN:
-		degrees = TEMP_SAFE_MIN - temperature
-	elif temperature > TEMP_SAFE_MAX:
-		degrees = temperature - TEMP_SAFE_MAX
-		per_degree = HEAT_DAMAGE_PER_DEGREE
-	else:
+func _core_damage() -> float:
+	if core_c >= CORE_SAFE_MIN and core_c <= CORE_SAFE_MAX:
 		return 0.0
-	return degrees * per_degree * lerpf(0.7, 1.8, _suit_gap())
+	if core_c >= CORE_LIGHT_MIN and core_c <= CORE_LIGHT_MAX:
+		return CORE_LIGHT_DPS
+	return CORE_HEAVY_DPS
 
-func _suit_gap() -> float:
-	return 1.0 - clampf(suit_integrity, 0.0, 100.0) / 100.0
+func _commit_death() -> void:
+	if health > 0.0 or _dead:
+		return
+	health = 0.0
+	_dead = true
+	_emit_player_died()
+	_lock_player_input()
 
 func _watch_need(stat_name: String, value: float) -> void:
 	var latched := bool(_need_below.get(stat_name, false))

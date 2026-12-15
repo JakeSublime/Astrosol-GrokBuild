@@ -1,5 +1,6 @@
 extends Node
 ## Voxel backpack. One stored unit equals one mined voxel. Air is never stored.
+## Hotbar slots start empty (id 0). Number keys and the wheel pick a slot.
 
 signal changed
 
@@ -17,9 +18,7 @@ const ILMENITE := 9
 const HOTBAR_SIZE := 9
 
 var _counts: Dictionary[int, int] = {}
-var _hotbar: Array[int] = [
-	REGOLITH, BASALT, ICE, IRON, COPPER, BAUXITE, SILICA, NICKEL, ILMENITE
-]
+var _hotbar: Array[int] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
 var _selected_slot: int = 0
 
 
@@ -30,6 +29,16 @@ func _ready() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+		var wheel := (event as InputEventMouseButton).button_index
+		if wheel == MOUSE_BUTTON_WHEEL_UP:
+			_step_hotbar(1)
+			get_viewport().set_input_as_handled()
+			return
+		if wheel == MOUSE_BUTTON_WHEEL_DOWN:
+			_step_hotbar(-1)
+			get_viewport().set_input_as_handled()
+			return
 	for slot in HOTBAR_SIZE:
 		var action_name := "slot_%d" % (slot + 1)
 		if not InputMap.has_action(action_name):
@@ -61,8 +70,17 @@ func try_consume(id: int, amount: int) -> bool:
 		_counts.erase(id)
 	else:
 		_counts[id] = left
+	if count(id) <= 0:
+		_blank_hotbar_slots(id)
 	changed.emit()
 	return true
+
+
+func clear_hotbar_if_empty(id: int) -> void:
+	if id == AIR or count(id) > 0:
+		return
+	if _blank_hotbar_slots(id):
+		changed.emit()
 
 
 func count(id: int) -> int:
@@ -72,7 +90,14 @@ func count(id: int) -> int:
 func selected_id() -> int:
 	if _selected_slot < 0 or _selected_slot >= _hotbar.size():
 		return AIR
-	return _hotbar[_selected_slot]
+	var id := _hotbar[_selected_slot]
+	if id == AIR or count(id) <= 0:
+		return AIR
+	return id
+
+
+func selected_slot() -> int:
+	return _selected_slot
 
 
 func select_hotbar(index: int) -> void:
@@ -84,12 +109,44 @@ func select_hotbar(index: int) -> void:
 	changed.emit()
 
 
+func assign_hotbar(index: int, id: int) -> void:
+	if index < 0 or index >= _hotbar.size():
+		return
+	if id < 0:
+		id = AIR
+	if id != AIR and count(id) <= 0:
+		id = AIR
+	if _hotbar[index] == id:
+		return
+	_hotbar[index] = id
+	changed.emit()
+
+
 func hotbar_ids() -> Array:
 	return _hotbar.duplicate()
 
 
 func amounts_dict() -> Dictionary:
 	return _counts.duplicate()
+
+
+func _step_hotbar(direction: int) -> void:
+	var size := _hotbar.size()
+	if size <= 0:
+		return
+	var next := (_selected_slot + direction) % size
+	if next < 0:
+		next += size
+	select_hotbar(next)
+
+
+func _blank_hotbar_slots(id: int) -> bool:
+	var cleared := false
+	for i in _hotbar.size():
+		if _hotbar[i] == id:
+			_hotbar[i] = AIR
+			cleared = true
+	return cleared
 
 
 func _process_ice() -> void:
