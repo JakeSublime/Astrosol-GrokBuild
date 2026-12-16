@@ -133,6 +133,23 @@ process_mode = 3
 layer = 10
 script = ExtResource("1_hud")
 
+[node name="FpsLabel" type="Label" parent="."]
+unique_name_in_owner = true
+layout_mode = 3
+anchors_preset = 0
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = 16.0
+offset_top = 12.0
+offset_right = 120.0
+offset_bottom = 36.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.84, 0.78, 0.68, 0.9)
+theme_override_font_sizes/font_size = 14
+text = "FPS"
+
 [node name="Crosshair" type="Control" parent="."]
 unique_name_in_owner = true
 layout_mode = 3
@@ -721,7 +738,7 @@ horizontal_alignment = 1
 layout_mode = 2
 theme_override_colors/font_color = Color(0.5, 0.54, 0.52, 1)
 theme_override_font_sizes/font_size = 12
-text = "Drag a material onto a slot. Right-click a slot to clear it. Esc or Tab closes this."
+text = "Hover a material and press that slot's number key (1-9) to assign it. Drag a material onto a slot. Right-click a slot to clear it. Esc or Tab closes this."
 horizontal_alignment = 1
 autowrap_mode = 3
 

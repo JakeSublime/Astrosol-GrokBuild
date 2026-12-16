@@ -26,7 +26,9 @@ var _bedrock_thickness := 6
 var _regolith_depth := 3
 var _basalt_depth := 40
 var _gabbro_depth := 90
-var _crater_depth_scale := 0.25
+var _crater_depth_scale := 0.50
+var _crater_min_depth := 2.5
+var _hill_amplitude := 3.0
 var _tiers: Array[Dictionary] = []
 
 
@@ -55,7 +57,7 @@ func _generate_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: i
 				var wy := origin_in_voxels.y + y * step
 				var id := AIR
 				# Bedrock is a flat floor. Craters are clamped in surface_height, and this
-				# branch never writes air, ore, or a bowl through it.
+				# branch never writes air, ore, or a crater through it.
 				if wy >= 0 and wy < bedrock_top:
 					id = BEDROCK
 				elif wy >= bedrock_top and wy < surface:
@@ -66,16 +68,18 @@ func _generate_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: i
 ## Y of the first empty voxel above the solid column. Spawn on this Y.
 func surface_height(x: int, z: int) -> int:
 	var raw := float(_column_depth) + _hills(x, z) - _crater_drop(x, z)
-	# Leave the bedrock buried. The bowl sum cannot lower the surface onto it.
+	# Leave the bedrock buried. Bowls and basin floors cannot lower the surface onto it.
 	return maxi(_bedrock_thickness + 1, roundi(raw))
 
 
 func _copy_balance() -> void:
 	_tiers = [
-		{"cell": 28, "radius_min": 3, "radius_max": 7, "rarity": 0.85, "salt": 17},
-		{"cell": 48, "radius_min": 6, "radius_max": 15, "rarity": 0.45, "salt": 91},
-		{"cell": 96, "radius_min": 12, "radius_max": 25, "rarity": 0.22, "salt": 240},
-		{"cell": 160, "radius_min": 22, "radius_max": 40, "rarity": 0.08, "salt": 613},
+		{"cell": 8, "radius_min": 2, "radius_max": 4, "rarity": 0.75, "salt": 41, "flat": false, "rim": 0},
+		{"cell": 14, "radius_min": 3, "radius_max": 7, "rarity": 0.90, "salt": 17, "flat": false, "rim": 0},
+		{"cell": 32, "radius_min": 6, "radius_max": 15, "rarity": 0.70, "salt": 91, "flat": false, "rim": 0},
+		{"cell": 96, "radius_min": 12, "radius_max": 25, "rarity": 0.22, "salt": 240, "flat": false, "rim": 0},
+		{"cell": 160, "radius_min": 22, "radius_max": 40, "rarity": 0.08, "salt": 613, "flat": false, "rim": 0},
+		{"cell": 360, "radius_min": 90, "radius_max": 150, "rarity": 0.12, "salt": 809, "flat": true, "rim": 10},
 	]
 	var balance := _balance_node()
 	if balance == null:
@@ -86,23 +90,32 @@ func _copy_balance() -> void:
 	_basalt_depth = maxi(int(balance.get("basalt_depth")), _regolith_depth)
 	_gabbro_depth = maxi(int(balance.get("gabbro_depth")), _basalt_depth)
 	_crater_depth_scale = maxf(float(balance.get("crater_depth_scale")), 0.0)
+	_crater_min_depth = maxf(float(balance.get("crater_min_depth")), 0.0)
+	_hill_amplitude = maxf(float(balance.get("hill_amplitude")), 0.0)
 	_tiers = [
-		_tier(balance, "small", 28, 3, 7, 0.85, 17),
-		_tier(balance, "medium", 48, 6, 15, 0.45, 91),
+		_tier(balance, "micro", 8, 2, 4, 0.75, 41),
+		_tier(balance, "small", 14, 3, 7, 0.90, 17),
+		_tier(balance, "medium", 32, 6, 15, 0.70, 91),
 		_tier(balance, "large", 96, 12, 25, 0.22, 240),
 		_tier(balance, "huge", 160, 22, 40, 0.08, 613),
+		_tier(balance, "basin", 360, 90, 150, 0.12, 809, true, 10),
 	]
 
 
-func _tier(balance: Node, name: String, cell: int, radius_min: int, radius_max: int, rarity: float, salt: int) -> Dictionary:
+func _tier(balance: Node, name: String, cell: int, radius_min: int, radius_max: int, rarity: float, salt: int, flat: bool = false, rim: int = 0) -> Dictionary:
 	var used_min := maxi(_read_int(balance, "crater_%s_radius_min" % name, radius_min), 1)
 	var used_max := maxi(_read_int(balance, "crater_%s_radius_max" % name, radius_max), used_min)
+	var used_rim := 0
+	if flat:
+		used_rim = maxi(_read_int(balance, "crater_%s_rim" % name, rim), 0)
 	return {
 		"cell": maxi(_read_int(balance, "crater_%s_cell" % name, cell), 4),
 		"radius_min": used_min,
 		"radius_max": used_max,
 		"rarity": clampf(_read_float(balance, "crater_%s_rarity" % name, rarity), 0.0, 1.0),
 		"salt": salt,
+		"flat": flat,
+		"rim": used_rim,
 	}
 
 
@@ -131,15 +144,16 @@ func _hill_height(x: int, z: int) -> int:
 	return maxi(1, roundi(float(_column_depth) + _hills(x, z)))
 
 
-static func _hills(x: int, z: int) -> float:
+func _hills(x: int, z: int) -> float:
 	var fx := float(x)
 	var fz := float(z)
-	# Weights sum to 1, then scale to about +/- 9 blocks.
-	var n := sin(fx * 0.031 + fz * 0.017) * 0.40
-	n += sin(fx * -0.019 + fz * 0.037 + 1.3) * 0.26
-	n += (_value_noise2(x, z, 18) * 2.0 - 1.0) * 0.20
-	n += (_value_noise2(x + 13, z - 7, 9) * 2.0 - 1.0) * 0.14
-	return n * 9.0
+	# Longer wavelengths + softer fine noise → gradual undulation.
+	# Weights sum to 1, then scale by Balance.hill_amplitude.
+	var n := sin(fx * 0.018 + fz * 0.010) * 0.50
+	n += sin(fx * -0.011 + fz * 0.021 + 1.3) * 0.30
+	n += (_value_noise2(x, z, 24) * 2.0 - 1.0) * 0.14
+	n += (_value_noise2(x + 13, z - 7, 12) * 2.0 - 1.0) * 0.06
+	return n * _hill_amplitude
 
 
 func _crater_drop(x: int, z: int) -> float:
@@ -175,12 +189,20 @@ func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> f
 	var radius := radius_min + posmod(h >> 3, span)
 	var cx := cell_x * cell + posmod(h >> 9, cell)
 	var cz := cell_z * cell + posmod(h >> 17, cell)
-	var depth := float(radius) * _crater_depth_scale
+	var depth := maxf(float(radius) * _crater_depth_scale, _crater_min_depth)
 	var dx := float(x - cx)
 	var dz := float(z - cz)
 	var dist := sqrt(dx * dx + dz * dz)
 	if dist >= float(radius):
 		return 0.0
+	# Basins are flagged flat. A rim band drops from 0 at the outer radius to full
+	# depth, and everything inside that rim is a flat floor. Other tiers keep the smooth bowl.
+	if bool(tier.get("flat", false)):
+		var rim := float(maxi(int(tier.get("rim", 0)), 0))
+		var outer := float(radius)
+		if rim <= 0.0 or dist <= outer - rim:
+			return depth
+		return depth * (outer - dist) / rim
 	var u := 1.0 - dist / float(radius)
 	return depth * u * u * (3.0 - 2.0 * u)
 

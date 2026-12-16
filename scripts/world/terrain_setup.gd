@@ -24,8 +24,7 @@ func _ready() -> void:
 	terrain.generator = _MoonGenerator.new()
 	terrain.mesher = mesher
 	# Block meshes have to cast shadows or directional light passes through them.
-	# Double-sided so ceiling faces block the sun. Front-only quads let light through a roof.
-	terrain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED
+	terrain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	terrain.generate_collisions = true
 	terrain.collision_layer = 1
 	terrain.collision_mask = 1
@@ -91,6 +90,8 @@ func _make_cube(id: int) -> VoxelBlockyModelCube:
 	material.albedo_color = MaterialDB.color_of(id)
 	material.roughness = 0.96
 	material.metallic = 0.0
+	# Specular glints exaggerate voxel edge/corner light leaks underground.
+	material.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 	cube.set_material_override(0, material)
 	if cube.get_collision_aabbs().is_empty():
 		cube.collision_aabbs = [AABB(Vector3.ZERO, Vector3.ONE)]

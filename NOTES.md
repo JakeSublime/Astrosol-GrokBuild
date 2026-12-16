@@ -2,6 +2,8 @@
 
 This slice is a first-person blocky-voxel moon. Terrain is cubic voxels (Voxel Tools blocky mesher). Smooth SDF / transvoxel terrain is not used.
 
+Quit to menu unpauses, leaves the voxel terrain processing, stops new viewer loads (`automatic_loading_enabled` off when present, every VoxelViewer distance 0), waits three frames, then changes to the main menu. Disabling the terrain's process was the lockup. Sun and gas giant lamps are fully on or fully off. Above the camera horizon the lamp is at full Balance energy. At or below the horizon it is hidden and energy is 0. There is no 4 degree fade. Custom shadow settings are gone. The sun and the gas giant use Godot's own directional shadow. `shadow_enabled` matches the lamp: on above the horizon, off when the lamp is hidden. No split, bias, pancake, or degree gate. Terrain casts with the normal one-sided mode, not double-sided. A sun-facing cave floor may be lit. A shadows-only torso and two legs walk with the player on the default layer, so both lights cast them. No custom shadow bounds. The helmet lamp does not cast. The discs are drawn **2500 m** from the camera along the orbital ray, scaled so apparent size is unchanged (the sun matches the old 16 m disc at 480 m, and the giant matches `giant_radius` 120 at 400 m). The player camera far plane is back to Godot's **4000 m** default. That 40 km far plane was hiding the helmet spot from Forward+ light clusters. The helmet lamp is the **42** degree cone again, shadows off, and it does not use a light projector. Giant rads, warmth, and light energy are unchanged. Exposure rays are unchanged. At spawn the giant is still up, so a soft green fill remains until it sets. The window is windowed, bordered, resizable, and opens at 1600x900. The cursor is captured while playing, so Escape (which already frees the cursor) then dragging a window edge resizes it. HUD panels stay anchored to the edges.
+
 ## World
 
 - Gravity is **5.0** m/s². The player applies `Balance.gravity` each airborne frame. `physics/3d/default_gravity` is the same 5.0 so the editor matches.
@@ -10,15 +12,15 @@ This slice is a first-person blocky-voxel moon. Terrain is cubic voxels (Voxel T
 - One voxel is 1 meter. A flat column is **150** blocks (`column_depth`), from y=0 upward. Hills are about ±9. Craters lower the surface and cannot cut into bedrock.
 - The bottom **6** blocks are flat bedrock (`MaterialDB.ID_BEDROCK`). It is not placeable. Mining it does nothing and adds nothing.
 - Above bedrock, from the local surface down: regolith (3 blocks, ice still on deep crater floors), basalt, gabbro, then peridotite. Gabbro and peridotite carry the deeper ores so the extra depth is not empty rock.
-- Craters overlap. Four tiers, center depth about **0.25 × radius**: small radius 3–7 (common), medium 6–15, large 12–25 (uncommon), huge 22–40 (rare). Larger tiers use wider cells.
+- Craters overlap and cannot cut bedrock. Micro bowls pepper the surface (cell **8**, radius **2–4**, rarity **0.75**) on the smooth bowl. Small cells are **14** (radius **3–7**, rarity **0.90**). Medium cells are **32** with rarity **0.70** (radius **6–15**). Large (radius **12–25**, rarity **0.22**) and huge (radius **22–40**, rarity **0.08**) stay uncommon smooth bowls. Basins are rare (cell **360**, radius **90–150**, rarity **0.12**): a rim **10** blocks wide drops from 0 at the outer radius to full depth, and the interior is a flat floor at that depth. Depth is `max(radius * crater_depth_scale, crater_min_depth)` with scale **0.50** and minimum **2.5**.
 - Chunk loading reads `chunk_sphere_radius` (**120**). This VoxelTerrain streams a box, not a sphere, so both axes are shrunk until a corner of that box stays inside the sphere (about **64** voxels with 16-voxel blocks). Looking up or down uses that same distance. A deep dig moves the box, so the far horizon unloads. The whole 150-block column is not kept loaded.
-- **F** toggles a helmet spot light. It starts off. Color is near-white, energy **0.85**, useful reach about **10** blocks, hard cutoff **16**. The beam is wider than it is tall (`helmet_spot_angle` **42**, `helmet_beam_wide` **1.55**). The lamp's shadow map is on only so that oval cookie is sampled, and its shadow opacity is 0, so the lamp itself casts nothing. The body shadow is the sun and the gas giant.
-- Terrain meshes cast **double-sided** shadows, so a ceiling blocks the sun. The sun and the gas giant use 4-split cascades, bias **0.02**, normal bias **0.12**, distance **140** m, pancake **48**.
-- A shadow-only body walks with you (`step_rate` **2.2**, `stride_deg` **28**). It casts a shadow and is not a lit mesh.
+- **F** toggles a helmet spot light. It starts off. Color is near-white, energy **0.85**, useful reach about **10** blocks, hard cutoff **16**. The helmet lamp is the **42** degree cone again, shadows off, and it does not use a light projector.
+- Custom shadow settings are gone. The sun and the gas giant use Godot's own directional shadow. `shadow_enabled` matches the lamp: on above the horizon, off when the lamp is hidden. No split, bias, pancake, or degree gate. Terrain casts with the normal one-sided mode, not double-sided. A sun-facing cave floor may be lit. A shadows-only torso and two legs walk with the player on the default layer, so both lights cast them. No custom shadow bounds. The helmet lamp does not cast. Fully sheltered ambient energy is **0** (`ambient_cave_energy`). Open sky still uses `ambient_energy` **0.03**.
+- A shadows-only torso and two legs walk with the player on the default layer (`step_rate` **2.2**, `stride_deg` **28**), so both lights cast them. No custom shadow bounds. It is not a lit mesh. The helmet lamp does not cast.
 - Suit energy does not regenerate. Placing a block spends `place_energy_cost` (**0.15**). The helmet lamp drains `helmet_energy_drain` (**0.02** per second) while it is on.
 - Materials use flat albedo colors from `MaterialDB`. No textures in this slice.
 - There are no saves. World, inventory, and suit state last for the session only.
-- Sound is a looping bed plus short cues (jump, land, flashlight, mine, place). No music. Open sky uses `bed_volume` **0.42**. Full shelter ducks that to `bed_sheltered_volume` **0.05** by `shelter_amount()`. Cue files are Kenney CC0 (impact and interface). The bed is a generated noise loop in `assets/audio/bed.wav` and is meant to be replaced.
+- Sound is a looping bed plus short cues (jump, land, flashlight, mine, place). No music. The sky bed is generated in code. Open sky uses `bed_volume` **0.50**. Full shelter is silent (`bed_sheltered_volume` **0**) as `shelter_amount()` rises. Cue files are Kenney CC0 (impact and interface).
 
 ## Time and sky
 
@@ -26,9 +28,10 @@ Sky numbers are in `balance.cfg` under `[time]`. Edit the file and restart. Ther
 
 - A full solar day is **480 seconds** (`day_length`).
 - The sun starts at **-6°** on the eastern horizon and rises (`sun_start_elevation`).
-- The gas giant has its own period of **1200 seconds** on a tilted orbit (`giant_period`). At t=0 it is about **+10°** up and setting. It is not fixed overhead, and it can be up during day or night.
+- The gas giant has its own period of **1200 seconds** on a tilted orbit (`giant_period`). Disc radius is **120** (`giant_radius`). The disc is a darker green (`giant_disc_color` Color(0.10, 0.28, 0.18)) and the lamp is Color(0.16, 0.34, 0.24) (`giant_light_color`). Light energy stays **0.30**, warmth stays **12**, and rads stay **2.3**. At t=0 it is about **+10°** up and setting. It is not fixed overhead, and it can be up during day or night.
 - Sun light energy is **1.1**, gas-giant light energy is **0.30**, ambient energy is **0.03**.
-- Each body's light fades in across the horizon (zero by 8° below, full by 4° above). That light ramp is still in `sky_rig.gd`. Radiation uses a separate ramp, below.
+- The star sky is a shader, so there is no panorama pole.
+- Sun and gas giant lamps are fully on or fully off. Above the camera horizon the lamp is at full Balance energy. At or below the horizon it is hidden and energy is 0. There is no 4 degree fade. The discs are drawn **2500 m** from the camera along the orbital ray, scaled so apparent size is unchanged. Radiation uses a separate ramp, below.
 
 ## Player session
 

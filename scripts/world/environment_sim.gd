@@ -1,7 +1,9 @@
 extends Node
 ## Radiation rate and air temperature from the sky rig, the body, and nearby voxels.
 ## A clear ray keeps a body's horizon gain. A blocked ray keeps a residual from a short fan.
+## Outdoor fill keeps open-pillar umbra from snapping to night when residual hits zero.
 ## Roof cover and tight-shaft depth both pull temperature toward underground_c.
+## A wide sky chimney vents shaft insulation even when chest-height walls stay tight.
 ## Uraninite is the only source that ignores the sky. Rates live in balance.cfg.
 
 const URANINITE_ID := 8
@@ -11,8 +13,6 @@ const SAMPLE_INTERVAL := 0.25
 const FAN_COUNT := 9
 const RING_COUNT := 8
 const RING_REACH := 6.0
-## Wide enough that a one-block pillar does not fill the fan, tight enough that a pocket wall does.
-const SHADE_CONE_DEG := 32.0
 
 var _ore_spike: float = 0.0
 var _sun_visibility: float = 1.0
@@ -20,6 +20,7 @@ var _giant_visibility: float = 1.0
 var _sky_cover: float = 0.0
 var _cover_blocks: float = 0.0
 var _openness: float = 1.0
+var _sky_aperture: float = 1.0
 var _sample_wait: float = 0.0
 var _sky: Node
 var _player: Node3D
@@ -87,8 +88,9 @@ func is_sheltered() -> bool:
 	return _sky_cover >= 0.5
 
 func _refresh_samples() -> void:
-	_refresh_occlusion()
+	# Shelter first so outdoor shade fill can read openness and shelter_amount.
 	_refresh_shelter()
+	_refresh_occlusion()
 	_ore_spike = _measure_ore_spike()
 
 func _refresh_occlusion() -> void:
@@ -119,6 +121,7 @@ func _refresh_shelter() -> void:
 		if not _ray_hits_solid(dir, RING_REACH):
 			open_rays += 1
 	_openness = float(open_rays) / float(RING_COUNT)
+	_sky_aperture = _measure_sky_aperture(origin)
 
 func _fan_direction(index: int) -> Vector3:
 	if index <= 0:
@@ -153,14 +156,14 @@ func _cover_thickness(tool: VoxelTool, origin: Vector3, direction: Vector3, reac
 func _body_gain(visibility: float, elevation_method: StringName) -> float:
 	return clampf(visibility, 0.0, 1.0) * _horizon_factor(_sky_float(elevation_method))
 
-## Clear direct ray: full residual. Blocked: a short fan around that direction.
+## Clear direct ray: full residual. Blocked: soft fan residual, then outdoor fill floor.
 func _measure_visibility(direction_method: StringName, elevation_method: StringName) -> float:
 	if _horizon_factor(_sky_float(elevation_method)) <= 0.0:
 		return 1.0
 	var direction := _body_direction(direction_method, elevation_method)
 	if not _ray_hits_solid(direction):
 		return 1.0
-	return _shade_residual(direction)
+	return _apply_shade_fill(_shade_residual(direction))
 
 func _shade_residual(axis: Vector3) -> float:
 	var count := Balance.shade_rays
@@ -182,6 +185,20 @@ func _residual_from_fraction(fraction: float) -> float:
 		return 0.0
 	return 1.0 - smoothstep(open_at, full_at, fraction)
 
+## Open-horizon fill under a pillar umbra. Closed pockets stay near zero residual.
+func _apply_shade_fill(residual: float) -> float:
+	var fill_min := Balance.shade_fill_min
+	if fill_min <= 0.0:
+		return residual
+	var open_need := Balance.shade_fill_openness
+	var shelter_cut := Balance.shade_fill_shelter_max
+	var shelter := shelter_amount()
+	if _openness <= open_need or shelter >= shelter_cut:
+		return residual
+	var outdoor := smoothstep(open_need, 1.0, _openness) * (1.0 - smoothstep(0.0, shelter_cut, shelter))
+	var floor_vis := fill_min * outdoor
+	return maxf(residual, floor_vis)
+
 func _fan_around(axis: Vector3, index: int, count: int) -> Vector3:
 	var forward := axis.normalized()
 	var reference := Vector3.UP
@@ -190,7 +207,7 @@ func _fan_around(axis: Vector3, index: int, count: int) -> Vector3:
 	var right := reference.cross(forward).normalized()
 	var up := forward.cross(right).normalized()
 	var angle := TAU * (float(index) + 0.5) / float(count)
-	var cone := deg_to_rad(SHADE_CONE_DEG)
+	var cone := deg_to_rad(maxf(Balance.shade_cone_deg, 1.0))
 	var lateral := right * cos(angle) + up * sin(angle)
 	return (forward * cos(cone) + lateral * sin(cone)).normalized()
 
@@ -204,7 +221,7 @@ func _roof_blend() -> float:
 		covered *= clampf(1.0 - _openness, 0.0, 1.0)
 	return clampf(covered, 0.0, 1.0)
 
-## Tight ring only. Enclosure below shaft_enclosure_start stays at surface temperature.
+## Tight ring × depth, reduced by sky-chimney aperture so a widened mouth vents insulation.
 func _shaft_blend() -> float:
 	var distance := Balance.shaft_blend_distance
 	if distance <= 0.0:
@@ -212,7 +229,68 @@ func _shaft_blend() -> float:
 	var tightness := _enclosure_tightness()
 	if tightness <= 0.0:
 		return 0.0
-	return clampf(tightness * smoothstep(0.0, distance, _shaft_depth_blocks()), 0.0, 1.0)
+	var raw := tightness * smoothstep(0.0, distance, _shaft_depth_blocks())
+	return clampf(raw * (1.0 - _chimney_vent_factor()), 0.0, 1.0)
+
+## 0 keeps full shaft insulation; 1 kills it (wide chimney / quarry mouth).
+func _chimney_vent_factor() -> float:
+	var closed_at := Balance.chimney_closed
+	var open_at := Balance.chimney_open
+	if _sky_aperture <= closed_at:
+		return 0.0
+	if open_at <= closed_at or _sky_aperture >= open_at:
+		return 1.0
+	return smoothstep(closed_at, open_at, _sky_aperture)
+
+## Fraction of surface-grid aim points that reach the mouth without hitting shaft walls.
+## Distinguishes a 1×1 chimney from a widened 2×3 (or larger) sky hole at the same depth.
+func _measure_sky_aperture(origin: Vector3) -> float:
+	var radius := Balance.chimney_sample_radius
+	if radius < 0:
+		return 0.0
+	var depth := maxf(_shaft_depth_blocks(), 0.0)
+	# At or above the original surface there is no underground shaft to vent.
+	if depth <= 0.5:
+		return 1.0
+	var reach := depth + 4.0
+	var clears := 0
+	var total := 0
+	for z in range(-radius, radius + 1):
+		for x in range(-radius, radius + 1):
+			total += 1
+			var target := origin + Vector3(float(x), depth + 1.0, float(z))
+			var offset := target - origin
+			if offset.length_squared() < 0.000001:
+				clears += 1
+				continue
+			var free_dist := _ray_free_distance(offset.normalized(), reach)
+			# Reaching the surface plane means this aim point sees sky through the mouth.
+			if free_dist >= depth:
+				clears += 1
+	if total <= 0:
+		return 0.0
+	return float(clears) / float(total)
+
+## Distance along a ray to the first solid voxel, or `distance` if the path stays clear.
+func _ray_free_distance(direction: Vector3, distance: float) -> float:
+	if direction.length_squared() < 0.000001 or distance <= 0.0:
+		return 0.0
+	var player := _player_body()
+	var tool := _voxel_tool()
+	if player == null or tool == null:
+		return 0.0
+	var origin := _chest_world(player)
+	var hit: VoxelRaycastResult = tool.raycast(origin, direction.normalized(), distance)
+	if hit == null:
+		return distance
+	if int(tool.get_voxel(hit.position)) == AIR_ID:
+		return distance
+	var terrain := _terrain_node()
+	var cell_center := Vector3(float(hit.position.x) + 0.5, float(hit.position.y) + 0.5, float(hit.position.z) + 0.5)
+	var spatial := terrain as Node3D
+	if spatial != null:
+		cell_center = spatial.to_global(cell_center)
+	return clampf(origin.distance_to(cell_center), 0.0, distance)
 
 func _enclosure_tightness() -> float:
 	var enclosure := clampf(1.0 - _openness, 0.0, 1.0)

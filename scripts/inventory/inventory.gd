@@ -107,6 +107,18 @@ func assign_hotbar(index: int, id: int) -> void:
 	changed.emit()
 
 
+## Bind a held material onto a hotbar slot and select it. Overrides any existing
+## shortcut. Returns false when the backpack does not hold that id.
+func bind_hotbar(index: int, id: int) -> bool:
+	if index < 0 or index >= _hotbar.size():
+		return false
+	if id == AIR or count(id) <= 0:
+		return false
+	assign_hotbar(index, id)
+	select_hotbar(index)
+	return true
+
+
 func clear_hotbar_slot(index: int) -> void:
 	assign_hotbar(index, AIR)
 

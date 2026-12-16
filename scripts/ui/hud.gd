@@ -13,6 +13,9 @@ const COLOR_MUTED := Color(0.52, 0.56, 0.54, 1)
 const METER_DEADBAND := 0.02
 ## Core drifts about 0.04°C between one-second snapshots. Stay under that.
 const TEMP_DEADBAND := 0.01
+## Mid-tick suit_energy emits (mine/place/spend) must not blank sibling arrows.
+## Hold the last glyph a bit longer than the 1 Hz survival tick.
+const ARROW_HOLD_SEC := 1.25
 const DEPTH_SHOW_M := 0.5
 const ARROW_LEFT := "←"
 const ARROW_RIGHT := "→"
@@ -57,6 +60,7 @@ const ARROW_DOWN := "↓"
 @onready var _pause_overlay: Control = $"%PauseOverlay"
 @onready var _resume_button: Button = $"%ResumeButton"
 @onready var _quit_button: Button = $"%QuitButton"
+@onready var _fps_label: Label = $"%FpsLabel"
 
 var _slot_panels: Array[PanelContainer] = []
 var _slot_swatches: Array[ColorRect] = []
@@ -70,12 +74,21 @@ var _inventory: Node
 var _grox: Node
 var _env: Node
 var _arrow_font: Font
+## Per-stat trend baselines. Only advanced when that stat moves past deadband
+## (or after its arrow hold expires). Full-snapshot replace wiped siblings when
+## suit_energy emitted between 1 Hz ticks.
 var _previous_snapshot: Dictionary = {}
 var _has_previous := false
+## key -> unix-ish seconds; keep last arrow glyph until then when delta is flat.
+var _arrow_hold_until: Dictionary = {}
 var _snapshot_has_altitude := false
 var _inventory_open := false
 var _paused := false
+## Set before the one-frame wait so a second Quit click cannot start another scene change.
+var _quitting := false
 var _dead := false
+## Backpack row under the mouse while the inventory panel is open. 0 = none.
+var _hovered_material_id := 0
 
 
 func _ready() -> void:
@@ -107,11 +120,13 @@ func _ready() -> void:
 
 func _input(event: InputEvent) -> void:
 	if _is_escape(event):
-		if not _dead:
-			if _inventory_open and not _paused:
-				_set_inventory_open(false)
-			else:
-				_set_paused(not _paused)
+		# Death screen owns the cursor. Escape must not pause, recapture, or consume the event.
+		if _dead:
+			return
+		if _inventory_open and not _paused:
+			_set_inventory_open(false)
+		else:
+			_set_paused(not _paused)
 		_handle_input()
 		return
 	if _dead:
@@ -122,6 +137,11 @@ func _input(event: InputEvent) -> void:
 		return
 	if event.is_action_pressed("toggle_inventory"):
 		_set_inventory_open(not _inventory_open)
+		_handle_input()
+		return
+	# Inventory open + hovered backpack row + 1–9 → assign that material (override).
+	# Closed inventory (or no hover) leaves slot_* to Inventory.select_hotbar.
+	if _inventory_open and _try_bind_hovered_hotbar(event):
 		_handle_input()
 
 
@@ -238,6 +258,7 @@ func _sync_already_dead() -> void:
 
 
 func _process(_delta: float) -> void:
+	_fps_label.text = str(Engine.get_frames_per_second())
 	if _snapshot_has_altitude:
 		return
 	_write_altimeter_from_sim()
@@ -259,38 +280,40 @@ func _apply_snapshot(snapshot: Dictionary) -> void:
 	_set_meter(_thirst_bar, _thirst_readout, thirst, false)
 	_set_meter(_oxygen_bar, _oxygen_readout, oxygen, false)
 	_set_meter(_energy_bar, _energy_readout, energy, false)
-	_set_side_arrow(_health_arrow, health, _prev_num("health"), have)
-	_set_side_arrow(_hunger_arrow, hunger, _prev_num("hunger"), have)
-	_set_side_arrow(_thirst_arrow, thirst, _prev_num("thirst"), have)
-	_set_side_arrow(_oxygen_arrow, oxygen, _prev_num("oxygen"), have)
-	_set_side_arrow(_energy_arrow, energy, _prev_num("suit_energy"), have)
+	_update_side_arrow(_health_arrow, "health", health, have)
+	_update_side_arrow(_hunger_arrow, "hunger", hunger, have)
+	_update_side_arrow(_thirst_arrow, "thirst", thirst, have)
+	_update_side_arrow(_oxygen_arrow, "oxygen", oxygen, have)
+	_update_side_arrow(_energy_arrow, "suit_energy", energy, have)
 	var rads := float(snapshot.get("rads_per_sec", snapshot.get("radiation_field", 0.0)))
 	_rads_bar.value = clampf(rads, _rads_bar.min_value, _rads_bar.max_value)
 	_rads_readout.text = "%.1f" % rads
 	_tint(_rads_readout, rads > RADS_WARN_ABOVE)
-	_set_side_arrow(_rads_arrow, rads, _prev_rads(), have)
+	_update_side_arrow(_rads_arrow, "rads_per_sec", rads, have)
 	var dose := _num(snapshot, "radiation")
 	_set_meter(_dose_bar, _dose_readout, dose, true)
-	_set_side_arrow(_dose_arrow, dose, _prev_num("radiation"), have)
+	_update_side_arrow(_dose_arrow, "radiation", dose, have)
 	_apply_temperatures(snapshot, have)
 	_apply_altitude(snapshot)
 	_apply_damage_line(snapshot)
 	_apply_suit_line(float(snapshot.get("suit_integrity", 0.0)))
-	_previous_snapshot = snapshot.duplicate()
+	# Non-trend fields can always refresh; trend keys advance inside arrow helpers.
+	for key in snapshot.keys():
+		if _is_trend_key(str(key)):
+			continue
+		_previous_snapshot[key] = snapshot[key]
 	_has_previous = true
 
 
 func _apply_temperatures(snapshot: Dictionary, have: bool) -> void:
 	var exposure := float(snapshot.get("exposure_c", snapshot.get("temperature", 0.0)))
 	var core := float(snapshot.get("core_c", 0.0))
-	var prev_exposure := float(_previous_snapshot.get("exposure_c", _previous_snapshot.get("temperature", 0.0)))
-	var prev_core := float(_previous_snapshot.get("core_c", 0.0))
 	_exposure_label.text = "Exposure  %d°C" % int(round(exposure))
 	_tint(_exposure_label, exposure < 0.0 or exposure > 30.0)
 	_core_label.text = "Core  %d°C" % int(round(core))
 	_tint(_core_label, core < 30.0 or core > 42.0)
-	_set_vertical_arrow(_exposure_arrow, exposure, prev_exposure, have)
-	_set_vertical_arrow(_core_arrow, core, prev_core, have)
+	_update_vertical_arrow(_exposure_arrow, "exposure_c", exposure, have)
+	_update_vertical_arrow(_core_arrow, "core_c", core, have)
 
 
 func _apply_altitude(snapshot: Dictionary) -> void:
@@ -351,32 +374,55 @@ func _num(snapshot: Dictionary, key: String) -> float:
 
 
 func _prev_num(key: String) -> float:
+	if key == "rads_per_sec":
+		return float(_previous_snapshot.get("rads_per_sec", _previous_snapshot.get("radiation_field", 0.0)))
+	if key == "exposure_c":
+		return float(_previous_snapshot.get("exposure_c", _previous_snapshot.get("temperature", 0.0)))
 	return float(_previous_snapshot.get(key, 0.0))
 
 
-func _prev_rads() -> float:
-	return float(_previous_snapshot.get("rads_per_sec", _previous_snapshot.get("radiation_field", 0.0)))
+func _is_trend_key(key: String) -> bool:
+	match key:
+		"health", "hunger", "thirst", "oxygen", "suit_energy", "rads_per_sec", "radiation_field", "radiation", "exposure_c", "temperature", "core_c":
+			return true
+		_:
+			return false
 
 
-func _set_side_arrow(arrow: Label, current: float, previous: float, have: bool) -> void:
-	_set_trend_arrow(arrow, current, previous, have, METER_DEADBAND, false)
+func _update_side_arrow(arrow: Label, key: String, current: float, have: bool) -> void:
+	_update_trend_arrow(arrow, key, current, have, METER_DEADBAND, false)
 
 
-func _set_vertical_arrow(arrow: Label, current: float, previous: float, have: bool) -> void:
-	_set_trend_arrow(arrow, current, previous, have, TEMP_DEADBAND, true)
+func _update_vertical_arrow(arrow: Label, key: String, current: float, have: bool) -> void:
+	_update_trend_arrow(arrow, key, current, have, TEMP_DEADBAND, true)
 
 
-func _set_trend_arrow(arrow: Label, current: float, previous: float, have: bool, deadband: float, vertical: bool) -> void:
+func _update_trend_arrow(arrow: Label, key: String, current: float, have: bool, deadband: float, vertical: bool) -> void:
 	if arrow == null:
 		return
-	var delta := current - previous
-	if not have or absf(delta) <= deadband:
+	var previous := _prev_num(key)
+	if not have:
 		arrow.text = ""
+		_arrow_hold_until.erase(key)
+		_previous_snapshot[key] = current
 		return
-	if vertical:
-		arrow.text = ARROW_UP if delta > 0.0 else ARROW_DOWN
-	else:
-		arrow.text = ARROW_RIGHT if delta > 0.0 else ARROW_LEFT
+	var delta := current - previous
+	var now := float(Time.get_ticks_msec()) / 1000.0
+	if absf(delta) > deadband:
+		if vertical:
+			arrow.text = ARROW_UP if delta > 0.0 else ARROW_DOWN
+		else:
+			arrow.text = ARROW_RIGHT if delta > 0.0 else ARROW_LEFT
+		_arrow_hold_until[key] = now + ARROW_HOLD_SEC
+		_previous_snapshot[key] = current
+		return
+	# Flat vs this stat's baseline (common on mid-tick energy emits). Hold glyph;
+	# do not advance previous so the next real drain still exceeds deadband.
+	if now < float(_arrow_hold_until.get(key, 0.0)):
+		return
+	arrow.text = ""
+	_arrow_hold_until.erase(key)
+	_previous_snapshot[key] = current
 
 
 func _prepare_arrow_font() -> void:
@@ -516,6 +562,8 @@ func _set_inventory_open(open: bool) -> void:
 	_inventory_panel.visible = open
 	_crosshair.visible = not open
 	_hotbar.z_index = 2 if open else 0
+	if not open:
+		_hovered_material_id = 0
 	if open:
 		_refresh_inventory_list()
 	_set_player_input_locked(open)
@@ -540,9 +588,11 @@ func _refresh_inventory_list() -> void:
 		empty.add_theme_color_override("font_color", COLOR_MUTED)
 		empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_inventory_list.add_child(empty)
+	call_deferred(&"_resync_hovered_inventory_row")
 
 
 func _clear_inventory_rows() -> void:
+	_hovered_material_id = 0
 	for child in _inventory_list.get_children():
 		child.free()
 
@@ -551,7 +601,10 @@ func _add_inventory_row(id: int, amount: int) -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	row.mouse_filter = Control.MOUSE_FILTER_STOP
+	row.set_meta(&"material_id", id)
 	row.set_drag_forwarding(_drag_material.bind(row, id), Callable(), Callable())
+	row.mouse_entered.connect(_on_inventory_row_hover.bind(id, row))
+	row.mouse_exited.connect(_on_inventory_row_unhover.bind(id, row))
 	var swatch := ColorRect.new()
 	swatch.custom_minimum_size = Vector2(14, 14)
 	swatch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -565,6 +618,68 @@ func _add_inventory_row(id: int, amount: int) -> void:
 	row.add_child(swatch)
 	row.add_child(label)
 	_inventory_list.add_child(row)
+
+
+func _try_bind_hovered_hotbar(event: InputEvent) -> bool:
+	if _dead or _paused or _inventory == null:
+		return false
+	var id := _hovered_material_id
+	if id <= 0:
+		return false
+	if int(_inventory.call(&"count", id)) <= 0:
+		return false
+	for slot in HOTBAR_SLOTS:
+		var action_name := "slot_%d" % (slot + 1)
+		if not InputMap.has_action(action_name):
+			continue
+		if not event.is_action_pressed(action_name):
+			continue
+		if _inventory.has_method(&"bind_hotbar"):
+			return bool(_inventory.call(&"bind_hotbar", slot, id))
+		_inventory.call(&"assign_hotbar", slot, id)
+		if _inventory.has_method(&"select_hotbar"):
+			_inventory.call(&"select_hotbar", slot)
+		return true
+	return false
+
+
+func _on_inventory_row_hover(id: int, row: Control) -> void:
+	_hovered_material_id = id
+	row.modulate = Color(1.18, 1.12, 0.92, 1.0)
+
+
+func _on_inventory_row_unhover(_id: int, row: Control) -> void:
+	row.modulate = Color(1, 1, 1, 1)
+
+
+func _resync_hovered_inventory_row() -> void:
+	if not _inventory_open or not is_inside_tree():
+		return
+	var viewport := get_viewport()
+	if viewport == null:
+		return
+	var hovered := viewport.gui_get_hovered_control()
+	var id := _material_id_from_hovered_control(hovered)
+	_hovered_material_id = id
+	for child in _inventory_list.get_children():
+		if not (child is Control):
+			continue
+		var row := child as Control
+		if row.has_meta(&"material_id") and int(row.get_meta(&"material_id")) == id and id > 0:
+			row.modulate = Color(1.18, 1.12, 0.92, 1.0)
+		else:
+			row.modulate = Color(1, 1, 1, 1)
+
+
+func _material_id_from_hovered_control(control: Control) -> int:
+	var node: Node = control
+	while node != null:
+		if node is Control and (node as Control).has_meta(&"material_id"):
+			return int((node as Control).get_meta(&"material_id"))
+		if node == _inventory_list:
+			break
+		node = node.get_parent()
+	return 0
 
 
 func _drag_material(_at: Vector2, row: Control, id: int) -> Variant:
@@ -614,6 +729,7 @@ func _on_player_died() -> void:
 		return
 	_dead = true
 	_inventory_open = false
+	_hovered_material_id = 0
 	_inventory_panel.visible = false
 	_crosshair.visible = false
 	_hotbar.z_index = 0
@@ -621,6 +737,7 @@ func _on_player_died() -> void:
 		_paused = false
 		_pause_overlay.visible = false
 		get_tree().paused = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_refresh_grox()
 	_death_overlay.visible = true
 
@@ -650,11 +767,40 @@ func _on_resume_pressed() -> void:
 
 
 func _on_quit_pressed() -> void:
+	if _quitting:
+		return
+	_quitting = true
 	_paused = false
 	_pause_overlay.visible = false
-	get_tree().paused = false
+	var tree := get_tree()
+	tree.paused = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
+	# VoxelTerrain finishes meshes inside _process. Stopping process, then freeing the
+	# node, deadlocks those worker threads against the main thread. Leave it running
+	# and only stop new viewer work so in-flight meshes can finish.
+	var terrain := tree.get_first_node_in_group(&"voxel_terrain")
+	if terrain == null and tree.current_scene != null:
+		terrain = tree.current_scene.find_child("VoxelTerrain", true, false)
+	if terrain != null and "automatic_loading_enabled" in terrain:
+		terrain.set(&"automatic_loading_enabled", false)
+	var scene := tree.current_scene
+	if scene != null:
+		var pending: Array[Node] = [scene]
+		while not pending.is_empty():
+			var node: Node = pending.pop_back()
+			if node is VoxelViewer:
+				var viewer := node as VoxelViewer
+				viewer.view_distance = 0
+				viewer.requires_visuals = false
+				viewer.requires_collisions = false
+			for child in node.get_children():
+				pending.append(child)
+	# process_frame does not resume while the tree is paused, so this wait is after unpause.
+	for _frame in 3:
+		await tree.process_frame
+		if not is_inside_tree():
+			return
+	tree.change_scene_to_file("res://scenes/main_menu.tscn")
 
 
 func _is_escape(event: InputEvent) -> bool:

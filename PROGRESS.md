@@ -4,17 +4,31 @@ Tested with Godot 4.8.stable.official (`C:\Users\Jacob\# Utilities\@@@LocalInsta
 
 ## Deeper moon, shelter, light, sound
 
+Quit to menu unpauses, leaves the voxel terrain processing, stops new viewer loads (`automatic_loading_enabled` off when present, every VoxelViewer distance 0), waits three frames, then changes to the main menu. Disabling the terrain's process was the lockup.
+
+Sun and gas giant lamps are fully on or fully off. Above the camera horizon the lamp is at full Balance energy. At or below the horizon it is hidden and energy is 0. There is no 4 degree fade. The discs are drawn **2500 m** from the camera along the orbital ray, scaled so apparent size is unchanged (the sun matches the old 16 m disc at 480 m, and the giant matches `giant_radius` 120 at 400 m). The player camera far plane is back to Godot's **4000 m** default. That 40 km far plane was hiding the helmet spot from Forward+ light clusters. The helmet lamp is the **42** degree cone again, shadows off, and it does not use a light projector. Giant rads, warmth, and light energy are unchanged. Exposure rays are unchanged.
+
+Custom shadow settings are gone. The sun and the gas giant use Godot's own directional shadow. `shadow_enabled` matches the lamp: on above the horizon, off when the lamp is hidden. No split, bias, pancake, or degree gate. Terrain casts with the normal one-sided mode, not double-sided. A sun-facing cave floor may be lit. A shadows-only torso and two legs walk with the player on the default layer, so both lights cast them. No custom shadow bounds. The helmet lamp does not cast. Lamps are still fully on above the horizon and hidden at or below it. At spawn the giant is still up, so a soft green fill remains until it sets.
+
+A midday basis guard uses Vector3.FORWARD when the sun is nearly straight up or down, so the light basis cannot collapse.
+
+An FPS label sits at the top-left and reads Engine.get_frames_per_second().
+
+The window is windowed, bordered, resizable, and opens at 1600x900. The cursor is captured while playing, so Escape (which already frees the cursor) then dragging a window edge resizes it. HUD panels stay anchored to the edges.
+
 `balance.cfg` is now `world`, `time`, `player`, `temperature`, `radiation`, `light`, and `audio`, with a comment on every key. Gravity is **5.0** in that file and in project settings. The player applies `Balance.gravity` and jumps at **4.8** m/s (about 2.3 m, shorter hang time). Fall damage is still 9 m/s and scale 4.
 
-The solid column is about **150** blocks. Layers are regolith, basalt, gabbro, peridotite, then a flat bedrock floor that mining cannot remove. Craters come in four overlapping tiers and cannot reach bedrock. Chunk requests use sphere radius **120**, clamped to a box whose corners stay inside that sphere.
+The solid column is about **150** blocks. Layers are regolith, basalt, gabbro, peridotite, then a flat bedrock floor that mining cannot remove. Craters overlap and cannot reach bedrock. Micro bowls pepper the surface (cell **8**, radius **2–4**, rarity **0.75**) on the smooth bowl. Small cells are **14** (radius **3–7**, rarity **0.90**) and medium cells are **32** with rarity **0.70** (radius **6–15**). Large and huge stay uncommon smooth bowls. Rare basins (cell **360**, radius **90–150**, rarity **0.12**) drop across a **10**-block rim to a flat floor at full depth. Chunk requests use sphere radius **192**, clamped to a box whose corners stay inside that sphere.
 
 Surface temperature is about **170°C** in sun and **-160°C** at night (0.8 AU), plus giant warmth. A clear ray to the sun or the gas giant keeps that body's full horizon gain for heat and rads. A blocked ray samples a short fan (`shade_rays` **8**, out to `shade_radius` **8** blocks). Residual stays full at or below hit fraction `shade_open` (**0.10**) and smoothsteps to 0 at `shade_full` (**0.55**). A pillar in the open keeps most of that body's heat and rads. A closed pocket keeps none. Uraninite is unchanged. Dose math is unchanged (sun 7 rad/s, gain 0.10, recover 0.20).
 
 A roof still blends toward **-20°C** over about 20 blocks of cover. A tight shaft does too: depth is the generator surface minus the chest cell, and a tight ring (`shaft_enclosure_full` **0.85**) eases from the sky temperature to underground across **12** blocks (`shaft_blend_distance`). A wide quarry (enclosure below **0.35**) stays at the surface temperature. The stronger of the roof blend and the shaft blend wins. `shelter_amount()`, `altitude_m()`, and `depth_m()` expose that cover, chest height, and depth below the local surface.
 
-Terrain casts double-sided shadows, so a ceiling blocks the sun. Directional lights use 4-split cascades, bias **0.02**, normal bias **0.12**, distance **140**, and pancake **48**. The helmet beam is wider than it is tall (spot about **42°**, `helmet_beam_wide` **1.55**). A shadows-only body walks with the player (`step_rate` **2.2**, `stride_deg` **28**) and is not a lit mesh. Suit energy does not regenerate: placing spends **0.15**, and the helmet lamp drains **0.02** per second. Vitals show change arrows, and an altimeter reads altitude and depth.
+Terrain casts with the normal one-sided mode, not double-sided. A sun-facing cave floor may be lit. Cave ambient energy is **0**. The helmet lamp is the **42** degree cone again, does not cast, and it does not use a light projector. A shadows-only torso and two legs walk with the player on the default layer (`step_rate` **2.2**, `stride_deg` **28**) and are not a lit mesh. No custom shadow bounds. Suit energy does not regenerate: placing spends **0.15**, and the helmet lamp drains **0.02** per second. Vitals show change arrows, and an altimeter reads altitude and depth.
 
-**F** toggles a dim near-white helmet lamp (off by default, cutoff 16). The sky bed is louder in the open (`bed_volume` **0.42**) and ducks toward `bed_sheltered_volume` (**0.05**) as `shelter_amount()` rises. Cues are still Kenney CC0 for jump, land, flashlight, mine, and place. No music.
+**F** toggles a dim near-white helmet lamp (off by default, cutoff 16). The sky bed is generated in code. Open sky uses `bed_volume` (**0.50**) and full shelter is silent (`bed_sheltered_volume` **0**). Cues are still Kenney CC0 for jump, land, flashlight, mine, and place. No music.
+
+The gas giant radius is **120**. The disc is a darker green, `Color(0.10, 0.28, 0.18)`, and the lamp is `Color(0.16, 0.34, 0.24)`. Light energy stays **0.30**, warmth stays **12**, and rads stay **2.3**. The star sky is a shader, so there is no panorama pole.
 
 Headless `res://scenes/world.tscn --quit-after 500` exited **0** with a clean console. A direct check reported surface height **153** at the origin, bedrock on y=0–5, and mining bedrock refused.
 

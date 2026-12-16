@@ -12,8 +12,6 @@ const SPAWN_CLEARANCE: float = 2.0
 const SPAWN_RETRY_SEC: float = 0.25
 const SPAWN_ATTEMPT_LIMIT: int = 40
 const HOVER_CLEARANCE: float = 50.0
-## Visual layer 2. The sun still casts this body. The helmet lamp does not.
-const BODY_SHADOW_LAYER: int = 2
 const STRIDE_SPEED: float = 0.2
 const STRIDE_RETURN: float = 8.0
 
@@ -144,11 +142,10 @@ func _build_helmet_light() -> void:
 	_lamp = SpotLight3D.new()
 	_lamp.name = "HelmetLight"
 	_lamp.visible = false
-	# Godot only samples a spot cookie while shadows are enabled. Opacity 0 keeps
-	# that cookie and still casts no visible lamp shadow. The body is excluded below.
-	_lamp.shadow_enabled = true
-	_lamp.shadow_opacity = 0.0
-	_lamp.shadow_caster_mask = 0xFFFFFFFF & ~BODY_SHADOW_LAYER
+	# Shadows stay off. A projector with shadows off can blank the spot, and a
+	# cookie does not shape the beam unless shadows are on, so none is assigned.
+	# The lamp is the spot cone from helmet_spot_angle.
+	_lamp.shadow_enabled = false
 	_lamp.light_color = Balance.helmet_color
 	_lamp.light_energy = Balance.helmet_energy
 	_lamp.light_specular = 0.25
@@ -157,8 +154,6 @@ func _build_helmet_light() -> void:
 	_lamp.spot_range = maxf(Balance.helmet_cutoff, 1.0)
 	_lamp.spot_angle = Balance.helmet_spot_angle
 	_lamp.spot_attenuation = 1.5
-	# Oval cookie. White passes the beam; black cuts the round cone so it is wider than it is tall.
-	_lamp.light_projector = _make_helmet_cookie()
 	_camera.add_child(_lamp)
 	_lamp_on = false
 
@@ -189,28 +184,6 @@ func _suit_has_energy() -> bool:
 	if stats == null or not ("suit_energy" in stats):
 		return false
 	return float(stats.get(&"suit_energy")) > 0.0
-
-
-func _make_helmet_cookie() -> ImageTexture:
-	const SIZE := 128
-	const SOFT := 0.2
-	var image := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
-	image.fill(Color(0.0, 0.0, 0.0, 1.0))
-	var wide := maxf(Balance.helmet_beam_wide, 0.05)
-	# 1 is a round spot. Larger values stretch the cone horizontally inside the unit circle.
-	var radius_x := 1.0
-	var radius_y := radius_x / wide
-	var span := float(SIZE)
-	for y in SIZE:
-		var v := ((float(y) + 0.5) / span) * 2.0 - 1.0
-		for x in SIZE:
-			var u := ((float(x) + 0.5) / span) * 2.0 - 1.0
-			var along := sqrt((u * u) / (radius_x * radius_x) + (v * v) / (radius_y * radius_y))
-			var mask := 1.0 - smoothstep(1.0 - SOFT, 1.0, along)
-			if mask <= 0.0:
-				continue
-			image.set_pixel(x, y, Color(mask, mask, mask, 1.0))
-	return ImageTexture.create_from_image(image)
 
 
 func _build_body_shadow() -> void:
@@ -250,7 +223,6 @@ func _shadow_box(size: Vector3) -> MeshInstance3D:
 	box.size = size
 	mesh_instance.mesh = box
 	mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
-	mesh_instance.layers = BODY_SHADOW_LAYER
 	mesh_instance.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	return mesh_instance
 
@@ -259,6 +231,7 @@ func _shadow_leg(size: Vector3) -> Node3D:
 	var pivot := Node3D.new()
 	var mesh_instance := _shadow_box(size)
 	mesh_instance.name = "Mesh"
+	# Hip pivot hangs the leg by half its length.
 	mesh_instance.position.y = -size.y * 0.5
 	pivot.add_child(mesh_instance)
 	return pivot

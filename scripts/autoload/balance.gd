@@ -1,5 +1,6 @@
 extends Node
 ## Loads res://balance.cfg once at startup. Gameplay reads these fields instead of scattered constants.
+## Merge A union: World Gen world/light + Survival temperature + Sound audio defaults/loaders.
 
 const PATH := "res://balance.cfg"
 
@@ -8,15 +9,21 @@ var bedrock_thickness := 6
 var regolith_depth := 3
 var basalt_depth := 40
 var gabbro_depth := 90
-var crater_depth_scale := 0.25
-var crater_small_cell := 28
+var hill_amplitude := 3.0
+var crater_depth_scale := 0.50
+var crater_min_depth := 2.5
+var crater_micro_cell := 8
+var crater_micro_radius_min := 2
+var crater_micro_radius_max := 4
+var crater_micro_rarity := 0.75
+var crater_small_cell := 14
 var crater_small_radius_min := 3
 var crater_small_radius_max := 7
-var crater_small_rarity := 0.85
-var crater_medium_cell := 48
+var crater_small_rarity := 0.90
+var crater_medium_cell := 32
 var crater_medium_radius_min := 6
 var crater_medium_radius_max := 15
-var crater_medium_rarity := 0.45
+var crater_medium_rarity := 0.70
 var crater_large_cell := 96
 var crater_large_radius_min := 12
 var crater_large_radius_max := 25
@@ -25,13 +32,21 @@ var crater_huge_cell := 160
 var crater_huge_radius_min := 22
 var crater_huge_radius_max := 40
 var crater_huge_rarity := 0.08
-var chunk_sphere_radius := 120
+var crater_basin_cell := 360
+var crater_basin_radius_min := 90
+var crater_basin_radius_max := 150
+var crater_basin_rarity := 0.12
+var crater_basin_rim := 10
+var chunk_sphere_radius := 192
 
 var day_length := 480.0
 var giant_period := 1200.0
 var sun_start_elevation := -6.0
 var sun_light_energy := 1.1
 var giant_light_energy := 0.30
+var giant_radius := 120.0
+var giant_disc_color := Color(0.10, 0.28, 0.18, 1.0)
+var giant_light_color := Color(0.16, 0.34, 0.24, 1.0)
 var ambient_energy := 0.03
 
 var gravity := 5.0
@@ -61,12 +76,19 @@ var thermal_light_dps := 1.5
 var thermal_heavy_dps := 8.0
 var suit_thermal_insulation := 0.0
 var shade_radius := 8.0
-var shade_rays := 8
-var shade_full := 0.55
-var shade_open := 0.10
+var shade_rays := 12
+var shade_full := 0.85
+var shade_open := 0.12
+var shade_cone_deg := 32.0
+var shade_fill_min := 0.28
+var shade_fill_openness := 0.45
+var shade_fill_shelter_max := 0.22
 var shaft_blend_distance := 12.0
 var shaft_enclosure_start := 0.35
 var shaft_enclosure_full := 0.85
+var chimney_sample_radius := 2
+var chimney_closed := 0.06
+var chimney_open := 0.22
 
 var sun_rads := 7.0
 var giant_rads := 2.3
@@ -88,13 +110,10 @@ var helmet_cutoff := 16.0
 var helmet_energy := 0.85
 var helmet_spot_angle := 42.0
 var helmet_beam_wide := 1.55
-var shadow_bias := 0.02
-var shadow_normal_bias := 0.12
-var shadow_distance := 140.0
-var shadow_pancake := 48.0
+var ambient_cave_energy := 0.0
 
-var bed_volume := 0.42
-var bed_sheltered_volume := 0.05
+var bed_volume := 0.50
+var bed_sheltered_volume := 0.0
 var one_shot_volume := 0.45
 
 
@@ -109,7 +128,13 @@ func _ready() -> void:
 	regolith_depth = _i(cfg, "world", "regolith_depth", regolith_depth)
 	basalt_depth = _i(cfg, "world", "basalt_depth", basalt_depth)
 	gabbro_depth = _i(cfg, "world", "gabbro_depth", gabbro_depth)
+	hill_amplitude = _f(cfg, "world", "hill_amplitude", hill_amplitude)
 	crater_depth_scale = _f(cfg, "world", "crater_depth_scale", crater_depth_scale)
+	crater_min_depth = _f(cfg, "world", "crater_min_depth", crater_min_depth)
+	crater_micro_cell = _i(cfg, "world", "crater_micro_cell", crater_micro_cell)
+	crater_micro_radius_min = _i(cfg, "world", "crater_micro_radius_min", crater_micro_radius_min)
+	crater_micro_radius_max = _i(cfg, "world", "crater_micro_radius_max", crater_micro_radius_max)
+	crater_micro_rarity = _f(cfg, "world", "crater_micro_rarity", crater_micro_rarity)
 	crater_small_cell = _i(cfg, "world", "crater_small_cell", crater_small_cell)
 	crater_small_radius_min = _i(cfg, "world", "crater_small_radius_min", crater_small_radius_min)
 	crater_small_radius_max = _i(cfg, "world", "crater_small_radius_max", crater_small_radius_max)
@@ -126,6 +151,11 @@ func _ready() -> void:
 	crater_huge_radius_min = _i(cfg, "world", "crater_huge_radius_min", crater_huge_radius_min)
 	crater_huge_radius_max = _i(cfg, "world", "crater_huge_radius_max", crater_huge_radius_max)
 	crater_huge_rarity = _f(cfg, "world", "crater_huge_rarity", crater_huge_rarity)
+	crater_basin_cell = _i(cfg, "world", "crater_basin_cell", crater_basin_cell)
+	crater_basin_radius_min = _i(cfg, "world", "crater_basin_radius_min", crater_basin_radius_min)
+	crater_basin_radius_max = _i(cfg, "world", "crater_basin_radius_max", crater_basin_radius_max)
+	crater_basin_rarity = _f(cfg, "world", "crater_basin_rarity", crater_basin_rarity)
+	crater_basin_rim = _i(cfg, "world", "crater_basin_rim", crater_basin_rim)
 	chunk_sphere_radius = _i(cfg, "world", "chunk_sphere_radius", chunk_sphere_radius)
 
 	day_length = _f(cfg, "time", "day_length", day_length)
@@ -133,6 +163,9 @@ func _ready() -> void:
 	sun_start_elevation = _f(cfg, "time", "sun_start_elevation", sun_start_elevation)
 	sun_light_energy = _f(cfg, "time", "sun_light_energy", sun_light_energy)
 	giant_light_energy = _f(cfg, "time", "giant_light_energy", giant_light_energy)
+	giant_radius = _f(cfg, "time", "giant_radius", giant_radius)
+	giant_disc_color = _color(cfg, "time", "giant_disc_color", giant_disc_color)
+	giant_light_color = _color(cfg, "time", "giant_light_color", giant_light_color)
 	ambient_energy = _f(cfg, "time", "ambient_energy", ambient_energy)
 
 	gravity = _f(cfg, "player", "gravity", gravity)
@@ -165,9 +198,16 @@ func _ready() -> void:
 	shade_rays = _i(cfg, "temperature", "shade_rays", shade_rays)
 	shade_full = _f(cfg, "temperature", "shade_full", shade_full)
 	shade_open = _f(cfg, "temperature", "shade_open", shade_open)
+	shade_cone_deg = _f(cfg, "temperature", "shade_cone_deg", shade_cone_deg)
+	shade_fill_min = _f(cfg, "temperature", "shade_fill_min", shade_fill_min)
+	shade_fill_openness = _f(cfg, "temperature", "shade_fill_openness", shade_fill_openness)
+	shade_fill_shelter_max = _f(cfg, "temperature", "shade_fill_shelter_max", shade_fill_shelter_max)
 	shaft_blend_distance = _f(cfg, "temperature", "shaft_blend_distance", shaft_blend_distance)
 	shaft_enclosure_start = _f(cfg, "temperature", "shaft_enclosure_start", shaft_enclosure_start)
 	shaft_enclosure_full = _f(cfg, "temperature", "shaft_enclosure_full", shaft_enclosure_full)
+	chimney_sample_radius = _i(cfg, "temperature", "chimney_sample_radius", chimney_sample_radius)
+	chimney_closed = _f(cfg, "temperature", "chimney_closed", chimney_closed)
+	chimney_open = _f(cfg, "temperature", "chimney_open", chimney_open)
 
 	sun_rads = _f(cfg, "radiation", "sun_rads", sun_rads)
 	giant_rads = _f(cfg, "radiation", "giant_rads", giant_rads)
@@ -189,10 +229,7 @@ func _ready() -> void:
 	helmet_energy = _f(cfg, "light", "helmet_energy", helmet_energy)
 	helmet_spot_angle = _f(cfg, "light", "helmet_spot_angle", helmet_spot_angle)
 	helmet_beam_wide = _f(cfg, "light", "helmet_beam_wide", helmet_beam_wide)
-	shadow_bias = _f(cfg, "light", "shadow_bias", shadow_bias)
-	shadow_normal_bias = _f(cfg, "light", "shadow_normal_bias", shadow_normal_bias)
-	shadow_distance = _f(cfg, "light", "shadow_distance", shadow_distance)
-	shadow_pancake = _f(cfg, "light", "shadow_pancake", shadow_pancake)
+	ambient_cave_energy = maxf(_f(cfg, "light", "ambient_cave_energy", ambient_cave_energy), 0.0)
 
 	bed_volume = _f(cfg, "audio", "bed_volume", bed_volume)
 	bed_sheltered_volume = _f(cfg, "audio", "bed_sheltered_volume", bed_sheltered_volume)
