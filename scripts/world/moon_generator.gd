@@ -29,11 +29,18 @@ var _gabbro_depth := 90
 var _crater_depth_scale := 0.50
 var _crater_min_depth := 2.5
 var _hill_amplitude := 3.0
+var _world_seed := 0
 var _tiers: Array[Dictionary] = []
+var _ore_curves: Array = []
 
 
 func _init() -> void:
 	_copy_balance()
+
+
+## Terrain setup passes the seed after Balance.world_seed is resolved. Workers only read it.
+func set_world_seed(world_seed: int) -> void:
+	_world_seed = world_seed
 
 
 # VoxelMesherBlocky builds cubes from CHANNEL_TYPE ids. An SDF channel is for
@@ -83,6 +90,7 @@ func _copy_balance() -> void:
 	]
 	var balance := _balance_node()
 	if balance == null:
+		_ore_curves = _default_ore_curves()
 		return
 	_column_depth = maxi(int(balance.get("column_depth")), 8)
 	_bedrock_thickness = clampi(int(balance.get("bedrock_thickness")), 1, _column_depth - 2)
@@ -92,6 +100,11 @@ func _copy_balance() -> void:
 	_crater_depth_scale = maxf(float(balance.get("crater_depth_scale")), 0.0)
 	_crater_min_depth = maxf(float(balance.get("crater_min_depth")), 0.0)
 	_hill_amplitude = maxf(float(balance.get("hill_amplitude")), 0.0)
+	var seed_value: Variant = balance.get("world_seed")
+	if seed_value != null:
+		_world_seed = int(seed_value)
+	_ore_curves = _default_ore_curves()
+	_copy_ore_curves(balance)
 	_tiers = [
 		_tier(balance, "micro", 8, 2, 4, 0.75, 41),
 		_tier(balance, "small", 14, 3, 7, 0.90, 17),
@@ -149,8 +162,10 @@ func _hills(x: int, z: int) -> float:
 	var fz := float(z)
 	# Longer wavelengths + softer fine noise → gradual undulation.
 	# Weights sum to 1, then scale by Balance.hill_amplitude.
-	var n := sin(fx * 0.018 + fz * 0.010) * 0.50
-	n += sin(fx * -0.011 + fz * 0.021 + 1.3) * 0.30
+	# Phase stays inside one turn so a large seed does not erase the spatial frequencies.
+	var phase := _seed_phase()
+	var n := sin(fx * 0.018 + fz * 0.010 + phase) * 0.50
+	n += sin(fx * -0.011 + fz * 0.021 + 1.3 + phase) * 0.30
 	n += (_value_noise2(x, z, 24) * 2.0 - 1.0) * 0.14
 	n += (_value_noise2(x + 13, z - 7, 12) * 2.0 - 1.0) * 0.06
 	return n * _hill_amplitude
@@ -215,56 +230,137 @@ func _solid_id(x: int, y: int, z: int, surface: int, ice_top: bool) -> int:
 		if depth == 1 and ice_top:
 			return ICE
 		return REGOLITH
-	# Rare pockets cut through gabbro and peridotite. Veins stay world-space so
-	# neighboring blocks sample the same noise and borders match.
-	if depth > _basalt_depth and _crystal_pocket(x, y, z):
-		return CRYSTAL
+	# Veins stay world-space so neighboring blocks sample the same noise and borders match.
+	# The curve percent is how much of that vein is allowed. Host rock fills the rest.
+	var vein := _vein(x, y, z)
+	var passed: Array[int] = []
+	for curve in _ore_curves:
+		if not (curve is Dictionary):
+			continue
+		var entry: Dictionary = curve
+		var ore_id := int(entry.get("id", 0))
+		if ore_id <= AIR:
+			continue
+		if depth < int(entry.get("min_depth", 0)) or depth > int(entry.get("max_depth", -1)):
+			continue
+		var percent := _curve_percent(entry.get("points", PackedVector2Array()), depth)
+		if percent <= 0.0:
+			continue
+		if vein > 1.0 - percent / 100.0:
+			passed.append(ore_id)
+	if passed.is_empty():
+		return _host_id(depth)
+	if passed.size() == 1:
+		return passed[0]
+	# Stable world hash so a chunk border repeats the same ore.
+	return passed[posmod(_hash3(x + 503, y + 911, z + 127), passed.size())]
+
+
+func _host_id(depth: int) -> int:
 	if depth > _gabbro_depth:
-		if _vein(x, y, z) > 0.76:
-			if _noise3(x + 21, y + 3, z + 8, 12) < 0.5:
-				return GOLD
-			return URANINITE
 		return PERIDOTITE
 	if depth > _basalt_depth:
-		if _vein(x, y, z) > 0.70:
-			return _pick3(x, y, z, COPPER, NICKEL, ILMENITE)
 		return GABBRO
-	if _vein(x, y, z) > 0.64:
-		return _pick3(x, y, z, IRON, BAUXITE, SILICA)
 	return BASALT
 
 
-static func _crystal_pocket(x: int, y: int, z: int) -> bool:
-	return _noise3(x, y, z, 5) > 0.86 and _noise3(x + 4, y + 9, z + 2, 3) > 0.74
+func _curve_percent(points: Variant, depth: int) -> float:
+	if not (points is PackedVector2Array):
+		return 0.0
+	var curve := points as PackedVector2Array
+	var count := curve.size()
+	if count == 0:
+		return 0.0
+	if float(depth) < curve[0].x or float(depth) > curve[count - 1].x:
+		return 0.0
+	if count == 1:
+		return clampf(curve[0].y, 0.0, 100.0)
+	for i in count - 1:
+		var a := curve[i]
+		var b := curve[i + 1]
+		if float(depth) > b.x:
+			continue
+		var span := b.x - a.x
+		if span <= 0.0:
+			return clampf(b.y, 0.0, 100.0)
+		var t := (float(depth) - a.x) / span
+		return clampf(lerpf(a.y, b.y, t), 0.0, 100.0)
+	return 0.0
 
 
-static func _vein(x: int, y: int, z: int) -> float:
+func _copy_ore_curves(balance: Node) -> void:
+	var raw: Variant = balance.get("ore_curves")
+	if not (raw is Array) or (raw as Array).is_empty():
+		return
+	var copied: Array = []
+	for entry in raw:
+		if not (entry is Dictionary):
+			continue
+		var src: Dictionary = entry
+		var points := PackedVector2Array()
+		var raw_points: Variant = src.get("points", PackedVector2Array())
+		if raw_points is PackedVector2Array:
+			points = (raw_points as PackedVector2Array).duplicate()
+		var ore_id := int(src.get("id", 0))
+		if ore_id <= AIR:
+			continue
+		copied.append({
+			"id": ore_id,
+			"min_depth": int(src.get("min_depth", 0)),
+			"max_depth": int(src.get("max_depth", 0)),
+			"points": points,
+		})
+	if not copied.is_empty():
+		_ore_curves = copied
+
+
+func _default_ore_curves() -> Array:
+	var deep := maxi(_column_depth, 90)
+	var mid := 90 + (deep - 90) / 2
+	var deep_points: Array = [Vector2(90, 4), Vector2(mid, 14), Vector2(deep, 4)]
+	return [
+		_ore_curve(IRON, 4, 40, [Vector2(4, 4), Vector2(22, 14), Vector2(40, 4)]),
+		_ore_curve(COPPER, 4, 40, [Vector2(4, 4), Vector2(22, 14), Vector2(40, 4)]),
+		_ore_curve(SILICA, 4, 40, [Vector2(4, 4), Vector2(22, 14), Vector2(40, 4)]),
+		_ore_curve(BAUXITE, 40, 90, [Vector2(40, 4), Vector2(65, 14), Vector2(90, 4)]),
+		_ore_curve(NICKEL, 40, 90, [Vector2(40, 4), Vector2(65, 14), Vector2(90, 4)]),
+		_ore_curve(ILMENITE, 40, 90, [Vector2(40, 4), Vector2(65, 14), Vector2(90, 4)]),
+		_ore_curve(GOLD, 90, deep, deep_points),
+		_ore_curve(URANINITE, 90, deep, deep_points),
+		_ore_curve(CRYSTAL, 90, deep, deep_points),
+	]
+
+
+func _ore_curve(id: int, min_depth: int, max_depth: int, points: Array) -> Dictionary:
+	var packed := PackedVector2Array()
+	for point in points:
+		packed.append(point)
+	return {
+		"id": id,
+		"min_depth": mini(min_depth, max_depth),
+		"max_depth": maxi(min_depth, max_depth),
+		"points": packed,
+	}
+
+
+func _vein(x: int, y: int, z: int) -> float:
 	return _noise3(x, y, z, 6) * 0.65 + _noise3(x + 11, y + 5, z + 19, 3) * 0.35
 
 
-static func _pick3(x: int, y: int, z: int, a: int, b: int, c: int) -> int:
-	var t := _noise3(x + 100, y - 17, z + 40, 10)
-	if t < 0.34:
-		return a
-	if t < 0.67:
-		return b
-	return c
-
-
-static func _value_noise2(x: int, z: int, period: int) -> float:
+func _value_noise2(x: int, z: int, period: int) -> float:
 	var x0 := _floor_div(x, period)
 	var z0 := _floor_div(z, period)
 	return _bilinear(x0, z0, _fade_t(x, period), _fade_t(z, period))
 
 
-static func _noise3(x: int, y: int, z: int, period: int) -> float:
+func _noise3(x: int, y: int, z: int, period: int) -> float:
 	var x0 := _floor_div(x, period)
 	var y0 := _floor_div(y, period)
 	var z0 := _floor_div(z, period)
 	return _trilinear(x0, y0, z0, _fade_t(x, period), _fade_t(y, period), _fade_t(z, period))
 
 
-static func _bilinear(x0: int, z0: int, tx: float, tz: float) -> float:
+func _bilinear(x0: int, z0: int, tx: float, tz: float) -> float:
 	var v00 := _unit(_hash2(x0, z0))
 	var v10 := _unit(_hash2(x0 + 1, z0))
 	var v01 := _unit(_hash2(x0, z0 + 1))
@@ -272,7 +368,7 @@ static func _bilinear(x0: int, z0: int, tx: float, tz: float) -> float:
 	return lerpf(lerpf(v00, v10, tx), lerpf(v01, v11, tx), tz)
 
 
-static func _trilinear(x0: int, y0: int, z0: int, tx: float, ty: float, tz: float) -> float:
+func _trilinear(x0: int, y0: int, z0: int, tx: float, ty: float, tz: float) -> float:
 	var x00 := lerpf(_unit(_hash3(x0, y0, z0)), _unit(_hash3(x0 + 1, y0, z0)), tx)
 	var x10 := lerpf(_unit(_hash3(x0, y0 + 1, z0)), _unit(_hash3(x0 + 1, y0 + 1, z0)), tx)
 	var x01 := lerpf(_unit(_hash3(x0, y0, z0 + 1)), _unit(_hash3(x0 + 1, y0, z0 + 1)), tx)
@@ -292,12 +388,24 @@ static func _unit(h: int) -> float:
 	return float(h & 0xffff) / 65535.0
 
 
-static func _hash2(x: int, z: int) -> int:
-	return _mix(x * 374761393 + z * 668265263 + 1442695041)
+func _seed_phase() -> float:
+	# Fold the whole seed into 16 bits. Seed 0 keeps the original hill phase.
+	var folded := _world_seed ^ (_world_seed >> 16)
+	return float(folded & 0xffff) * (TAU / 65536.0)
 
 
-static func _hash3(x: int, y: int, z: int) -> int:
-	return _mix(x * 374761393 + y * 668265263 + z * 1274126177)
+func _mix_seed(n: int) -> int:
+	# Seed 0 leaves n unchanged. The shift folds high bits into the mask _mix keeps.
+	var seed := _world_seed
+	return _mix(n ^ seed ^ (seed >> 17))
+
+
+func _hash2(x: int, z: int) -> int:
+	return _mix_seed(x * 374761393 + z * 668265263 + 1442695041)
+
+
+func _hash3(x: int, y: int, z: int) -> int:
+	return _mix_seed(x * 374761393 + y * 668265263 + z * 1274126177)
 
 
 static func _mix(n: int) -> int:

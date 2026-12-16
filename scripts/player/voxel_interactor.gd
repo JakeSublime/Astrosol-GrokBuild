@@ -61,12 +61,15 @@ func _mine(tool: VoxelTool, hit: VoxelRaycastResult, _player_body: CharacterBody
 	var cost := Balance.place_energy_cost * 2.0
 	if not _has_suit_energy(cost):
 		return false
+	var inventory := _inventory()
+	if inventory == null or not inventory.has_method(&"can_add") or not inventory.has_method(&"add"):
+		return false
+	if not bool(inventory.call(&"can_add", id, 1)):
+		return false
 	tool.set_voxel(hit.position, AIR_ID)
 	_spend_suit_energy(cost)
 	SoundBoard.play_mine()
-	var inventory := _inventory()
-	if inventory != null and inventory.has_method(&"add"):
-		inventory.call(&"add", id, 1)
+	inventory.call(&"add", id, 1)
 	_emit_mined(id)
 	return true
 

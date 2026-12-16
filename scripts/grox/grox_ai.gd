@@ -129,7 +129,7 @@ func _on_stat_critical(stat_name: String, value: float) -> void:
 	var key := stat_name.strip_edges().to_lower()
 	match key:
 		"hunger":
-			_say("Hunger is critical (%.2f). Eat before you weaken." % value)
+			_say("Hunger is critical (%.2f). Use an emergency ration from the hotbar." % value)
 		"thirst":
 			_say("Thirst is critical (%.2f). Craft water and use it from the hotbar." % value)
 		"oxygen":

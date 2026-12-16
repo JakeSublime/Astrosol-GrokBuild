@@ -12,7 +12,8 @@ const OXYGEN_SUIT_DRAIN := 0.25
 const SUIT_LEAK_BELOW := 50.0
 const RAD_HIGH_AT := 40.0
 const NEED_CRITICAL_BELOW := 15.0
-## These hurts damage health only. Fall and any other cause also hit the suit 1:1.
+## These hurts damage health only. Any other cause also removes
+## amount * suit_integrity_damage_fraction from the suit.
 const SUIT_HIT_EXEMPT: PackedStringArray = ["Hunger", "Thirst", "Oxygen", "Heat", "Cold", "Radiation"]
 const STARVE_DAMAGE := 1.0
 const OXYGEN_DAMAGE := 4.0
@@ -69,6 +70,8 @@ func apply_item_use(kind: String) -> void:
 			thirst = clampf(thirst + 40.0, 0.0, 100.0)
 		"energy":
 			suit_energy = clampf(suit_energy + 40.0, 0.0, 100.0)
+		"hunger":
+			hunger = clampf(hunger + 40.0, 0.0, 100.0)
 		_:
 			return
 	_emit_snapshot()
@@ -132,7 +135,20 @@ func _tick() -> void:
 
 	var exposure := _env_float(&"exposure_celsius", core_c)
 	var insulation := clampf(Balance.suit_thermal_insulation, 0.0, 1.0)
-	core_c += (exposure - core_c) * Balance.core_follow_rate * (1.0 - insulation) * TICK_SEC
+	var neutral := Balance.core_neutral
+	var follow := Balance.core_follow_rate
+	var gap := exposure - core_c
+	var toward_neutral := (core_c < neutral and gap > 0.0) or (core_c > neutral and gap < 0.0)
+	if toward_neutral:
+		follow *= Balance.core_recover_multiplier
+	var step := gap * follow * (1.0 - insulation) * TICK_SEC
+	var next := core_c + step
+	if core_c < neutral and next >= neutral:
+		core_c = neutral
+	elif core_c > neutral and next <= neutral:
+		core_c = neutral
+	else:
+		core_c = next
 
 	hunger = clampf(hunger, 0.0, 100.0)
 	thirst = clampf(thirst, 0.0, 100.0)
@@ -176,7 +192,7 @@ func _hurt(amount: float, cause: String) -> void:
 		return
 	health -= amount
 	if not SUIT_HIT_EXEMPT.has(cause):
-		suit_integrity = clampf(suit_integrity - amount, 0.0, 100.0)
+		suit_integrity = clampf(suit_integrity - amount * Balance.suit_integrity_damage_fraction, 0.0, 100.0)
 	_causes[cause] = true
 	if cause == "Fall":
 		_report_fall = true

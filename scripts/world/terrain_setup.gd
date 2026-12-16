@@ -21,7 +21,10 @@ func _ready() -> void:
 	mesher.library = library
 	mesher.occlusion_enabled = true
 
-	terrain.generator = _MoonGenerator.new()
+	var world_seed := _resolve_world_seed()
+	var generator := _MoonGenerator.new()
+	generator.set_world_seed(world_seed)
+	terrain.generator = generator
 	terrain.mesher = mesher
 	# Block meshes have to cast shadows or directional light passes through them.
 	terrain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
@@ -47,6 +50,19 @@ func _ready() -> void:
 	viewer.requires_visuals = true
 	viewer.requires_collisions = true
 	camera.add_child(viewer)
+
+
+func _resolve_world_seed() -> int:
+	# 0 means roll. The value stays on Balance so the HUD can show the world that was built.
+	# balance.cfg is left alone, so a 0 there still rolls on the next launch.
+	var chosen := int(Balance.world_seed)
+	if chosen != 0:
+		return chosen
+	chosen = int(randi())
+	if chosen <= 0:
+		chosen = 1
+	Balance.world_seed = chosen
+	return chosen
 
 
 func _box_axis_voxels(sphere_radius: int) -> int:

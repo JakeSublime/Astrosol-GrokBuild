@@ -4,6 +4,7 @@ extends Node
 
 const PATH := "res://balance.cfg"
 
+var world_seed := 0
 var column_depth := 150
 var bedrock_thickness := 6
 var regolith_depth := 3
@@ -38,6 +39,8 @@ var crater_basin_radius_max := 150
 var crater_basin_rarity := 0.12
 var crater_basin_rim := 10
 var chunk_sphere_radius := 192
+## Each entry is {id, min_depth, max_depth, points:PackedVector2Array}. points.x is depth, points.y is percent.
+var ore_curves: Array = []
 
 var day_length := 480.0
 var giant_period := 1200.0
@@ -48,6 +51,7 @@ var giant_radius := 120.0
 var giant_disc_color := Color(0.10, 0.28, 0.18, 1.0)
 var giant_light_color := Color(0.16, 0.34, 0.24, 1.0)
 var ambient_energy := 0.03
+var horizon_light_margin_deg := 2.0
 
 var gravity := 5.0
 var jump_speed := 4.8
@@ -57,6 +61,9 @@ var hunger_drain := 0.15
 var thirst_drain := 0.22
 var oxygen_drain := 0.35
 var suit_integrity_loss_rate := 0.02
+var suit_integrity_damage_fraction := 0.05
+var backpack_slots := 24
+var craft_queue_slots := 8
 var craft_energy_per_sec := 0.1
 var place_energy_cost := 0.15
 var helmet_energy_drain := 0.02
@@ -69,8 +76,10 @@ var giant_warmth := 12.0
 var underground_c := -20.0
 var cover_blend_distance := 20.0
 var core_follow_rate := 0.0002
-var core_safe_min := 35.0
-var core_safe_max := 39.0
+var core_safe_min := 33.0
+var core_safe_max := 41.0
+var core_neutral := 37.0
+var core_recover_multiplier := 10.0
 var core_heavy_min := 30.0
 var core_heavy_max := 42.0
 var thermal_light_dps := 1.5
@@ -121,9 +130,11 @@ var one_shot_volume := 0.45
 func _ready() -> void:
 	var cfg := ConfigFile.new()
 	var err := cfg.load(PATH)
+	ore_curves = _default_ore_curves()
 	if err != OK:
 		push_warning("Balance could not load %s (%s). Using built-in defaults." % [PATH, error_string(err)])
 		return
+	world_seed = _i(cfg, "world", "world_seed", world_seed)
 	column_depth = _i(cfg, "world", "column_depth", column_depth)
 	bedrock_thickness = _i(cfg, "world", "bedrock_thickness", bedrock_thickness)
 	regolith_depth = _i(cfg, "world", "regolith_depth", regolith_depth)
@@ -158,6 +169,7 @@ func _ready() -> void:
 	crater_basin_rarity = _f(cfg, "world", "crater_basin_rarity", crater_basin_rarity)
 	crater_basin_rim = _i(cfg, "world", "crater_basin_rim", crater_basin_rim)
 	chunk_sphere_radius = _i(cfg, "world", "chunk_sphere_radius", chunk_sphere_radius)
+	ore_curves = _load_ore_curves(cfg)
 
 	day_length = _f(cfg, "time", "day_length", day_length)
 	giant_period = _f(cfg, "time", "giant_period", giant_period)
@@ -168,6 +180,7 @@ func _ready() -> void:
 	giant_disc_color = _color(cfg, "time", "giant_disc_color", giant_disc_color)
 	giant_light_color = _color(cfg, "time", "giant_light_color", giant_light_color)
 	ambient_energy = _f(cfg, "time", "ambient_energy", ambient_energy)
+	horizon_light_margin_deg = _f(cfg, "time", "horizon_light_margin_deg", horizon_light_margin_deg)
 
 	gravity = _f(cfg, "player", "gravity", gravity)
 	jump_speed = _f(cfg, "player", "jump_speed", jump_speed)
@@ -177,6 +190,9 @@ func _ready() -> void:
 	thirst_drain = _f(cfg, "player", "thirst_drain", thirst_drain)
 	oxygen_drain = _f(cfg, "player", "oxygen_drain", oxygen_drain)
 	suit_integrity_loss_rate = _f(cfg, "player", "suit_integrity_loss_rate", suit_integrity_loss_rate)
+	suit_integrity_damage_fraction = maxf(_f(cfg, "player", "suit_integrity_damage_fraction", suit_integrity_damage_fraction), 0.0)
+	backpack_slots = maxi(_i(cfg, "player", "backpack_slots", backpack_slots), 0)
+	craft_queue_slots = maxi(_i(cfg, "player", "craft_queue_slots", craft_queue_slots), 0)
 	craft_energy_per_sec = _f(cfg, "player", "craft_energy_per_sec", craft_energy_per_sec)
 	place_energy_cost = _f(cfg, "player", "place_energy_cost", place_energy_cost)
 	helmet_energy_drain = _f(cfg, "player", "helmet_energy_drain", helmet_energy_drain)
@@ -191,6 +207,8 @@ func _ready() -> void:
 	core_follow_rate = _f(cfg, "temperature", "core_follow_rate", core_follow_rate)
 	core_safe_min = _f(cfg, "temperature", "core_safe_min", core_safe_min)
 	core_safe_max = _f(cfg, "temperature", "core_safe_max", core_safe_max)
+	core_neutral = _f(cfg, "temperature", "core_neutral", core_neutral)
+	core_recover_multiplier = maxf(_f(cfg, "temperature", "core_recover_multiplier", core_recover_multiplier), 0.0)
 	core_heavy_min = _f(cfg, "temperature", "core_heavy_min", core_heavy_min)
 	core_heavy_max = _f(cfg, "temperature", "core_heavy_max", core_heavy_max)
 	thermal_light_dps = _f(cfg, "temperature", "thermal_light_dps", thermal_light_dps)
@@ -251,3 +269,74 @@ func _color(cfg: ConfigFile, section: String, key: String, fallback: Color) -> C
 	if value is Color:
 		return value
 	return fallback
+
+
+func _s(cfg: ConfigFile, section: String, key: String, fallback: String) -> String:
+	return str(cfg.get_value(section, key, fallback))
+
+
+func _default_ore_curves() -> Array:
+	return [
+		_ore_curve(MaterialDB.ID_IRON, 4, 40, "4:4, 22:14, 40:4"),
+		_ore_curve(MaterialDB.ID_COPPER, 4, 40, "4:4, 22:14, 40:4"),
+		_ore_curve(MaterialDB.ID_SILICA, 4, 40, "4:4, 22:14, 40:4"),
+		_ore_curve(MaterialDB.ID_BAUXITE, 40, 90, "40:4, 65:14, 90:4"),
+		_ore_curve(MaterialDB.ID_NICKEL, 40, 90, "40:4, 65:14, 90:4"),
+		_ore_curve(MaterialDB.ID_ILMENITE, 40, 90, "40:4, 65:14, 90:4"),
+		_ore_curve(MaterialDB.ID_GOLD, 90, column_depth, "90:4, 120:14, 150:4"),
+		_ore_curve(MaterialDB.ID_URANINITE, 90, column_depth, "90:4, 120:14, 150:4"),
+		_ore_curve(MaterialDB.ID_CRYSTAL, 90, column_depth, "90:4, 120:14, 150:4"),
+	]
+
+
+func _load_ore_curves(cfg: ConfigFile) -> Array:
+	var deep := column_depth
+	return [
+		_ore_curve(MaterialDB.ID_IRON, _i(cfg, "world", "iron_min", 4), _i(cfg, "world", "iron_max", 40), _s(cfg, "world", "iron_points", "4:4, 22:14, 40:4")),
+		_ore_curve(MaterialDB.ID_COPPER, _i(cfg, "world", "copper_min", 4), _i(cfg, "world", "copper_max", 40), _s(cfg, "world", "copper_points", "4:4, 22:14, 40:4")),
+		_ore_curve(MaterialDB.ID_SILICA, _i(cfg, "world", "silica_min", 4), _i(cfg, "world", "silica_max", 40), _s(cfg, "world", "silica_points", "4:4, 22:14, 40:4")),
+		_ore_curve(MaterialDB.ID_BAUXITE, _i(cfg, "world", "bauxite_min", 40), _i(cfg, "world", "bauxite_max", 90), _s(cfg, "world", "bauxite_points", "40:4, 65:14, 90:4")),
+		_ore_curve(MaterialDB.ID_NICKEL, _i(cfg, "world", "nickel_min", 40), _i(cfg, "world", "nickel_max", 90), _s(cfg, "world", "nickel_points", "40:4, 65:14, 90:4")),
+		_ore_curve(MaterialDB.ID_ILMENITE, _i(cfg, "world", "ilmenite_min", 40), _i(cfg, "world", "ilmenite_max", 90), _s(cfg, "world", "ilmenite_points", "40:4, 65:14, 90:4")),
+		_ore_curve(MaterialDB.ID_GOLD, _i(cfg, "world", "gold_min", 90), _i(cfg, "world", "gold_max", deep), _s(cfg, "world", "gold_points", "90:4, 120:14, 150:4")),
+		_ore_curve(MaterialDB.ID_URANINITE, _i(cfg, "world", "uraninite_min", 90), _i(cfg, "world", "uraninite_max", deep), _s(cfg, "world", "uraninite_points", "90:4, 120:14, 150:4")),
+		_ore_curve(MaterialDB.ID_CRYSTAL, _i(cfg, "world", "crystal_min", gabbro_depth), _i(cfg, "world", "crystal_max", deep), _s(cfg, "world", "crystal_points", "90:4, 120:14, 150:4")),
+	]
+
+
+func _ore_curve(id: int, min_depth: int, max_depth: int, points_text: String) -> Dictionary:
+	var lo := mini(min_depth, max_depth)
+	var hi := maxi(min_depth, max_depth)
+	return {
+		"id": id,
+		"min_depth": lo,
+		"max_depth": hi,
+		"points": _parse_points(points_text),
+	}
+
+
+## depth:percent pairs. Depths are sorted ascending. Percents are clamped to 0..100.
+func _parse_points(text: String) -> PackedVector2Array:
+	var pairs: Array[Vector2] = []
+	for part in text.split(","):
+		var bits := part.strip_edges().split(":")
+		if bits.size() != 2:
+			continue
+		var depth_text := bits[0].strip_edges()
+		var percent_text := bits[1].strip_edges()
+		if depth_text.is_empty() or percent_text.is_empty() or not depth_text.is_valid_float() or not percent_text.is_valid_float():
+			continue
+		pairs.append(Vector2(float(depth_text), clampf(float(percent_text), 0.0, 100.0)))
+	for i in pairs.size():
+		var best := i
+		for j in range(i + 1, pairs.size()):
+			if pairs[j].x < pairs[best].x:
+				best = j
+		if best != i:
+			var swap := pairs[i]
+			pairs[i] = pairs[best]
+			pairs[best] = swap
+	var packed := PackedVector2Array()
+	for pair in pairs:
+		packed.append(pair)
+	return packed

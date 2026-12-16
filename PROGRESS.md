@@ -2,6 +2,16 @@
 
 Tested with Godot 4.8.stable.official (`C:\Users\Jacob\# Utilities\@@@LocalInstall\Godot\Godot_v4.8.exe`). `application/config/features` is `4.8` and Forward Plus. The voxel addon requires Godot 4.4.1 or newer.
 
+## Craft queue, backpack, and field
+
+Unpaid jobs that have not started are dropped when the crafter tries to start them. A finished job whose outputs will not fit stays at **0.0 s**, drains no suit energy, then deposits and continues once a stack fits. The craft panel shows **8** queue icon slots.
+
+The backpack is **24** stacks in a grid of item pictures. A new run starts with 1 oxygen, 1 water, 1 basic suit recharger, and 3 emergency rations. A ration restores **40** hunger from the hotbar. Nothing crafts it. While the inventory or the pause menu is open, the wheel and the hotbar number keys do not change the selected slot.
+
+`world_seed` **0** rolls once per launch onto `Balance.world_seed` and does not rewrite `balance.cfg`. Pause shows that seed. Ore chances are curves in `balance.cfg`: copper, iron, and silica stay shallow, bauxite stays mid, and the other ores keep their previous bands. Sun and gas-giant lamps stay off until the disc is more than **2** degrees up. Suit integrity loses **5%** of damage from hits other than hunger, thirst, oxygen, heat, cold, and radiation sickness. Core temperature is safe from **33** to **41**. While exposure is moving core toward **37**, follow is **10** times faster, and it stops on 37.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited **0**.
+
 ## Suit crafting
 
 Tab opens the backpack. A button on that panel reads "Crafting →" and swaps the same panel to the suit crafter; "← Inventory" swaps back. Opening the panel starts on the backpack. E no longer processes ice.

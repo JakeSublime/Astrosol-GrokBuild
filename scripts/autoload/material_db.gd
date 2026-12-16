@@ -26,6 +26,7 @@ const ID_IRON_INGOT := 22
 const ID_ALUMINUM_INGOT := 23
 const ID_ELECTROLYTE := 24
 const ID_BASIC_SUIT_RECHARGER := 25
+const ID_EMERGENCY_RATION := 26
 
 const _DEFS := {
 	ID_AIR: {
@@ -236,6 +237,14 @@ const _DEFS := {
 		"radioactive": false,
 		"volatile": false,
 	},
+	ID_EMERGENCY_RATION: {
+		"id": ID_EMERGENCY_RATION,
+		"name": "Emergency ration",
+		"color": Color(0.62, 0.42, 0.22),
+		"placeable": false,
+		"radioactive": false,
+		"volatile": false,
+	},
 }
 
 func get_def(id: int) -> Dictionary:
@@ -268,7 +277,69 @@ func hotbar_use(id: int) -> String:
 		return "thirst"
 	if id == ID_BASIC_SUIT_RECHARGER:
 		return "energy"
+	if id == ID_EMERGENCY_RATION:
+		return "hunger"
 	return ""
+
+
+func blurb(id: int) -> String:
+	match id:
+		ID_AIR:
+			return "Empty space. It is not a material you can carry or place."
+		ID_REGOLITH:
+			return "Loose surface dust. Use it for cover, or grind it into sand."
+		ID_BASALT:
+			return "The shallow host rock. Use it for structure, or grind it into sand."
+		ID_ICE:
+			return "Frozen water in the regolith. Craft it into water, or into oxygen and hydrogen."
+		ID_IRON:
+			return "A metal vein in the shallow crust. Smelt it into iron ingots."
+		ID_COPPER:
+			return "A metal vein in the shallow crust. Smelt it into copper ingots."
+		ID_BAUXITE:
+			return "Aluminum ore in the middle crust. Smelt it into aluminum ingots."
+		ID_GOLD:
+			return "A deep conductive metal. Spend it carefully."
+		ID_URANINITE:
+			return "A deep radioactive ore. Keep exposure short. It can feed an RTG later."
+		ID_ILMENITE:
+			return "A titanium-bearing ore in the middle crust. Keep it for later alloy work."
+		ID_SILICA:
+			return "A pale mineral in the shallow crust. Feedstock for glass and optics."
+		ID_NICKEL:
+			return "An alloy metal in the middle crust. Keep it for suit work."
+		ID_CRYSTAL:
+			return "A deep, high-value mineral. Keep it intact."
+		ID_GABBRO:
+			return "The middle host rock. Use it for structure."
+		ID_PERIDOTITE:
+			return "The deep host rock. Use it for structure."
+		ID_BEDROCK:
+			return "The floor of the column. It cannot be mined or placed."
+		ID_WATER:
+			return "Drinking water. Use it from the hotbar to restore thirst."
+		ID_OXYGEN:
+			return "Breathing gas. Use it from the hotbar to restore oxygen."
+		ID_HYDROGEN:
+			return "Unused. Reserved for a later jetpack."
+		ID_REGOLITH_SAND:
+			return "Ground regolith. Combine it with water to make electrolyte."
+		ID_BASALT_SAND:
+			return "Ground basalt. Combine it with water to make electrolyte."
+		ID_COPPER_INGOT:
+			return "Smelted copper. Used to craft the basic suit recharger."
+		ID_IRON_INGOT:
+			return "Smelted iron. Used to craft the basic suit recharger."
+		ID_ALUMINUM_INGOT:
+			return "Smelted aluminum. A light metal for later crafting."
+		ID_ELECTROLYTE:
+			return "A suit-craft chemical. Used to craft the basic suit recharger."
+		ID_BASIC_SUIT_RECHARGER:
+			return "A charged cell for the suit. Use it from the hotbar to restore suit energy."
+		ID_EMERGENCY_RATION:
+			return "Food. Use it from the hotbar to restore hunger. Nothing crafts it yet."
+		_:
+			return ""
 
 func model_count() -> int:
 	return ID_BEDROCK + 1

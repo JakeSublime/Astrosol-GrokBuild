@@ -1,5 +1,13 @@
 # Astrosol slice notes
 
+## Craft queue, backpack, and field
+
+Unpaid jobs that have not started are cancelled when the crafter tries to start them. A finished job that will not fit in the backpack waits at **0.0 s** with no energy drain, then deposits and continues. The crafter shows **8** queue icon slots.
+
+The backpack grid is **24** stacks, each with an item picture. The starter kit is 1 oxygen, 1 water, 1 basic suit recharger, and 3 emergency rations. Using a ration restores **40** hunger. There is no ration recipe. Opening the inventory or the pause menu locks hotbar scroll and number keys.
+
+`world_seed` **0** rolls a new seed once per launch, stores it on `Balance.world_seed`, and leaves `balance.cfg` at 0. Pause shows the seed. Ore bands in `balance.cfg` are curves: copper, iron, and silica shallow, bauxite mid, other ores on their previous bands. Lamps stay off until the disc is more than **2** degrees above the horizon. Suit integrity loses **5%** of other damage. Core is safe from **33** to **41**, and recovery toward **37** is **10** times faster until it lands on 37.
+
 ## Suit crafting
 
 Tab opens the backpack. A button on that panel reads "Crafting →" and swaps the same panel to the suit crafter; "← Inventory" swaps back. Opening the panel starts on the backpack. E no longer processes ice.

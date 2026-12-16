@@ -154,9 +154,10 @@ func _drive_visible_light(light: DirectionalLight3D, disc_global: Vector3, orbit
 	if camera != null:
 		aim = disc_global - camera.global_position
 		elev = _elevation_degrees(aim)
-	# Above the horizon the lamp is full energy. At or below it the lamp is hidden.
+	# Stay off through the grazing band. Balance.horizon_light_margin_deg is how far
+	# above the horizon the lamp and its shadow turn on. 0 matches the old horizon gate.
 	var gain := 0.0
-	if elev > 0.0:
+	if elev > Balance.horizon_light_margin_deg:
 		gain = 1.0
 	# A zero-energy directional lamp can still cast. Hide it until the disc is up.
 	light.visible = gain > 0.0

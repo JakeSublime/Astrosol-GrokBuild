@@ -1,12 +1,11 @@
 extends Node
 ## Voxel backpack. One stored unit equals one mined voxel. Air is never stored.
+## One stack per material id, capped by Balance.backpack_slots.
 ## Hotbar slots are shortcuts into this backpack, not a second stack.
 
 signal changed
 
 const AIR := 0
-const REGOLITH := 1
-const ICE := 3
 const HOTBAR_SIZE := 9
 
 var _counts: Dictionary[int, int] = {}
@@ -16,11 +15,20 @@ var _selected_slot: int = 0
 
 func _ready() -> void:
 	add_to_group("inventory")
-	add(REGOLITH, 8)
-	add(ICE, 2)
+	add(MaterialDB.ID_OXYGEN, 1)
+	add(MaterialDB.ID_WATER, 1)
+	add(MaterialDB.ID_BASIC_SUIT_RECHARGER, 1)
+	add(MaterialDB.ID_EMERGENCY_RATION, 3)
+	assign_hotbar(0, MaterialDB.ID_OXYGEN)
+	assign_hotbar(1, MaterialDB.ID_WATER)
+	assign_hotbar(2, MaterialDB.ID_BASIC_SUIT_RECHARGER)
+	assign_hotbar(3, MaterialDB.ID_EMERGENCY_RATION)
+	select_hotbar(0)
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _menu_blocks_hotbar():
+		return
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var wheel := (event as InputEventMouseButton).button_index
 		if wheel == MOUSE_BUTTON_WHEEL_UP:
@@ -41,8 +49,16 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 
 
-func add(id: int, amount: int) -> void:
+func can_add(id: int, amount: int) -> bool:
 	if id == AIR or id == MaterialDB.ID_BEDROCK or amount <= 0:
+		return false
+	if _counts.has(id):
+		return true
+	return _counts.size() < Balance.backpack_slots
+
+
+func add(id: int, amount: int) -> void:
+	if not can_add(id, amount):
 		return
 	_counts[id] = count(id) + amount
 	changed.emit()
@@ -83,6 +99,8 @@ func selected_slot() -> int:
 
 
 func select_hotbar(index: int) -> void:
+	if _menu_blocks_hotbar():
+		return
 	if index < 0 or index >= _hotbar.size():
 		return
 	if _selected_slot == index:
@@ -145,6 +163,16 @@ func _blank_hotbar_slots(id: int) -> bool:
 			_hotbar[i] = AIR
 			cleared = true
 	return cleared
+
+
+func _menu_blocks_hotbar() -> bool:
+	var tree := get_tree()
+	if tree == null:
+		return false
+	for node in tree.get_nodes_in_group(&"game_hud"):
+		if node.has_method(&"menu_blocks_hotbar") and bool(node.call(&"menu_blocks_hotbar")):
+			return true
+	return false
 
 
 func _mark_input_handled() -> void:
