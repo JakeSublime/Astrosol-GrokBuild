@@ -32,6 +32,10 @@ const TOOLTIP_DELAY_SEC := 0.4
 const INVENTORY_SCROLL_STEP := 48
 const DEFAULT_BACKPACK_SLOTS := 24
 const DEFAULT_CRAFT_QUEUE_SLOTS := 8
+## One readout line above the queue. Zero minimum height collapses it, and the queue slides up.
+const CRAFT_STATUS_LINE := 22.0
+## Inventory page floor. Crafting drops it so the scroll fills the card instead of growing it.
+const INVENTORY_SCROLL_MIN_Y := 360.0
 ## Designed InventoryPanel anchors: 496 by 580. Cell size is taken from this, never from the live control.
 const INVENTORY_CARD_SIZE := Vector2(496.0, 580.0)
 const INVENTORY_CARD_TOP := -360.0
@@ -801,6 +805,9 @@ func _apply_page_chrome() -> void:
 	_set_craft_chrome_visible(_crafting_page)
 	_inventory_title.text = "CRAFTING" if _crafting_page else "INVENTORY"
 	_inventory_list.add_theme_constant_override("separation", 10 if _crafting_page else 6)
+	if _crafting_page:
+		_place_craft_status_in_suit_spot()
+	_fit_recipe_scroll()
 	_lock_inventory_card()
 	_sync_detail_panel()
 
@@ -817,8 +824,10 @@ func _prepare_craft_controls() -> void:
 	_craft_status.clip_text = true
 	_craft_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_craft_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_craft_status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_craft_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_craft_status.custom_minimum_size = Vector2.ZERO
+	_craft_status.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_craft_status.custom_minimum_size = Vector2(0, CRAFT_STATUS_LINE)
 	# Autowrap keeps a long recipe title from reporting the full string as minimum width.
 	_craft_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_craft_status.max_lines_visible = 1
@@ -829,12 +838,22 @@ func _prepare_craft_controls() -> void:
 
 
 func _place_craft_status_in_suit_spot() -> void:
-	var box := _suit_label.get_parent()
+	var row := _craft_queue.get_parent() if _craft_queue != null else null
+	var box: Node = row.get_parent() if row != null else _suit_label.get_parent()
 	if box == null or _craft_status == null:
 		return
 	if _craft_status.get_parent() != box:
 		_craft_status.reparent(box)
-	box.move_child(_craft_status, _suit_label.get_index() + 1)
+	if row != null and row.get_parent() == box:
+		var row_index := row.get_index()
+		var status_index := _craft_status.get_index()
+		# Immediately above the queue. move_child's index is the slot after removal.
+		var target := row_index if status_index > row_index else maxi(row_index - 1, 0)
+		if status_index != target:
+			box.move_child(_craft_status, target)
+	_craft_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_craft_status.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_craft_status.custom_minimum_size = Vector2(0, CRAFT_STATUS_LINE)
 
 
 func _set_craft_chrome_visible(show: bool) -> void:
@@ -1079,7 +1098,10 @@ func _refresh_craft_queue() -> void:
 	var row := _craft_queue.get_parent()
 	if row is BoxContainer:
 		(row as BoxContainer).alignment = BoxContainer.ALIGNMENT_CENTER
+	if row is Control and row != _craft_status:
+		(row as Control).size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_craft_queue.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_craft_queue.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_craft_queue.columns = mini(maxi(slot_count, 1), 8)
 	_craft_queue.add_theme_constant_override("h_separation", 4)
 	_craft_queue.add_theme_constant_override("v_separation", 0)
@@ -1136,8 +1158,20 @@ func _show_crafter_unavailable() -> void:
 
 func _fit_craft_status(status: String) -> void:
 	_craft_status.text = status
-	# Full width of the card, clipped. A long title must not grow the panel.
-	_craft_status.custom_minimum_size = Vector2.ZERO
+	# Full width of the card, one line tall. A long title must not grow the panel.
+	_craft_status.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_craft_status.custom_minimum_size = Vector2(0, CRAFT_STATUS_LINE)
+
+
+func _fit_recipe_scroll() -> void:
+	if _inventory_scroll == null:
+		return
+	_inventory_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	if _crafting_page:
+		# No 360px floor. The locked card stays 496x580 and this scroll takes what remains.
+		_inventory_scroll.custom_minimum_size = Vector2.ZERO
+	else:
+		_inventory_scroll.custom_minimum_size = Vector2(0, INVENTORY_SCROLL_MIN_Y)
 
 
 func _style_like_page_button(button: Button) -> void:

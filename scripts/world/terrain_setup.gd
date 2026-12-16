@@ -14,6 +14,12 @@ static var _face_textures: Dictionary = {}
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 const _BLOCK_FACE_SHADER := preload("res://scripts/world/block_face.gdshader")
 
+var _generator = null
+var _viewer: VoxelViewer
+var _view_half := 0
+var _sent_center := Vector3.ZERO
+var _view_sent := false
+
 
 func _ready() -> void:
 	var terrain := get_parent() as VoxelTerrain
@@ -31,7 +37,7 @@ func _ready() -> void:
 	var world_seed := _resolve_world_seed()
 	var generator := _MoonGenerator.new()
 	generator.set_world_seed(world_seed)
-	terrain.generator = generator
+	_generator = generator
 	terrain.mesher = mesher
 	# Block meshes have to cast shadows or directional light passes through them.
 	terrain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
@@ -45,9 +51,11 @@ func _ready() -> void:
 	# unload once their centers leave it. The full column is not kept loaded.
 	var axis := _box_axis_voxels(maxi(Balance.chunk_sphere_radius, MESH_BLOCK_SIZE))
 	terrain.max_view_distance = axis
+	_view_half = axis
 
 	var camera := _player_camera()
 	if camera == null:
+		terrain.generator = generator
 		push_error("TerrainSetup could not find the player camera. Chunks will not load.")
 		return
 	var viewer := VoxelViewer.new()
@@ -57,6 +65,25 @@ func _ready() -> void:
 	viewer.requires_visuals = true
 	viewer.requires_collisions = true
 	camera.add_child(viewer)
+	_viewer = viewer
+	# Publish the box before streaming starts, so the first edge blocks already have a shell.
+	_push_loaded_view()
+	terrain.generator = generator
+
+
+func _process(_delta: float) -> void:
+	_push_loaded_view()
+
+
+func _push_loaded_view() -> void:
+	if _generator == null or _viewer == null or not is_instance_valid(_viewer):
+		return
+	var center := _viewer.global_position
+	if _view_sent and center.is_equal_approx(_sent_center):
+		return
+	_sent_center = center
+	_view_sent = true
+	_generator.set_loaded_view(center, _view_half)
 
 
 func _resolve_world_seed() -> int:

@@ -16,7 +16,7 @@ const MISS_RIBBON_DISTANCE := 2.0
 const _NO_CELL := Vector3i(2147483647, 2147483647, 2147483647)
 # Icon colors from item_icon._draw_converter. +X right, -Y down, -Z forward (muzzle).
 # Far enough down and right that the body only clips the bottom-right of a 75° view.
-const _HAND_POS := Vector3(0.28, -0.16, -0.12)
+const _HAND_POS := Vector3(0.18, -0.08, -0.13)
 const _FACE_PROUD := 0.02
 const _FACE_LINE := 0.02
 const _FACE_COLOR := Color(0.95, 0.98, 1.0, 1.0)

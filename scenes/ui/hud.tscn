@@ -768,24 +768,31 @@ theme_override_font_sizes/font_size = 14
 text = "Suit integrity 65%"
 horizontal_alignment = 1
 
-[node name="StatusRow" type="HBoxContainer" parent="InventoryPanel/InventoryBox"]
-visible = false
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/separation = 8
-alignment = 1
-
-[node name="CraftStatus" type="Label" parent="InventoryPanel/InventoryBox/StatusRow"]
+[node name="CraftStatus" type="Label" parent="InventoryPanel/InventoryBox"]
 unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(0, 22)
 layout_mode = 2
-size_flags_horizontal = 4
+size_flags_horizontal = 3
+size_flags_vertical = 8
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
 theme_override_font_sizes/font_size = 14
 text = ""
 horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 3
 clip_text = true
 text_overrun_behavior = 3
+max_lines_visible = 1
+
+[node name="StatusRow" type="HBoxContainer" parent="InventoryPanel/InventoryBox"]
+visible = false
+layout_mode = 2
+size_flags_vertical = 8
+mouse_filter = 2
+theme_override_constants/separation = 8
+alignment = 1
 
 [node name="CraftQueue" type="GridContainer" parent="InventoryPanel/InventoryBox/StatusRow"]
 unique_name_in_owner = true

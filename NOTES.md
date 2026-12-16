@@ -1,5 +1,9 @@
 # Astrosol slice notes
 
+## Light shell, ores, and mining cost
+
+The hand converter sits closer to the corner at `(0.18, -0.08, -0.13)`. Sunrise lamps stay dark until 3 degrees above the local surface, then ease in over 4 seconds. The outer layer of a mesh block that lies outside the loaded view becomes air for meshing only, so the view edge has a face and a low sun does not shine into mined rooms through an unloaded neighbor. That air is not written to the session cache. Ore curve shoulders are 12 and peaks are 40. `mine_energy_scale` is 0.1. Freeze stats keeps suit energy where it is, including mining and crafting. The crafting page shows a 22px status line above the 52px queue.
+
 ## Dev menu, sunrise fade, and respawn
 
 The aimed block face gets a thin outline. Sun and gas giant lamps stay dark until they are 2 degrees above the local surface on the way up, then ease to full over about 2 seconds. On the way down they ease off over about the last 2 seconds and are fully off at the surface line. F1 opens instant mine, freeze stats, and fly (Space up, Left Ctrl down). The inventory card stays a fixed size. The crafting page shows the craft status instead of suit integrity, with larger queue squares. Block icons use the terrain face texture. Death says "You died." and R respawns at the stored world spawn without deleting `temp/session.sqlite`. The bed loops `bed.ogg` and ducks to 0.12 underground. The matter converter loops while the mine button is held and blips on place. `damage.ogg` plays for falls and other non-DOT hits. `addons/` and `temp/` are ignored with no `.gitkeep`.

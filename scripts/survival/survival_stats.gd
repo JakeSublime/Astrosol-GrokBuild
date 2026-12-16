@@ -62,6 +62,9 @@ func _process(delta: float) -> void:
 func drain_suit_energy(amount: float) -> void:
 	if amount <= 0.0:
 		return
+	# Crafting drains between ticks. Freeze holds the charge.
+	if DevFlagsScript.freeze_stats:
+		return
 	var before := suit_energy
 	suit_energy = maxf(0.0, suit_energy - amount)
 	if before > 0.0 and suit_energy <= 0.0:
@@ -107,6 +110,8 @@ func restore_for_respawn() -> void:
 
 func try_spend_energy(amount: float) -> bool:
 	if amount <= 0.0:
+		return true
+	if DevFlagsScript.freeze_stats:
 		return true
 	if suit_energy < amount:
 		return false

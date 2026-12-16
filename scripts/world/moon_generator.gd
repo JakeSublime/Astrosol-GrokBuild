@@ -35,6 +35,10 @@ var _hill_amplitude := 3.0
 var _world_seed := 0
 var _tiers: Array[Dictionary] = []
 var _ore_curves: Array = []
+# Main thread writes these. Workers only read them. Not guarded by the cache mutex.
+var _view_ready := false
+var _view_center := Vector3.ZERO
+var _view_half := 0
 
 
 func _init() -> void:
@@ -58,6 +62,8 @@ func _get_used_channels_mask() -> int:
 
 func _generate_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> void:
 	if _cache != null and _cache.try_restore(out_buffer, origin_in_voxels, lod):
+		# Restored rock still fills mesher padding. Cap outside the loaded box, and do not store the air.
+		_cap_outside_view(out_buffer, origin_in_voxels, lod)
 		return
 	var step := 1 << lod
 	var size := out_buffer.get_size()
@@ -81,6 +87,46 @@ func _generate_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: i
 				out_buffer.set_voxel(id, x, y, z, channel)
 	if _cache != null:
 		_cache.store_type_channel(origin_in_voxels, lod, out_buffer)
+	# Store the real column first. Air outside the loaded box is only for this mesher pass.
+	_cap_outside_view(out_buffer, origin_in_voxels, lod)
+
+
+## Viewer world position and the loaded box half-extent, in voxels. Main thread only.
+func set_loaded_view(center: Vector3, half_extent: int) -> void:
+	_view_center = center
+	_view_half = half_extent
+	_view_ready = true
+
+
+# The outer layer of the buffer, past the loaded view box, becomes air so the
+# outer face is not deleted when the neighbor chunk is unloaded. The core of the
+# block stays as generated. Outside means abs(world - viewer) > half on x, y, or z.
+func _cap_outside_view(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> void:
+	if not _view_ready:
+		return
+	var center := _view_center
+	var half := float(_view_half)
+	var step := 1 << lod
+	var size := out_buffer.get_size()
+	var channel := VoxelBuffer.CHANNEL_TYPE
+	var last_x := size.x - 1
+	var last_y := size.y - 1
+	var last_z := size.z - 1
+	for z in size.z:
+		var edge_z := z == 0 or z == last_z
+		var wz := origin_in_voxels.z + z * step
+		var outside_z := absf(float(wz) - center.z) > half
+		for x in size.x:
+			var edge_xz := edge_z or x == 0 or x == last_x
+			var wx := origin_in_voxels.x + x * step
+			var outside_xz := outside_z or absf(float(wx) - center.x) > half
+			for y in size.y:
+				# Only the buffer's outer layer. The core of a loaded block stays solid.
+				if not edge_xz and y != 0 and y != last_y:
+					continue
+				var wy := origin_in_voxels.y + y * step
+				if outside_xz or absf(float(wy) - center.y) > half:
+					out_buffer.set_voxel(AIR, x, y, z, channel)
 
 
 ## Y of the first empty voxel above the solid column. Spawn on this Y.
@@ -328,14 +374,14 @@ func _copy_ore_curves(balance: Node) -> void:
 func _default_ore_curves() -> Array:
 	var deep := maxi(_column_depth, 90)
 	var mid := 90 + (deep - 90) / 2
-	var deep_points: Array = [Vector2(90, 4), Vector2(mid, 14), Vector2(deep, 4)]
+	var deep_points: Array = [Vector2(90, 12), Vector2(mid, 40), Vector2(deep, 12)]
 	return [
-		_ore_curve(IRON, 4, 40, [Vector2(4, 4), Vector2(22, 14), Vector2(40, 4)]),
-		_ore_curve(COPPER, 4, 40, [Vector2(4, 4), Vector2(22, 14), Vector2(40, 4)]),
-		_ore_curve(SILICA, 4, 40, [Vector2(4, 4), Vector2(22, 14), Vector2(40, 4)]),
-		_ore_curve(BAUXITE, 40, 90, [Vector2(40, 4), Vector2(65, 14), Vector2(90, 4)]),
-		_ore_curve(NICKEL, 40, 90, [Vector2(40, 4), Vector2(65, 14), Vector2(90, 4)]),
-		_ore_curve(ILMENITE, 40, 90, [Vector2(40, 4), Vector2(65, 14), Vector2(90, 4)]),
+		_ore_curve(IRON, 4, 40, [Vector2(4, 12), Vector2(22, 40), Vector2(40, 12)]),
+		_ore_curve(COPPER, 4, 40, [Vector2(4, 12), Vector2(22, 40), Vector2(40, 12)]),
+		_ore_curve(SILICA, 4, 40, [Vector2(4, 12), Vector2(22, 40), Vector2(40, 12)]),
+		_ore_curve(BAUXITE, 40, 90, [Vector2(40, 12), Vector2(65, 40), Vector2(90, 12)]),
+		_ore_curve(NICKEL, 40, 90, [Vector2(40, 12), Vector2(65, 40), Vector2(90, 12)]),
+		_ore_curve(ILMENITE, 40, 90, [Vector2(40, 12), Vector2(65, 40), Vector2(90, 12)]),
 		_ore_curve(GOLD, 90, deep, deep_points),
 		_ore_curve(URANINITE, 90, deep, deep_points),
 		_ore_curve(CRYSTAL, 90, deep, deep_points),

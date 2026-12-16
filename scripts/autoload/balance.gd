@@ -367,30 +367,30 @@ func _s(cfg: ConfigFile, section: String, key: String, fallback: String) -> Stri
 
 func _default_ore_curves() -> Array:
 	return [
-		_ore_curve(MaterialDB.ID_IRON, 4, 40, "4:4, 22:14, 40:4"),
-		_ore_curve(MaterialDB.ID_COPPER, 4, 40, "4:4, 22:14, 40:4"),
-		_ore_curve(MaterialDB.ID_SILICA, 4, 40, "4:4, 22:14, 40:4"),
-		_ore_curve(MaterialDB.ID_BAUXITE, 40, 90, "40:4, 65:14, 90:4"),
-		_ore_curve(MaterialDB.ID_NICKEL, 40, 90, "40:4, 65:14, 90:4"),
-		_ore_curve(MaterialDB.ID_ILMENITE, 40, 90, "40:4, 65:14, 90:4"),
-		_ore_curve(MaterialDB.ID_GOLD, 90, column_depth, "90:4, 120:14, 150:4"),
-		_ore_curve(MaterialDB.ID_URANINITE, 90, column_depth, "90:4, 120:14, 150:4"),
-		_ore_curve(MaterialDB.ID_CRYSTAL, 90, column_depth, "90:4, 120:14, 150:4"),
+		_ore_curve(MaterialDB.ID_IRON, 4, 40, "4:12, 22:40, 40:12"),
+		_ore_curve(MaterialDB.ID_COPPER, 4, 40, "4:12, 22:40, 40:12"),
+		_ore_curve(MaterialDB.ID_SILICA, 4, 40, "4:12, 22:40, 40:12"),
+		_ore_curve(MaterialDB.ID_BAUXITE, 40, 90, "40:12, 65:40, 90:12"),
+		_ore_curve(MaterialDB.ID_NICKEL, 40, 90, "40:12, 65:40, 90:12"),
+		_ore_curve(MaterialDB.ID_ILMENITE, 40, 90, "40:12, 65:40, 90:12"),
+		_ore_curve(MaterialDB.ID_GOLD, 90, column_depth, "90:12, 120:40, 150:12"),
+		_ore_curve(MaterialDB.ID_URANINITE, 90, column_depth, "90:12, 120:40, 150:12"),
+		_ore_curve(MaterialDB.ID_CRYSTAL, 90, column_depth, "90:12, 120:40, 150:12"),
 	]
 
 
 func _load_ore_curves(cfg: ConfigFile) -> Array:
 	var deep := column_depth
 	return [
-		_ore_curve(MaterialDB.ID_IRON, _i(cfg, "world", "iron_min", 4), _i(cfg, "world", "iron_max", 40), _s(cfg, "world", "iron_points", "4:4, 22:14, 40:4")),
-		_ore_curve(MaterialDB.ID_COPPER, _i(cfg, "world", "copper_min", 4), _i(cfg, "world", "copper_max", 40), _s(cfg, "world", "copper_points", "4:4, 22:14, 40:4")),
-		_ore_curve(MaterialDB.ID_SILICA, _i(cfg, "world", "silica_min", 4), _i(cfg, "world", "silica_max", 40), _s(cfg, "world", "silica_points", "4:4, 22:14, 40:4")),
-		_ore_curve(MaterialDB.ID_BAUXITE, _i(cfg, "world", "bauxite_min", 40), _i(cfg, "world", "bauxite_max", 90), _s(cfg, "world", "bauxite_points", "40:4, 65:14, 90:4")),
-		_ore_curve(MaterialDB.ID_NICKEL, _i(cfg, "world", "nickel_min", 40), _i(cfg, "world", "nickel_max", 90), _s(cfg, "world", "nickel_points", "40:4, 65:14, 90:4")),
-		_ore_curve(MaterialDB.ID_ILMENITE, _i(cfg, "world", "ilmenite_min", 40), _i(cfg, "world", "ilmenite_max", 90), _s(cfg, "world", "ilmenite_points", "40:4, 65:14, 90:4")),
-		_ore_curve(MaterialDB.ID_GOLD, _i(cfg, "world", "gold_min", 90), _i(cfg, "world", "gold_max", deep), _s(cfg, "world", "gold_points", "90:4, 120:14, 150:4")),
-		_ore_curve(MaterialDB.ID_URANINITE, _i(cfg, "world", "uraninite_min", 90), _i(cfg, "world", "uraninite_max", deep), _s(cfg, "world", "uraninite_points", "90:4, 120:14, 150:4")),
-		_ore_curve(MaterialDB.ID_CRYSTAL, _i(cfg, "world", "crystal_min", gabbro_depth), _i(cfg, "world", "crystal_max", deep), _s(cfg, "world", "crystal_points", "90:4, 120:14, 150:4")),
+		_ore_curve(MaterialDB.ID_IRON, _i(cfg, "world", "iron_min", 4), _i(cfg, "world", "iron_max", 40), _s(cfg, "world", "iron_points", "4:12, 22:40, 40:12")),
+		_ore_curve(MaterialDB.ID_COPPER, _i(cfg, "world", "copper_min", 4), _i(cfg, "world", "copper_max", 40), _s(cfg, "world", "copper_points", "4:12, 22:40, 40:12")),
+		_ore_curve(MaterialDB.ID_SILICA, _i(cfg, "world", "silica_min", 4), _i(cfg, "world", "silica_max", 40), _s(cfg, "world", "silica_points", "4:12, 22:40, 40:12")),
+		_ore_curve(MaterialDB.ID_BAUXITE, _i(cfg, "world", "bauxite_min", 40), _i(cfg, "world", "bauxite_max", 90), _s(cfg, "world", "bauxite_points", "40:12, 65:40, 90:12")),
+		_ore_curve(MaterialDB.ID_NICKEL, _i(cfg, "world", "nickel_min", 40), _i(cfg, "world", "nickel_max", 90), _s(cfg, "world", "nickel_points", "40:12, 65:40, 90:12")),
+		_ore_curve(MaterialDB.ID_ILMENITE, _i(cfg, "world", "ilmenite_min", 40), _i(cfg, "world", "ilmenite_max", 90), _s(cfg, "world", "ilmenite_points", "40:12, 65:40, 90:12")),
+		_ore_curve(MaterialDB.ID_GOLD, _i(cfg, "world", "gold_min", 90), _i(cfg, "world", "gold_max", deep), _s(cfg, "world", "gold_points", "90:12, 120:40, 150:12")),
+		_ore_curve(MaterialDB.ID_URANINITE, _i(cfg, "world", "uraninite_min", 90), _i(cfg, "world", "uraninite_max", deep), _s(cfg, "world", "uraninite_points", "90:12, 120:40, 150:12")),
+		_ore_curve(MaterialDB.ID_CRYSTAL, _i(cfg, "world", "crystal_min", gabbro_depth), _i(cfg, "world", "crystal_max", deep), _s(cfg, "world", "crystal_points", "90:12, 120:40, 150:12")),
 	]
 
 
