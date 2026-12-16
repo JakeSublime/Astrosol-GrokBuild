@@ -7,6 +7,7 @@ class_name VoxelShutdown
 ## while the tree is paused, so this wait would never return.
 
 const _WAIT_MSEC := 2000
+const _SessionCache := preload("res://scripts/world/session_cache.gd")
 const _VOXEL_CLASSES: Array[StringName] = [&"VoxelEngine", &"VoxelServer"]
 const _STATS_METHODS: Array[StringName] = [
 	&"get_stats",
@@ -17,6 +18,13 @@ const _STATS_METHODS: Array[StringName] = [
 
 
 static func prepare_and_wait(tree: SceneTree) -> void:
+	await _wait_until_idle(tree)
+	# Quit, quit-to-menu, and death reload reach this after the drain above.
+	# The session database does not survive into the next run.
+	_SessionCache.discard_session()
+
+
+static func _wait_until_idle(tree: SceneTree) -> void:
 	var terrain := _find_terrain(tree)
 	if terrain != null and &"automatic_loading_enabled" in terrain:
 		terrain.set(&"automatic_loading_enabled", false)

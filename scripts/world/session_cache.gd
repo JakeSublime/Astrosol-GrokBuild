@@ -1,0 +1,219 @@
+extends RefCounted
+## One SQLite connection for the temporary world cache at res://temp/session.sqlite.
+##
+## Binding: godot-sqlite 4.9 (Piet Bronders / 2shady4u), SQLite 3.51.0.
+## Godot loads res://addons/godot-sqlite/gdsqlite.gdextension at startup.
+## Entry symbol sqlite_library_init, compatibility_minimum 4.7, so the Godot 4.7.1
+## binaries load in Godot 4.8 and register class SQLite. No editor plugin is enabled.
+## Desktop debug and release libraries are in addons/godot-sqlite/bin/.
+##
+## _mutex guards _db. Voxel workers call try_restore and store_type_channel, so
+## every use of the connection happens inside _mutex.
+##
+## Schema version 1:
+## schema_meta(version INTEGER)
+## world(id INTEGER PRIMARY KEY, seed INTEGER NOT NULL, extra TEXT NOT NULL DEFAULT '{}')
+## chunk(cx INTEGER, cy INTEGER, cz INTEGER, lod INTEGER, blocks BLOB NOT NULL,
+##       extra TEXT NOT NULL DEFAULT '{}', PRIMARY KEY (cx, cy, cz, lod))
+## extra stays at the default '{}'. Chunk keys are origin_in_voxels plus lod.
+
+const SESSION_PATH := "res://temp/session.sqlite"
+const SCHEMA_VERSION := 1
+
+static var _session = null
+
+var _mutex := Mutex.new()
+var _db: Object
+var _broken := false
+
+
+## Opens a new empty database for this run. Call from the main thread, before workers start.
+func open_session(world_seed: int) -> bool:
+	if _session != null:
+		_session.close()
+		_session = null
+	_broken = false
+	# A crashed run can leave the previous file. This run starts with no cache.
+	if not _delete_database_files():
+		return false
+	var folder := ProjectSettings.globalize_path("res://temp")
+	DirAccess.make_dir_recursive_absolute(folder)
+	if not DirAccess.dir_exists_absolute(folder):
+		push_error("Session cache could not create the temp folder.")
+		return false
+	_mutex.lock()
+	var opened := _open_unlocked(world_seed)
+	if opened:
+		_session = self
+	else:
+		_close_unlocked()
+	_mutex.unlock()
+	if not opened:
+		_delete_database_files()
+	return opened
+
+
+## True when the saved type channel was copied into the buffer. Caller skips noise.
+func try_restore(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> bool:
+	_mutex.lock()
+	var bytes := PackedByteArray()
+	if _db != null and not _broken:
+		bytes = _select_blocks(origin_in_voxels, lod)
+	_mutex.unlock()
+	return _apply_type_channel(out_buffer, bytes)
+
+
+func store_type_channel(origin_in_voxels: Vector3i, lod: int, out_buffer: VoxelBuffer) -> void:
+	var bytes := out_buffer.get_channel_as_byte_array(VoxelBuffer.CHANNEL_TYPE)
+	if _depth_for_byte_count(_voxel_count(out_buffer), bytes.size()) < 0:
+		return
+	_mutex.lock()
+	if _db != null and not _broken:
+		# extra is omitted so the schema default '{}' is stored.
+		_exec(
+			"INSERT OR REPLACE INTO chunk(cx, cy, cz, lod, blocks) VALUES (?, ?, ?, ?, ?);",
+			[origin_in_voxels.x, origin_in_voxels.y, origin_in_voxels.z, lod, bytes]
+		)
+	_mutex.unlock()
+
+
+## Closes the connection and deletes the database. Safe after voxel tasks have drained.
+static func discard_session() -> void:
+	var session = _session
+	_session = null
+	if session != null:
+		session.close()
+	_delete_database_files()
+
+
+func close() -> void:
+	_mutex.lock()
+	_close_unlocked()
+	_mutex.unlock()
+
+
+func _open_unlocked(world_seed: int) -> bool:
+	_broken = false
+	if not ClassDB.class_exists(&"SQLite"):
+		push_error("Session cache needs godot-sqlite. Godot loads res://addons/godot-sqlite/gdsqlite.gdextension, which registers class SQLite.")
+		return false
+	var db: Object = ClassDB.instantiate(&"SQLite")
+	if db == null:
+		push_error("Session cache could not create the SQLite connection.")
+		return false
+	db.set(&"verbosity_level", 0)
+	db.set(&"path", SESSION_PATH)
+	if not bool(db.call(&"open_db")):
+		push_error("Session cache could not open %s. %s" % [SESSION_PATH, str(db.get(&"error_message"))])
+		db.call(&"close_db")
+		return false
+	_db = db
+	return _create_schema(world_seed)
+
+
+func _create_schema(world_seed: int) -> bool:
+	if not _exec("CREATE TABLE schema_meta(version INTEGER);"):
+		return false
+	if not _exec("CREATE TABLE world(id INTEGER PRIMARY KEY, seed INTEGER NOT NULL, extra TEXT NOT NULL DEFAULT '{}');"):
+		return false
+	if not _exec("CREATE TABLE chunk(cx INTEGER, cy INTEGER, cz INTEGER, lod INTEGER, blocks BLOB NOT NULL, extra TEXT NOT NULL DEFAULT '{}', PRIMARY KEY (cx, cy, cz, lod));"):
+		return false
+	if not _exec("INSERT INTO schema_meta(version) VALUES (?);", [SCHEMA_VERSION]):
+		return false
+	# extra is omitted so the schema default '{}' is stored.
+	if not _exec("INSERT INTO world(id, seed) VALUES (1, ?);", [world_seed]):
+		return false
+	return true
+
+
+func _close_unlocked() -> void:
+	if _db == null:
+		return
+	var db := _db
+	_db = null
+	db.call(&"close_db")
+
+
+# Caller holds _mutex.
+func _select_blocks(origin_in_voxels: Vector3i, lod: int) -> PackedByteArray:
+	var sql := "SELECT blocks FROM chunk WHERE cx=? AND cy=? AND cz=? AND lod=?;"
+	if not _exec(sql, [origin_in_voxels.x, origin_in_voxels.y, origin_in_voxels.z, lod]):
+		return PackedByteArray()
+	var rows: Variant = _db.get(&"query_result")
+	if not (rows is Array) or (rows as Array).is_empty():
+		return PackedByteArray()
+	var row: Variant = (rows as Array)[0]
+	if not (row is Dictionary):
+		return PackedByteArray()
+	return _blob_from_row(row as Dictionary)
+
+
+func _blob_from_row(row: Dictionary) -> PackedByteArray:
+	var value: Variant = row.get("blocks", null)
+	if not (value is PackedByteArray):
+		value = row.get(&"blocks", null)
+	if value is PackedByteArray:
+		return (value as PackedByteArray).duplicate()
+	return PackedByteArray()
+
+
+# Caller holds _mutex.
+func _exec(sql: String, bindings: Array = []) -> bool:
+	if _broken or _db == null:
+		return false
+	var ok := bool(_db.call(&"query_with_bindings", sql, bindings))
+	if ok:
+		return true
+	_broken = true
+	push_error("Session cache SQL failed: %s" % str(_db.get(&"error_message")))
+	return false
+
+
+func _apply_type_channel(buffer: VoxelBuffer, bytes: PackedByteArray) -> bool:
+	var count := _voxel_count(buffer)
+	var depth := _depth_for_byte_count(count, bytes.size())
+	if depth < 0:
+		return false
+	# The buffer already has a depth. Keep it when the saved bytes match.
+	# Otherwise the saved length picks the depth so the raw copy fits.
+	if buffer.get_channel_depth(VoxelBuffer.CHANNEL_TYPE) != depth:
+		buffer.set_channel_depth(VoxelBuffer.CHANNEL_TYPE, depth)
+	buffer.set_channel_from_byte_array(VoxelBuffer.CHANNEL_TYPE, bytes)
+	return true
+
+
+func _voxel_count(buffer: VoxelBuffer) -> int:
+	var size := buffer.get_size()
+	return size.x * size.y * size.z
+
+
+func _depth_for_byte_count(voxel_count: int, byte_count: int) -> int:
+	if voxel_count <= 0 or byte_count <= 0 or byte_count % voxel_count != 0:
+		return -1
+	return _depth_for_bytes(int(byte_count / voxel_count))
+
+
+func _depth_for_bytes(bpp: int) -> int:
+	if bpp == 1:
+		return VoxelBuffer.DEPTH_8_BIT
+	if bpp == 2:
+		return VoxelBuffer.DEPTH_16_BIT
+	if bpp == 4:
+		return VoxelBuffer.DEPTH_32_BIT
+	if bpp == 8:
+		return VoxelBuffer.DEPTH_64_BIT
+	return -1
+
+
+static func _delete_database_files() -> bool:
+	var ok := true
+	var suffixes: Array[String] = ["", "-journal", "-wal", "-shm"]
+	for suffix in suffixes:
+		var absolute := ProjectSettings.globalize_path(SESSION_PATH + suffix)
+		if not FileAccess.file_exists(absolute):
+			continue
+		var err := DirAccess.remove_absolute(absolute)
+		if err != OK and FileAccess.file_exists(absolute):
+			push_error("Session cache could not delete %s." % absolute)
+			ok = false
+	return ok

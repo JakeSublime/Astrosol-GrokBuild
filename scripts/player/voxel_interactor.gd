@@ -3,11 +3,19 @@ extends Node
 ## Block edit along the camera ray. VoxelTool.raycast hit fields used: position, previous_position (Vector3i).
 ## Mining holds on one cell until base_seconds * converter_multiplier elapse, then spends energy once.
 ## Placing is instant, costs half of that block's mine energy, and waits place_cooldown.
+## The converter is a few boxes on the camera, lower right. The ribbon starts at the muzzle tip
+## and ends on the camera center ray (the hit face, or a short miss distance).
 
 const REACH: float = 6.0
 const AIR_ID: int = 0
 const PLACE_RIBBON_SEC := 0.18
+const MISS_RIBBON_DISTANCE := 2.0
 const _NO_CELL := Vector3i(2147483647, 2147483647, 2147483647)
+# Icon colors from item_icon._draw_converter. +X right, -Y down, -Z forward (muzzle).
+const _HAND_POS := Vector3(0.10, -0.028, -0.13)
+const _COLOR_METAL := Color(0.7, 0.74, 0.76, 1)
+const _COLOR_BODY := Color(0.22, 0.24, 0.27, 1)
+const _COLOR_PLASMA := Color(0.4, 0.86, 1.0, 1)
 
 var _place_wait: float = 0.0
 var _discovered: Dictionary[int, bool] = {}
@@ -17,9 +25,9 @@ var _mine_progress: float = 0.0
 var _ribbon: MeshInstance3D
 var _ribbon_mesh: ImmediateMesh
 var _ribbon_mat: StandardMaterial3D
-var _ribbon_hit: Vector3 = Vector3.ZERO
-var _ribbon_mining: bool = false
 var _ribbon_until: float = 0.0
+var _converter: Node3D
+var _muzzle_tip: Marker3D
 
 
 func _physics_process(delta: float) -> void:
@@ -30,9 +38,10 @@ func _physics_process(delta: float) -> void:
 	if not mining:
 		_item_use_latched = false
 		_clear_mine_progress()
-	_ribbon_mining = false
 
 	var player := _player()
+	var camera := _camera_of(player) if player != null else null
+	_sync_converter(camera)
 	if player == null or _controls_blocked(player):
 		_clear_mine_progress()
 		_ribbon_until = 0.0
@@ -54,7 +63,6 @@ func _physics_process(delta: float) -> void:
 		_finish_ribbon(now)
 		return
 
-	var camera := _camera_of(player)
 	var tool := _voxel_tool()
 	if camera == null or tool == null:
 		_clear_mine_progress()
@@ -68,22 +76,16 @@ func _physics_process(delta: float) -> void:
 	if hit == null:
 		if mining:
 			_clear_mine_progress()
-		_finish_ribbon(now)
+		_draw_ribbon(camera)
 		return
 
 	if mining:
-		if _advance_mine(tool, hit, delta, multiplier):
-			_ribbon_hit = _face_point(hit)
-			_ribbon_mining = true
+		_advance_mine(tool, hit, delta, multiplier)
 	elif placing and _place_wait <= 0.0 and _place(tool, hit, player):
 		_place_wait = Balance.place_cooldown
-		_ribbon_hit = _face_point(hit)
 		_ribbon_until = now + PLACE_RIBBON_SEC
 
-	if _ribbon_mining or now < _ribbon_until:
-		_draw_ribbon(camera)
-	else:
-		_hide_ribbon()
+	_draw_ribbon(camera)
 
 
 ## Consumes one carried stack and applies the same survival effect as mining with that hotbar item selected.
@@ -270,7 +272,7 @@ func _clear_mine_progress() -> void:
 
 
 func _finish_ribbon(now: float) -> void:
-	if _ribbon_mining or now < _ribbon_until:
+	if now < _ribbon_until:
 		var player := _player()
 		if player != null:
 			var camera := _camera_of(player)
@@ -280,12 +282,42 @@ func _finish_ribbon(now: float) -> void:
 	_hide_ribbon()
 
 
-func _face_point(hit: VoxelRaycastResult) -> Vector3:
-	var delta := Vector3(hit.position - hit.previous_position)
-	var center := Vector3(hit.position) + Vector3(0.5, 0.5, 0.5)
-	if delta.length_squared() < 0.01:
-		return center
-	return center - delta.normalized() * 0.5
+## Point on the camera center ray where it enters the hit cell. Negative when the face cannot be solved.
+func _entry_distance(origin: Vector3, direction: Vector3, hit: VoxelRaycastResult) -> float:
+	var step := hit.position - hit.previous_position
+	var axis := -1
+	var sign := 0
+	if step.x != 0:
+		axis = 0
+		sign = step.x
+	elif step.y != 0:
+		axis = 1
+		sign = step.y
+	elif step.z != 0:
+		axis = 2
+		sign = step.z
+	if axis < 0:
+		return -1.0
+	var origin_axis := origin.x
+	var dir_axis := direction.x
+	var face := float(hit.position.x)
+	if axis == 1:
+		origin_axis = origin.y
+		dir_axis = direction.y
+		face = float(hit.position.y)
+	elif axis == 2:
+		origin_axis = origin.z
+		dir_axis = direction.z
+		face = float(hit.position.z)
+	# Stepping in +axis crosses the cell's min face. Stepping in -axis crosses max.
+	if sign < 0:
+		face += 1.0
+	if absf(dir_axis) < 0.000001:
+		return -1.0
+	var t := (face - origin_axis) / dir_axis
+	if t < 0.0:
+		return -1.0
+	return t
 
 
 func _ensure_ribbon(camera: Camera3D) -> void:
@@ -315,16 +347,36 @@ func _ensure_ribbon(camera: Camera3D) -> void:
 
 func _draw_ribbon(camera: Camera3D) -> void:
 	_ensure_ribbon(camera)
-	var local_from := Vector3(0.0, 0.0, -0.28)
-	var local_to := camera.global_transform.affine_inverse() * _ribbon_hit
+	_ensure_converter(camera)
+	if _converter == null or not _converter.visible or _muzzle_tip == null:
+		_hide_ribbon()
+		return
+	# Muzzle tip, not the camera origin. The end stays on the crosshair ray.
+	var local_from := camera.global_transform.affine_inverse() * _muzzle_tip.global_position
+	var center := _viewport_center(camera)
+	var origin := camera.project_ray_origin(center)
+	var direction := camera.project_ray_normal(center)
+	if direction.length_squared() < 0.000001:
+		_hide_ribbon()
+		return
+	direction = direction.normalized()
+	var end := origin + direction * MISS_RIBBON_DISTANCE
+	var tool := _voxel_tool()
+	if tool != null:
+		var hit: VoxelRaycastResult = tool.raycast(origin, direction, REACH)
+		if hit != null:
+			var t := _entry_distance(origin, direction, hit)
+			if t >= 0.0:
+				# A hair short of the face so the tip does not fight the block depth.
+				end = origin + direction * maxf(t - 0.02, 0.05)
+	var local_to := camera.global_transform.affine_inverse() * end
 	var beam := local_to - local_from
 	var length := beam.length()
-	if length < 0.08 or local_to.z > -0.05:
+	# The face has to sit past the muzzle. A closer hit would draw the beam backward.
+	if length < 0.02 or local_to.z > local_from.z - 0.01:
 		_hide_ribbon()
 		return
 	var dir := beam / length
-	# Stop just short of the face so the tip does not fight the block depth.
-	local_to = local_from + dir * maxf(length - 0.04, 0.05)
 	var view := Vector3(0.0, 0.0, -1.0)
 	var side := dir.cross(view)
 	if side.length_squared() < 0.0001:
@@ -355,9 +407,84 @@ func _add_ribbon_strip(from: Vector3, to: Vector3, side: Vector3, width: float, 
 
 
 func _hide_ribbon() -> void:
-	_ribbon_mining = false
 	if _ribbon != null and is_instance_valid(_ribbon):
 		_ribbon.visible = false
+
+
+func _sync_converter(camera: Camera3D) -> void:
+	if camera == null:
+		if _converter != null and is_instance_valid(_converter):
+			_converter.visible = false
+		return
+	_ensure_converter(camera)
+	_converter.visible = _converter_in_hand()
+
+
+func _converter_in_hand() -> bool:
+	var inventory := _inventory()
+	if inventory == null or not inventory.has_method(&"equipment_slot"):
+		return false
+	var stack: Variant = inventory.call(&"equipment_slot", _equip_tool_index(inventory))
+	if stack is not Dictionary:
+		return false
+	var slot: Dictionary = stack
+	if int(slot.get("count", 0)) <= 0:
+		return false
+	return int(slot.get("id", AIR_ID)) == MaterialDB.ID_SURVIVAL_MATTER_CONVERTER
+
+
+func _equip_tool_index(inventory: Node) -> int:
+	var script := inventory.get_script() as Script
+	if script != null:
+		var constants: Dictionary = script.get_script_constant_map()
+		if constants.has("EQUIP_TOOL"):
+			return int(constants["EQUIP_TOOL"])
+	return 1
+
+
+func _ensure_converter(camera: Camera3D) -> void:
+	if _converter != null and is_instance_valid(_converter):
+		if _converter.get_parent() != camera:
+			var parent := _converter.get_parent()
+			if parent != null:
+				parent.remove_child(_converter)
+			camera.add_child(_converter)
+		return
+	_converter = Node3D.new()
+	_converter.name = "MatterConverter"
+	_converter.position = _HAND_POS
+	_converter.visible = false
+	var body := _tool_box(Vector3(0.03, 0.03, 0.06), _COLOR_METAL)
+	body.name = "Body"
+	body.position = Vector3(0.0, 0.0, -0.03)
+	_converter.add_child(body)
+	var grip := _tool_box(Vector3(0.022, 0.04, 0.022), _COLOR_BODY)
+	grip.name = "Grip"
+	grip.position = Vector3(0.0, -0.031, -0.008)
+	_converter.add_child(grip)
+	var muzzle := _tool_box(Vector3(0.023, 0.023, 0.04), _COLOR_PLASMA)
+	muzzle.name = "Muzzle"
+	muzzle.position = Vector3(0.0, 0.0, -0.08)
+	_converter.add_child(muzzle)
+	_muzzle_tip = Marker3D.new()
+	_muzzle_tip.name = "MuzzleTip"
+	_muzzle_tip.position = Vector3(0.0, 0.0, -0.102)
+	_converter.add_child(_muzzle_tip)
+	camera.add_child(_converter)
+
+
+func _tool_box(size: Vector3, color: Color) -> MeshInstance3D:
+	var mesh_instance := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = size
+	mesh_instance.mesh = box
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = color
+	mesh_instance.material_override = mat
+	mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mesh_instance.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	return mesh_instance
 
 
 func _player() -> CharacterBody3D:

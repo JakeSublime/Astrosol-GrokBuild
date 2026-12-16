@@ -148,23 +148,46 @@ func _draw_position(camera: Camera3D, orbital_dir: Vector3) -> Vector3:
 	return camera.global_position + direction * BODY_DRAW_DISTANCE
 
 func _drive_visible_light(light: DirectionalLight3D, disc_global: Vector3, orbital_dir: Vector3, full_energy: float, camera: Camera3D) -> float:
-	# No camera yet: keep the orbital ray. With a camera, aim along the ray to the disc.
+	# Aim stays on the orbital ray (the camera-to-disc ray). The noon basis guard uses that aim.
+	# The lamp gate does not. Exposure, heat, and radiation keep using orbital elevation.
 	var aim := orbital_dir
-	var elev := _elevation_degrees(orbital_dir)
 	if camera != null:
 		aim = disc_global - camera.global_position
-		elev = _elevation_degrees(aim)
-	# On as soon as the disc is above the camera horizon. Full Balance energy, or hidden.
-	# Upward faces drop the skim in the block shader. This lamp is not held off for a band.
+	# Above the local ground line: full Balance energy and a shadow. On that line or below: hidden.
+	var up := _surface_to_disc_up(disc_global)
 	var gain := 0.0
-	if elev > 0.0:
+	if up > 0.0:
 		gain = 1.0
-	# A zero-energy directional lamp can still cast. Hide it until the disc is up.
+	# A zero-energy directional lamp can still cast. Hide it until the disc clears the ground.
 	light.visible = gain > 0.0
 	_drive_light(light, aim, full_energy, gain)
-	# Same gate as the lamp: up means a plain shadow, down means none.
 	light.shadow_enabled = gain > 0.0
-	return elev
+	return up
+
+
+## World-up component of the direction from the terrain surface under the player body to the disc.
+## The surface point is (player.x, surface_height, player.z). Positive means the body is up.
+## Zero when the player or the generator surface cannot be read, which keeps the lamp off.
+func _surface_to_disc_up(disc_global: Vector3) -> float:
+	var tree := get_tree()
+	if tree == null:
+		return 0.0
+	var player := tree.get_first_node_in_group(&"player") as Node3D
+	if player == null:
+		return 0.0
+	var terrain := tree.get_first_node_in_group(&"voxel_terrain") as Node3D
+	if terrain == null or not terrain.has_method(&"get_generator"):
+		return 0.0
+	var generator: Variant = terrain.call(&"get_generator")
+	if not (generator is Object):
+		return 0.0
+	var generator_object := generator as Object
+	if not generator_object.has_method(&"surface_height"):
+		return 0.0
+	var local := terrain.to_local(player.global_position)
+	var height := float(generator_object.call(&"surface_height", floori(local.x), floori(local.z)))
+	var surface := Vector3(player.global_position.x, height, player.global_position.z)
+	return disc_global.y - surface.y
 
 func _drive_light(light: DirectionalLight3D, direction: Vector3, full_energy: float, gain: float) -> void:
 	_orient_light(light, direction)

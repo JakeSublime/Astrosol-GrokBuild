@@ -21,6 +21,9 @@ const PERIDOTITE := 14 # MaterialDB.ID_PERIDOTITE
 const BEDROCK := 15 # MaterialDB.ID_BEDROCK
 
 # Copied from Balance on the main thread in _init. Workers only read these.
+const _SessionCache := preload("res://scripts/world/session_cache.gd")
+
+var _cache = null
 var _column_depth := 150
 var _bedrock_thickness := 6
 var _regolith_depth := 3
@@ -39,8 +42,12 @@ func _init() -> void:
 
 
 ## Terrain setup passes the seed after Balance.world_seed is resolved. Workers only read it.
+## The cache opens here, on the main thread, before this generator is attached to the terrain.
 func set_world_seed(world_seed: int) -> void:
 	_world_seed = world_seed
+	var cache := _SessionCache.new()
+	if cache.open_session(world_seed):
+		_cache = cache
 
 
 # VoxelMesherBlocky builds cubes from CHANNEL_TYPE ids. An SDF channel is for
@@ -50,6 +57,8 @@ func _get_used_channels_mask() -> int:
 
 
 func _generate_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> void:
+	if _cache != null and _cache.try_restore(out_buffer, origin_in_voxels, lod):
+		return
 	var step := 1 << lod
 	var size := out_buffer.get_size()
 	var channel := VoxelBuffer.CHANNEL_TYPE
@@ -70,6 +79,8 @@ func _generate_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: i
 				elif wy >= bedrock_top and wy < surface:
 					id = _solid_id(wx, wy, wz, surface, ice_top)
 				out_buffer.set_voxel(id, x, y, z, channel)
+	if _cache != null:
+		_cache.store_type_channel(origin_in_voxels, lod, out_buffer)
 
 
 ## Y of the first empty voxel above the solid column. Spawn on this Y.
