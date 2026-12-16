@@ -13,6 +13,9 @@ const ID_ILMENITE := 9
 const ID_SILICA := 10
 const ID_NICKEL := 11
 const ID_CRYSTAL := 12
+const ID_GABBRO := 13
+const ID_PERIDOTITE := 14
+const ID_BEDROCK := 15
 
 const _DEFS := {
 	ID_AIR: {
@@ -119,6 +122,30 @@ const _DEFS := {
 		"radioactive": false,
 		"volatile": false,
 	},
+	ID_GABBRO: {
+		"id": ID_GABBRO,
+		"name": "Gabbro",
+		"color": Color(0.18, 0.24, 0.26),
+		"placeable": true,
+		"radioactive": false,
+		"volatile": false,
+	},
+	ID_PERIDOTITE: {
+		"id": ID_PERIDOTITE,
+		"name": "Peridotite",
+		"color": Color(0.34, 0.36, 0.16),
+		"placeable": true,
+		"radioactive": false,
+		"volatile": false,
+	},
+	ID_BEDROCK: {
+		"id": ID_BEDROCK,
+		"name": "Bedrock",
+		"color": Color(0.07, 0.07, 0.08),
+		"placeable": false,
+		"radioactive": false,
+		"volatile": false,
+	},
 }
 
 func get_def(id: int) -> Dictionary:
@@ -143,6 +170,10 @@ func is_placeable(id: int) -> bool:
 	if def.is_empty():
 		return false
 	return bool(def["placeable"])
+
+func model_count() -> int:
+	return ID_BEDROCK + 1
+
 
 func all_solid_ids() -> Array:
 	var ids: Array = []

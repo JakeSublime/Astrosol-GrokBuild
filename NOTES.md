@@ -4,17 +4,23 @@ This slice is a first-person blocky-voxel moon. Terrain is cubic voxels (Voxel T
 
 ## World
 
-- Gravity is **2.2** m/s² downward (`physics/3d/default_gravity`). The player uses `get_gravity()`. Gravity is not a `balance.cfg` key.
-- Jump impulse is **3.2** m/s (`balance.cfg` `[body] jump_velocity`). That is a hop of about 2.3 m, not enough to cause fall damage.
+- Gravity is **5.0** m/s². The player applies `Balance.gravity` each airborne frame. `physics/3d/default_gravity` is the same 5.0 so the editor matches.
+- Jump speed is **4.8** m/s (`[player] jump_speed`). Height is v²/(2g) ≈ **2.3 m**, the same hop as the old 3.2 m/s at 2.2 m/s². Hang time is about **1.9 s** instead of **2.9 s**. A hop still does not cause fall damage.
 - Fall damage applies when downward speed on landing is above **9** m/s: **4** health per m/s over that threshold (`fall_speed_threshold`, `fall_damage_scale`). The spawn drop does not count. Landing is reported to `SurvivalStats.apply_impact`.
-- One voxel is 1 meter. Depth is voxels below the local surface (0 = surface).
+- One voxel is 1 meter. A flat column is **150** blocks (`column_depth`), from y=0 upward. Hills are about ±9. Craters lower the surface and cannot cut into bedrock.
+- The bottom **6** blocks are flat bedrock (`MaterialDB.ID_BEDROCK`). It is not placeable. Mining it does nothing and adds nothing.
+- Above bedrock, from the local surface down: regolith (3 blocks, ice still on deep crater floors), basalt, gabbro, then peridotite. Gabbro and peridotite carry the deeper ores so the extra depth is not empty rock.
+- Craters overlap. Four tiers, center depth about **0.25 × radius**: small radius 3–7 (common), medium 6–15, large 12–25 (uncommon), huge 22–40 (rare). Larger tiers use wider cells.
+- Chunk loading reads `chunk_sphere_radius` (**120**). This VoxelTerrain streams a box, not a sphere, so both axes are shrunk until a corner of that box stays inside the sphere (about **64** voxels with 16-voxel blocks). Looking up or down uses that same distance. A deep dig moves the box, so the far horizon unloads. The whole 150-block column is not kept loaded.
+- **F** toggles a helmet spot light. It starts off. Color is near-white, energy **0.85**, useful reach about **10** blocks, hard cutoff **16**.
 - Terrain meshes cast shadows. The sun and the gas giant are directional lights with shadows (about 100 m).
 - Materials use flat albedo colors from `MaterialDB`. No textures in this slice.
 - There are no saves. World, inventory, and suit state last for the session only.
+- Sound is a quiet looping bed plus short cues (jump, land, flashlight, mine, place). No music. The bed gets quieter under cover. Cue files are Kenney CC0 (impact and interface). The bed is a generated noise loop in `assets/audio/bed.wav` and is meant to be replaced.
 
 ## Time and sky
 
-Sky numbers are in `balance.cfg` under `[sky]`. Edit the file and restart. There is no settings menu.
+Sky numbers are in `balance.cfg` under `[time]`. Edit the file and restart. There is no settings menu.
 
 - A full solar day is **480 seconds** (`day_length`).
 - The sun starts at **-6°** on the eastern horizon and rises (`sun_start_elevation`).
@@ -42,19 +48,21 @@ A new run still starts with 8 regolith and 2 ice in the backpack. They are not o
 
 The table below is the intended band layout. The running generator in `moon_generator.gd` does not use these exact cutoffs. Host rock fills the band. Listed materials are the deposits that generate inside it. `AIR` (id 0) is empty space and is not an ore.
 
+Depth is blocks below the local surface. Bedrock is the flat floor at y=0 and ignores these bands.
+
 | Band | Depth (voxels) | Host | Deposits |
 | --- | --- | --- | --- |
-| Surface | 0–7 | Regolith | Ice, sparse |
-| Shallow | 8–23 | Basalt | Silica, Copper |
-| Mid | 24–47 | Basalt | Iron, Bauxite, Ilmenite |
-| Deep | 48–79 | Basalt | Nickel, Gold |
-| Extreme | 80+ | Basalt | Uraninite, Crystal (anomaly pockets) |
+| Surface | 1–3 | Regolith | Ice on some deep crater floors |
+| Shallow | 4–40 | Basalt | Iron, Bauxite, Silica |
+| Middle | 41–90 | Gabbro | Copper, Nickel, Ilmenite, Crystal pockets |
+| Deep | 91 until bedrock | Peridotite | Gold, Uraninite, Crystal pockets |
+| Floor | y=0–5 | Bedrock | None. Cannot be mined or placed. |
 
 ## Radiation and heat
 
 Sky exposure and nearby ore add. Shade is per body. Uraninite ignores the sky.
 
-Rates are in `balance.cfg` under `[radiation]` and `[temperature]`.
+Rates are in `balance.cfg` under `[radiation]` and `[temperature]`. These temperatures are for a moon at about **0.8 AU**: sunlit air near **170°C**, night near **-160°C**.
 
 ```
 rads_per_sec = sun_gain * sun_rads
@@ -79,19 +87,19 @@ Defaults: `sun_rads` **7**, `giant_rads` **2.3**.
 
 **Exposure** is outside temperature in °C. **Core** is body temperature and starts at **37°C**.
 
-- Exposure blends from **-80°C** in darkness (`night_c`) to **70°C** in full sun (`sunlit_c`), plus up to **12°C** from the gas giant (`giant_warmth`), using the same gains as radiation (shade included). A night spawn with the giant up is about **-68°C**.
-- Climbing pulls exposure toward **-110°C** (`altitude_floor_c`) over 20 blocks above the surface. Being buried pulls it toward **5°C** (`underground_c`) over 6 blocks (`underground_depth`).
-- Each second, core moves by `(exposure - core) * core_follow_rate * (1 - suit_thermal_insulation)`. It does not step a fixed 1°C. Default follow rate is **0.0002** and insulation is **0**. Held at exposure **-70°C**, core is still about **35.7°C** after 60 seconds. At **-80°C** it is about **35.6°C**. Cold damage starts below **35°C**, so a night spawn does not take cold damage in that first minute.
+- Exposure blends from **-160°C** in darkness (`night_c`) to **170°C** in full sun (`sunlit_c`), plus up to **12°C** from the gas giant (`giant_warmth`), using the same gains as radiation. A blocked sun adds no sun heat. A night spawn with the giant up is about **-148°C**.
+- Standing below the original surface is not underground. A fan of voxel rays (straight up plus a ring) measures sky cover, and a horizontal ring measures how open the space is. Open sky, including a wide quarry, stays at the surface temperature. A roofed shaft blends from that temperature toward **-20°C** (`underground_c`) with a smoothstep over about **20** blocks of overhead cover (`cover_blend_distance`). Walls beside you are not a roof.
+- Each second, core moves by `(exposure - core) * core_follow_rate * (1 - suit_thermal_insulation)`. Default follow rate is **0.0002** and insulation is **0**. At about **-148°C**, core slips under the **35°C** cold line a little before 60 seconds. The radiation dose math is unchanged: full sun still adds **0.50** dose per second, so dose is **30** after 60 seconds and light damage at **50** is still about **100** seconds.
 - Core damage is none from 35–39°C, light from 30–42°C outside that safe band, and heavy outside 30–42°C.
 - Suit integrity is a backpack line, not a vitals bar. It wears down when the rate stays above 1 rad/s (`suit_integrity_loss_rate`, default 0.4), and a suit below 50% leaks extra oxygen.
 
 ## Project wiring
 
 - Main scene: `res://scenes/main_menu.tscn`
-- Autoloads: `MaterialDB` (`scripts/autoload/material_db.gd`), `GameEvents` (`scripts/autoload/game_events.gd`), `Balance` (`scripts/autoload/balance.gd`)
-- Balance file: `res://balance.cfg` at the project root. Sections: `sky`, `radiation`, `temperature`, `body`.
+- Autoloads: `MaterialDB` (`scripts/autoload/material_db.gd`), `GameEvents` (`scripts/autoload/game_events.gd`), `Balance` (`scripts/autoload/balance.gd`), `SoundBoard` (`scripts/autoload/sound_board.gd`)
+- Balance file: `res://balance.cfg` at the project root. Sections: `world`, `time`, `player`, `temperature`, `radiation`, `light`, `audio`. One comment line sits above each key.
 - Renderer feature: Forward Plus, Godot **4.8**
-- Actions: `move_forward` (W), `move_back` (S), `move_left` (A), `move_right` (D), `jump` (Space), `mine` (left mouse), `place` (right mouse), `process_ice` (E), `toggle_inventory` (Tab), `slot_1` … `slot_9` (keys 1–9)
+- Actions: `move_forward` (W), `move_back` (S), `move_left` (A), `move_right` (D), `jump` (Space), `flashlight` (F), `mine` (left mouse), `place` (right mouse), `process_ice` (E), `toggle_inventory` (Tab), `slot_1` … `slot_9` (keys 1–9)
 - Esc and R are read by the HUD. They are not InputMap actions.
 
 ## Out of scope

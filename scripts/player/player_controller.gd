@@ -1,7 +1,7 @@
 extends CharacterBody3D
 
-## First-person body. Gravity comes from project settings (2.2), not balance.cfg.
-## Jump and the fall-damage threshold are read from balance.cfg.
+## First-person body. Gravity and jump speed come from balance.cfg.
+## Fall damage uses the threshold and scale in balance.cfg.
 ## Feet are the bottom of the capsule; the body origin is the capsule center.
 
 const MOVE_SPEED: float = 5.0
@@ -10,8 +10,10 @@ const PITCH_LIMIT_DEG: float = 89.0
 const SPAWN_CLEARANCE: float = 2.0
 const SPAWN_RETRY_SEC: float = 0.25
 const SPAWN_ATTEMPT_LIMIT: int = 40
+const HOVER_CLEARANCE: float = 50.0
 
 var alive: bool = true
+var _lamp_on: bool = false
 
 var _input_locked: bool = false
 var _spawn_snapped: bool = false
@@ -26,16 +28,19 @@ var _touched_ground: bool = false
 
 @onready var _head: Marker3D = $Head
 @onready var _camera: Camera3D = $Head/Camera3D
+var _lamp: SpotLight3D
 
 
 func _ready() -> void:
+	_build_helmet_light()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if get_node_or_null("/root/GameEvents") != null and not GameEvents.player_died.is_connected(_on_player_died):
 		GameEvents.player_died.connect(_on_player_died)
-	# Stay above the moon until the generator can report the surface. The world
-	# scene also starts the body at y=90 so the viewer requests surface chunks.
-	if global_position.y < 40.0:
-		global_position = Vector3(global_position.x, 90.0, global_position.z)
+	# Stay above the column until the generator reports the surface. A start inside
+	# the deeper moon would request the wrong chunks.
+	var column_top := float(Balance.column_depth)
+	if global_position.y < column_top:
+		global_position = Vector3(global_position.x, column_top + HOVER_CLEARANCE, global_position.z)
 	_spawn_hold = global_position
 	_try_snap_to_surface()
 
@@ -48,6 +53,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		rotate_y(-motion.relative.x * MOUSE_SENSITIVITY)
 		var limit := deg_to_rad(PITCH_LIMIT_DEG)
 		_head.rotation.x = clampf(_head.rotation.x - motion.relative.y * MOUSE_SENSITIVITY, -limit, limit)
+		return
+	if event.is_action_pressed(&"flashlight"):
+		_set_flashlight(not _lamp_on)
+		var viewport := get_viewport()
+		if viewport != null:
+			viewport.set_input_as_handled()
 
 
 func _physics_process(delta: float) -> void:
@@ -70,11 +81,12 @@ func _physics_process(delta: float) -> void:
 		_ground_ready = true
 
 	if not is_on_floor():
-		velocity += get_gravity() * delta
+		velocity += Vector3(0.0, -Balance.gravity, 0.0) * delta
 
 	var can_control := alive and not _input_locked
 	if can_control and Input.is_action_just_pressed(&"jump") and is_on_floor():
-		velocity.y = Balance.jump_velocity
+		velocity.y = Balance.jump_speed
+		SoundBoard.play_jump()
 
 	var wish := Vector3.ZERO
 	if can_control:
@@ -91,6 +103,7 @@ func _physics_process(delta: float) -> void:
 	move_and_slide()
 	if _touched_ground and was_airborne and is_on_floor():
 		_apply_fall_impact(_downward_speed)
+		SoundBoard.play_land()
 	if is_on_floor():
 		_touched_ground = true
 		_was_airborne = false
@@ -113,6 +126,30 @@ func is_input_locked() -> bool:
 
 func get_camera() -> Camera3D:
 	return _camera
+
+
+func _build_helmet_light() -> void:
+	_lamp = SpotLight3D.new()
+	_lamp.name = "HelmetLight"
+	_lamp.visible = false
+	_lamp.shadow_enabled = false
+	_lamp.light_color = Balance.helmet_color
+	_lamp.light_energy = Balance.helmet_energy
+	_lamp.light_specular = 0.25
+	# spot_range is the hard cutoff. The engine fades the beam before that, so the
+	# useful reach (helmet_range) sits inside a dim tail instead of a hard wall of light.
+	_lamp.spot_range = maxf(Balance.helmet_cutoff, 1.0)
+	_lamp.spot_angle = 28.0
+	_lamp.spot_attenuation = 1.5
+	_camera.add_child(_lamp)
+	_lamp_on = false
+
+
+func _set_flashlight(enabled: bool) -> void:
+	_lamp_on = enabled
+	if _lamp != null:
+		_lamp.visible = enabled
+	SoundBoard.play_flashlight()
 
 
 func _clear_fall_tracking() -> void:

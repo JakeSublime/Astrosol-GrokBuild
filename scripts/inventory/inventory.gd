@@ -45,7 +45,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func add(id: int, amount: int) -> void:
-	if id == AIR or amount <= 0:
+	if id == AIR or id == MaterialDB.ID_BEDROCK or amount <= 0:
 		return
 	_counts[id] = count(id) + amount
 	changed.emit()

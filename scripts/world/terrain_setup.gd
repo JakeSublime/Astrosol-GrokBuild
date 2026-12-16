@@ -3,10 +3,7 @@ extends Node
 ## Must be a child of VoxelTerrain and earlier in the tree than the player, so the
 ## generator exists before the player tries to spawn.
 
-const VIEW_DISTANCE := 64
-const MAX_VIEW_DISTANCE := 80
 const MESH_BLOCK_SIZE := 16
-const MATERIAL_COUNT := 13
 
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 
@@ -32,7 +29,12 @@ func _ready() -> void:
 	terrain.collision_layer = 1
 	terrain.collision_mask = 1
 	terrain.mesh_block_size = MESH_BLOCK_SIZE
-	terrain.max_view_distance = MAX_VIEW_DISTANCE
+	# VoxelTerrain keeps an axis-aligned box (horizontal, vertical, horizontal), not a sphere.
+	# Both axes use the same distance. That distance is shrunk so a corner of the box stays
+	# inside Balance.chunk_sphere_radius. Digging down moves the box, so far horizon chunks
+	# unload once their centers leave it. The full column is not kept loaded.
+	var axis := _box_axis_voxels(maxi(Balance.chunk_sphere_radius, MESH_BLOCK_SIZE))
+	terrain.max_view_distance = axis
 
 	var camera := _player_camera()
 	if camera == null:
@@ -40,15 +42,24 @@ func _ready() -> void:
 		return
 	var viewer := VoxelViewer.new()
 	viewer.name = &"VoxelViewer"
-	viewer.view_distance = VIEW_DISTANCE
+	viewer.view_distance = axis
+	viewer.view_distance_vertical_ratio = 1.0
 	viewer.requires_visuals = true
 	viewer.requires_collisions = true
 	camera.add_child(viewer)
 
 
+func _box_axis_voxels(sphere_radius: int) -> int:
+	# ceildiv(distance, block size) blocks are loaded on each side of the viewer.
+	# A corner of that cube is axis * sqrt(3) away, so the axis has to be smaller than the sphere.
+	var blocks := int(floor(float(sphere_radius) / (float(MESH_BLOCK_SIZE) * sqrt(3.0))))
+	blocks = maxi(blocks, 1)
+	return blocks * MESH_BLOCK_SIZE
+
+
 func _build_library() -> VoxelBlockyLibrary:
 	var library := VoxelBlockyLibrary.new()
-	for id in MATERIAL_COUNT:
+	for id in MaterialDB.model_count():
 		if id == 0:
 			library.add_model(_make_air())
 		else:

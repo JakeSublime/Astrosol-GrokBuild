@@ -3,22 +3,36 @@ extends VoxelGeneratorScript
 
 # Material ids match MaterialDB. These stay integer literals so generation does not
 # call autoload singletons: the voxel worker thread may run before MaterialDB exists.
-const AIR := 0
-const REGOLITH := 1
-const BASALT := 2
-const ICE := 3
-const IRON := 4
-const COPPER := 5
-const BAUXITE := 6
-const GOLD := 7
-const URANINITE := 8
-const ILMENITE := 9
-const SILICA := 10
-const NICKEL := 11
-const CRYSTAL := 12
+const AIR := 0 # MaterialDB.ID_AIR
+const REGOLITH := 1 # MaterialDB.ID_REGOLITH
+const BASALT := 2 # MaterialDB.ID_BASALT
+const ICE := 3 # MaterialDB.ID_ICE
+const IRON := 4 # MaterialDB.ID_IRON
+const COPPER := 5 # MaterialDB.ID_COPPER
+const BAUXITE := 6 # MaterialDB.ID_BAUXITE
+const GOLD := 7 # MaterialDB.ID_GOLD
+const URANINITE := 8 # MaterialDB.ID_URANINITE
+const ILMENITE := 9 # MaterialDB.ID_ILMENITE
+const SILICA := 10 # MaterialDB.ID_SILICA
+const NICKEL := 11 # MaterialDB.ID_NICKEL
+const CRYSTAL := 12 # MaterialDB.ID_CRYSTAL
+const GABBRO := 13 # MaterialDB.ID_GABBRO
+const PERIDOTITE := 14 # MaterialDB.ID_PERIDOTITE
+const BEDROCK := 15 # MaterialDB.ID_BEDROCK
 
-const BASE_HEIGHT := 56
-const CRATER_CELL := 32
+# Copied from Balance on the main thread in _init. Workers only read these.
+var _column_depth := 150
+var _bedrock_thickness := 6
+var _regolith_depth := 3
+var _basalt_depth := 40
+var _gabbro_depth := 90
+var _crater_depth_scale := 0.25
+var _tiers: Array[Dictionary] = []
+
+
+func _init() -> void:
+	_copy_balance()
+
 
 # VoxelMesherBlocky builds cubes from CHANNEL_TYPE ids. An SDF channel is for
 # smooth meshers and cannot carry these discrete material ids.
@@ -30,6 +44,7 @@ func _generate_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: i
 	var step := 1 << lod
 	var size := out_buffer.get_size()
 	var channel := VoxelBuffer.CHANNEL_TYPE
+	var bedrock_top := _bedrock_thickness
 	for z in size.z:
 		var wz := origin_in_voxels.z + z * step
 		for x in size.x:
@@ -39,18 +54,81 @@ func _generate_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: i
 			for y in size.y:
 				var wy := origin_in_voxels.y + y * step
 				var id := AIR
-				if wy >= 0 and wy < surface:
+				# Bedrock is a flat floor. Craters are clamped in surface_height, and this
+				# branch never writes air, ore, or a bowl through it.
+				if wy >= 0 and wy < bedrock_top:
+					id = BEDROCK
+				elif wy >= bedrock_top and wy < surface:
 					id = _solid_id(wx, wy, wz, surface, ice_top)
 				out_buffer.set_voxel(id, x, y, z, channel)
 
 
 ## Y of the first empty voxel above the solid column. Spawn on this Y.
-static func surface_height(x: int, z: int) -> int:
-	return maxi(1, roundi(float(BASE_HEIGHT) + _hills(x, z) - _crater_drop(x, z)))
+func surface_height(x: int, z: int) -> int:
+	var raw := float(_column_depth) + _hills(x, z) - _crater_drop(x, z)
+	# Leave the bedrock buried. The bowl sum cannot lower the surface onto it.
+	return maxi(_bedrock_thickness + 1, roundi(raw))
 
 
-static func _hill_height(x: int, z: int) -> int:
-	return maxi(1, roundi(float(BASE_HEIGHT) + _hills(x, z)))
+func _copy_balance() -> void:
+	_tiers = [
+		{"cell": 28, "radius_min": 3, "radius_max": 7, "rarity": 0.85, "salt": 17},
+		{"cell": 48, "radius_min": 6, "radius_max": 15, "rarity": 0.45, "salt": 91},
+		{"cell": 96, "radius_min": 12, "radius_max": 25, "rarity": 0.22, "salt": 240},
+		{"cell": 160, "radius_min": 22, "radius_max": 40, "rarity": 0.08, "salt": 613},
+	]
+	var balance := _balance_node()
+	if balance == null:
+		return
+	_column_depth = maxi(int(balance.get("column_depth")), 8)
+	_bedrock_thickness = clampi(int(balance.get("bedrock_thickness")), 1, _column_depth - 2)
+	_regolith_depth = maxi(int(balance.get("regolith_depth")), 1)
+	_basalt_depth = maxi(int(balance.get("basalt_depth")), _regolith_depth)
+	_gabbro_depth = maxi(int(balance.get("gabbro_depth")), _basalt_depth)
+	_crater_depth_scale = maxf(float(balance.get("crater_depth_scale")), 0.0)
+	_tiers = [
+		_tier(balance, "small", 28, 3, 7, 0.85, 17),
+		_tier(balance, "medium", 48, 6, 15, 0.45, 91),
+		_tier(balance, "large", 96, 12, 25, 0.22, 240),
+		_tier(balance, "huge", 160, 22, 40, 0.08, 613),
+	]
+
+
+func _tier(balance: Node, name: String, cell: int, radius_min: int, radius_max: int, rarity: float, salt: int) -> Dictionary:
+	var used_min := maxi(_read_int(balance, "crater_%s_radius_min" % name, radius_min), 1)
+	var used_max := maxi(_read_int(balance, "crater_%s_radius_max" % name, radius_max), used_min)
+	return {
+		"cell": maxi(_read_int(balance, "crater_%s_cell" % name, cell), 4),
+		"radius_min": used_min,
+		"radius_max": used_max,
+		"rarity": clampf(_read_float(balance, "crater_%s_rarity" % name, rarity), 0.0, 1.0),
+		"salt": salt,
+	}
+
+
+func _read_int(balance: Node, key: String, fallback: int) -> int:
+	var value: Variant = balance.get(key)
+	if value == null:
+		return fallback
+	return int(value)
+
+
+func _read_float(balance: Node, key: String, fallback: float) -> float:
+	var value: Variant = balance.get(key)
+	if value == null:
+		return fallback
+	return float(value)
+
+
+func _balance_node() -> Node:
+	var loop := Engine.get_main_loop()
+	if loop == null or not (loop is SceneTree):
+		return null
+	return (loop as SceneTree).root.get_node_or_null(^"Balance")
+
+
+func _hill_height(x: int, z: int) -> int:
+	return maxi(1, roundi(float(_column_depth) + _hills(x, z)))
 
 
 static func _hills(x: int, z: int) -> float:
@@ -64,25 +142,40 @@ static func _hills(x: int, z: int) -> float:
 	return n * 9.0
 
 
-static func _crater_drop(x: int, z: int) -> float:
-	var cell_x := _floor_div(x, CRATER_CELL)
-	var cell_z := _floor_div(z, CRATER_CELL)
+func _crater_drop(x: int, z: int) -> float:
 	var drop := 0.0
-	for dz in range(-1, 2):
-		for dx in range(-1, 2):
-			drop += _crater_bowl(x, z, cell_x + dx, cell_z + dz)
+	for tier in _tiers:
+		drop += _tier_drop(x, z, tier)
 	return drop
 
 
-static func _crater_bowl(x: int, z: int, cell_x: int, cell_z: int) -> float:
-	var h := _hash2(cell_x + 409, cell_z - 127)
-	# Some cells stay empty so the field is not a perfect lattice.
-	if (h & 7) == 0:
+func _tier_drop(x: int, z: int, tier: Dictionary) -> float:
+	var cell := int(tier["cell"])
+	if cell <= 0:
 		return 0.0
-	var cx := cell_x * CRATER_CELL + (h % CRATER_CELL)
-	var cz := cell_z * CRATER_CELL + ((h >> 8) % CRATER_CELL)
-	var radius := 6 + ((h >> 12) % 13)
-	var depth := 3.0 + float((h >> 20) & 7) * (5.0 / 7.0)
+	var cell_x := _floor_div(x, cell)
+	var cell_z := _floor_div(z, cell)
+	var drop := 0.0
+	for dz in range(-1, 2):
+		for dx in range(-1, 2):
+			drop += _tier_bowl(x, z, cell_x + dx, cell_z + dz, tier)
+	return drop
+
+
+func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> float:
+	var cell := int(tier["cell"])
+	var salt := int(tier["salt"])
+	var h := _hash2(cell_x + salt, cell_z - salt)
+	var rarity := float(tier["rarity"])
+	if float(posmod(h, 1000)) / 1000.0 >= rarity:
+		return 0.0
+	var radius_min := int(tier["radius_min"])
+	var radius_max := maxi(radius_min, int(tier["radius_max"]))
+	var span := radius_max - radius_min + 1
+	var radius := radius_min + posmod(h >> 3, span)
+	var cx := cell_x * cell + posmod(h >> 9, cell)
+	var cz := cell_z * cell + posmod(h >> 17, cell)
+	var depth := float(radius) * _crater_depth_scale
 	var dx := float(x - cx)
 	var dz := float(z - cz)
 	var dist := sqrt(dx * dx + dz * dz)
@@ -92,26 +185,28 @@ static func _crater_bowl(x: int, z: int, cell_x: int, cell_z: int) -> float:
 	return depth * u * u * (3.0 - 2.0 * u)
 
 
-static func _solid_id(x: int, y: int, z: int, surface: int, ice_top: bool) -> int:
+func _solid_id(x: int, y: int, z: int, surface: int, ice_top: bool) -> int:
+	if y < _bedrock_thickness:
+		return BEDROCK
 	var depth := surface - y
-	if depth <= 3:
+	if depth <= _regolith_depth:
 		if depth == 1 and ice_top:
 			return ICE
 		return REGOLITH
-	# Rare pockets cut through the deeper bands. Veins stay world-space so
+	# Rare pockets cut through gabbro and peridotite. Veins stay world-space so
 	# neighboring blocks sample the same noise and borders match.
-	if depth > 24 and _crystal_pocket(x, y, z):
+	if depth > _basalt_depth and _crystal_pocket(x, y, z):
 		return CRYSTAL
-	if depth >= 36:
+	if depth > _gabbro_depth:
 		if _vein(x, y, z) > 0.76:
 			if _noise3(x + 21, y + 3, z + 8, 12) < 0.5:
 				return GOLD
 			return URANINITE
-		return BASALT
-	if depth >= 16:
+		return PERIDOTITE
+	if depth > _basalt_depth:
 		if _vein(x, y, z) > 0.70:
 			return _pick3(x, y, z, COPPER, NICKEL, ILMENITE)
-		return BASALT
+		return GABBRO
 	if _vein(x, y, z) > 0.64:
 		return _pick3(x, y, z, IRON, BAUXITE, SILICA)
 	return BASALT

@@ -1,6 +1,22 @@
 # Astrosol progress
 
-Tested with Godot 4.8.stable.official (`C:\Users\Jacob\# Utilities\@@@LocalInstall\Godot\Godot_v4.8.exe`). `application/config/features` is `4.8` and Forward Plus. Gravity stays `2.2`. The voxel addon requires Godot 4.4.1 or newer.
+Tested with Godot 4.8.stable.official (`C:\Users\Jacob\# Utilities\@@@LocalInstall\Godot\Godot_v4.8.exe`). `application/config/features` is `4.8` and Forward Plus. The voxel addon requires Godot 4.4.1 or newer.
+
+## Deeper moon, shelter, light, sound
+
+`balance.cfg` is now `world`, `time`, `player`, `temperature`, `radiation`, `light`, and `audio`, with a comment on every key. Gravity is **5.0** in that file and in project settings. The player applies `Balance.gravity` and jumps at **4.8** m/s (about 2.3 m, shorter hang time). Fall damage is still 9 m/s and scale 4.
+
+The solid column is about **150** blocks. Layers are regolith, basalt, gabbro, peridotite, then a flat bedrock floor that mining cannot remove. Craters come in four overlapping tiers and cannot reach bedrock. Chunk requests use sphere radius **120**, clamped to a box whose corners stay inside that sphere.
+
+Surface temperature is about **170°C** in sun and **-160°C** at night (0.8 AU), plus giant warmth. Open sky stays there. A roofed shaft blends toward **-20°C** over about 20 blocks of cover. Dose math is unchanged (sun 7 rad/s, gain 0.10, recover 0.20).
+
+**F** toggles a dim near-white helmet lamp (off by default, cutoff 16). `SoundBoard` loops a quiet generated bed and plays Kenney CC0 cues for jump, land, flashlight, mine, and place. No music.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited **0** with a clean console. A direct check reported surface height **153** at the origin, bedrock on y=0–5, and mining bedrock refused.
+
+## Earlier slice
+
+Tested with the same Godot 4.8 binary. Gravity in that slice was 2.2.
 
 ## What changed
 

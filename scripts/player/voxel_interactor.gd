@@ -50,9 +50,10 @@ func _physics_process(delta: float) -> void:
 
 func _mine(tool: VoxelTool, hit: VoxelRaycastResult, _player_body: CharacterBody3D) -> bool:
 	var id := int(tool.get_voxel(hit.position))
-	if id == AIR_ID:
+	if not _can_remove(id):
 		return false
 	tool.set_voxel(hit.position, AIR_ID)
+	SoundBoard.play_mine()
 	var inventory := _inventory()
 	if inventory != null and inventory.has_method(&"add"):
 		inventory.call(&"add", id, 1)
@@ -70,15 +71,23 @@ func _place(tool: VoxelTool, hit: VoxelRaycastResult, player: CharacterBody3D) -
 	if inventory == null or not inventory.has_method(&"try_consume") or not inventory.has_method(&"selected_id"):
 		return false
 	var selected := int(inventory.call(&"selected_id"))
-	if selected == AIR_ID:
+	if selected == AIR_ID or not MaterialDB.is_placeable(selected):
 		return false
 	if not bool(inventory.call(&"try_consume", selected, 1)):
 		return false
 	tool.set_voxel(target, selected)
+	SoundBoard.play_place()
 	var events := get_node_or_null(^"/root/GameEvents")
 	if events != null and events.has_signal(&"block_placed"):
 		events.emit_signal(&"block_placed", selected)
 	return true
+
+
+func _can_remove(id: int) -> bool:
+	if id == AIR_ID:
+		return false
+	# Bedrock is a floor, not a resource. Mining it changes nothing and adds nothing.
+	return id != MaterialDB.ID_BEDROCK
 
 
 func _emit_mined(id: int) -> void:

@@ -3,12 +3,59 @@ extends Node
 
 const PATH := "res://balance.cfg"
 
+var column_depth := 150
+var bedrock_thickness := 6
+var regolith_depth := 3
+var basalt_depth := 40
+var gabbro_depth := 90
+var crater_depth_scale := 0.25
+var crater_small_cell := 28
+var crater_small_radius_min := 3
+var crater_small_radius_max := 7
+var crater_small_rarity := 0.85
+var crater_medium_cell := 48
+var crater_medium_radius_min := 6
+var crater_medium_radius_max := 15
+var crater_medium_rarity := 0.45
+var crater_large_cell := 96
+var crater_large_radius_min := 12
+var crater_large_radius_max := 25
+var crater_large_rarity := 0.22
+var crater_huge_cell := 160
+var crater_huge_radius_min := 22
+var crater_huge_radius_max := 40
+var crater_huge_rarity := 0.08
+var chunk_sphere_radius := 120
+
 var day_length := 480.0
 var giant_period := 1200.0
 var sun_start_elevation := -6.0
 var sun_light_energy := 1.1
 var giant_light_energy := 0.30
 var ambient_energy := 0.03
+
+var gravity := 5.0
+var jump_speed := 4.8
+var fall_speed_threshold := 9.0
+var fall_damage_scale := 4.0
+var hunger_drain := 0.15
+var thirst_drain := 0.22
+var oxygen_drain := 0.35
+var suit_integrity_loss_rate := 0.4
+
+var sunlit_c := 170.0
+var night_c := -160.0
+var giant_warmth := 12.0
+var underground_c := -20.0
+var cover_blend_distance := 20.0
+var core_follow_rate := 0.0002
+var core_safe_min := 35.0
+var core_safe_max := 39.0
+var core_heavy_min := 30.0
+var core_heavy_max := 42.0
+var thermal_light_dps := 1.5
+var thermal_heavy_dps := 8.0
+var suit_thermal_insulation := 0.0
 
 var sun_rads := 7.0
 var giant_rads := 2.3
@@ -24,28 +71,13 @@ var dose_light_dps := 1.5
 var dose_heavy_dps := 8.0
 var suit_radiation_resistance := 0.0
 
-var night_c := -80.0
-var sunlit_c := 70.0
-var giant_warmth := 12.0
-var altitude_floor_c := -110.0
-var underground_depth := 6.0
-var underground_c := 5.0
-var core_follow_rate := 0.0002
-var core_safe_min := 35.0
-var core_safe_max := 39.0
-var core_heavy_min := 30.0
-var core_heavy_max := 42.0
-var thermal_light_dps := 1.5
-var thermal_heavy_dps := 8.0
-var suit_thermal_insulation := 0.0
+var helmet_color := Color(0.95, 0.97, 1.0)
+var helmet_range := 10.0
+var helmet_cutoff := 16.0
+var helmet_energy := 0.85
 
-var hunger_drain := 0.15
-var thirst_drain := 0.22
-var oxygen_drain := 0.35
-var suit_integrity_loss_rate := 0.4
-var jump_velocity := 3.2
-var fall_speed_threshold := 9.0
-var fall_damage_scale := 4.0
+var bed_volume := 0.16
+var one_shot_volume := 0.45
 
 
 func _ready() -> void:
@@ -54,12 +86,59 @@ func _ready() -> void:
 	if err != OK:
 		push_warning("Balance could not load %s (%s). Using built-in defaults." % [PATH, error_string(err)])
 		return
-	day_length = _f(cfg, "sky", "day_length", day_length)
-	giant_period = _f(cfg, "sky", "giant_period", giant_period)
-	sun_start_elevation = _f(cfg, "sky", "sun_start_elevation", sun_start_elevation)
-	sun_light_energy = _f(cfg, "sky", "sun_light_energy", sun_light_energy)
-	giant_light_energy = _f(cfg, "sky", "giant_light_energy", giant_light_energy)
-	ambient_energy = _f(cfg, "sky", "ambient_energy", ambient_energy)
+	column_depth = _i(cfg, "world", "column_depth", column_depth)
+	bedrock_thickness = _i(cfg, "world", "bedrock_thickness", bedrock_thickness)
+	regolith_depth = _i(cfg, "world", "regolith_depth", regolith_depth)
+	basalt_depth = _i(cfg, "world", "basalt_depth", basalt_depth)
+	gabbro_depth = _i(cfg, "world", "gabbro_depth", gabbro_depth)
+	crater_depth_scale = _f(cfg, "world", "crater_depth_scale", crater_depth_scale)
+	crater_small_cell = _i(cfg, "world", "crater_small_cell", crater_small_cell)
+	crater_small_radius_min = _i(cfg, "world", "crater_small_radius_min", crater_small_radius_min)
+	crater_small_radius_max = _i(cfg, "world", "crater_small_radius_max", crater_small_radius_max)
+	crater_small_rarity = _f(cfg, "world", "crater_small_rarity", crater_small_rarity)
+	crater_medium_cell = _i(cfg, "world", "crater_medium_cell", crater_medium_cell)
+	crater_medium_radius_min = _i(cfg, "world", "crater_medium_radius_min", crater_medium_radius_min)
+	crater_medium_radius_max = _i(cfg, "world", "crater_medium_radius_max", crater_medium_radius_max)
+	crater_medium_rarity = _f(cfg, "world", "crater_medium_rarity", crater_medium_rarity)
+	crater_large_cell = _i(cfg, "world", "crater_large_cell", crater_large_cell)
+	crater_large_radius_min = _i(cfg, "world", "crater_large_radius_min", crater_large_radius_min)
+	crater_large_radius_max = _i(cfg, "world", "crater_large_radius_max", crater_large_radius_max)
+	crater_large_rarity = _f(cfg, "world", "crater_large_rarity", crater_large_rarity)
+	crater_huge_cell = _i(cfg, "world", "crater_huge_cell", crater_huge_cell)
+	crater_huge_radius_min = _i(cfg, "world", "crater_huge_radius_min", crater_huge_radius_min)
+	crater_huge_radius_max = _i(cfg, "world", "crater_huge_radius_max", crater_huge_radius_max)
+	crater_huge_rarity = _f(cfg, "world", "crater_huge_rarity", crater_huge_rarity)
+	chunk_sphere_radius = _i(cfg, "world", "chunk_sphere_radius", chunk_sphere_radius)
+
+	day_length = _f(cfg, "time", "day_length", day_length)
+	giant_period = _f(cfg, "time", "giant_period", giant_period)
+	sun_start_elevation = _f(cfg, "time", "sun_start_elevation", sun_start_elevation)
+	sun_light_energy = _f(cfg, "time", "sun_light_energy", sun_light_energy)
+	giant_light_energy = _f(cfg, "time", "giant_light_energy", giant_light_energy)
+	ambient_energy = _f(cfg, "time", "ambient_energy", ambient_energy)
+
+	gravity = _f(cfg, "player", "gravity", gravity)
+	jump_speed = _f(cfg, "player", "jump_speed", jump_speed)
+	fall_speed_threshold = _f(cfg, "player", "fall_speed_threshold", fall_speed_threshold)
+	fall_damage_scale = _f(cfg, "player", "fall_damage_scale", fall_damage_scale)
+	hunger_drain = _f(cfg, "player", "hunger_drain", hunger_drain)
+	thirst_drain = _f(cfg, "player", "thirst_drain", thirst_drain)
+	oxygen_drain = _f(cfg, "player", "oxygen_drain", oxygen_drain)
+	suit_integrity_loss_rate = _f(cfg, "player", "suit_integrity_loss_rate", suit_integrity_loss_rate)
+
+	sunlit_c = _f(cfg, "temperature", "sunlit_c", sunlit_c)
+	night_c = _f(cfg, "temperature", "night_c", night_c)
+	giant_warmth = _f(cfg, "temperature", "giant_warmth", giant_warmth)
+	underground_c = _f(cfg, "temperature", "underground_c", underground_c)
+	cover_blend_distance = _f(cfg, "temperature", "cover_blend_distance", cover_blend_distance)
+	core_follow_rate = _f(cfg, "temperature", "core_follow_rate", core_follow_rate)
+	core_safe_min = _f(cfg, "temperature", "core_safe_min", core_safe_min)
+	core_safe_max = _f(cfg, "temperature", "core_safe_max", core_safe_max)
+	core_heavy_min = _f(cfg, "temperature", "core_heavy_min", core_heavy_min)
+	core_heavy_max = _f(cfg, "temperature", "core_heavy_max", core_heavy_max)
+	thermal_light_dps = _f(cfg, "temperature", "thermal_light_dps", thermal_light_dps)
+	thermal_heavy_dps = _f(cfg, "temperature", "thermal_heavy_dps", thermal_heavy_dps)
+	suit_thermal_insulation = clampf(_f(cfg, "temperature", "suit_thermal_insulation", suit_thermal_insulation), 0.0, 1.0)
 
 	sun_rads = _f(cfg, "radiation", "sun_rads", sun_rads)
 	giant_rads = _f(cfg, "radiation", "giant_rads", giant_rads)
@@ -75,29 +154,25 @@ func _ready() -> void:
 	dose_heavy_dps = _f(cfg, "radiation", "dose_heavy_dps", dose_heavy_dps)
 	suit_radiation_resistance = clampf(_f(cfg, "radiation", "suit_radiation_resistance", suit_radiation_resistance), 0.0, 1.0)
 
-	night_c = _f(cfg, "temperature", "night_c", night_c)
-	sunlit_c = _f(cfg, "temperature", "sunlit_c", sunlit_c)
-	giant_warmth = _f(cfg, "temperature", "giant_warmth", giant_warmth)
-	altitude_floor_c = _f(cfg, "temperature", "altitude_floor_c", altitude_floor_c)
-	underground_depth = _f(cfg, "temperature", "underground_depth", underground_depth)
-	underground_c = _f(cfg, "temperature", "underground_c", underground_c)
-	core_follow_rate = _f(cfg, "temperature", "core_follow_rate", core_follow_rate)
-	core_safe_min = _f(cfg, "temperature", "core_safe_min", core_safe_min)
-	core_safe_max = _f(cfg, "temperature", "core_safe_max", core_safe_max)
-	core_heavy_min = _f(cfg, "temperature", "core_heavy_min", core_heavy_min)
-	core_heavy_max = _f(cfg, "temperature", "core_heavy_max", core_heavy_max)
-	thermal_light_dps = _f(cfg, "temperature", "thermal_light_dps", thermal_light_dps)
-	thermal_heavy_dps = _f(cfg, "temperature", "thermal_heavy_dps", thermal_heavy_dps)
-	suit_thermal_insulation = clampf(_f(cfg, "temperature", "suit_thermal_insulation", suit_thermal_insulation), 0.0, 1.0)
+	helmet_color = _color(cfg, "light", "helmet_color", helmet_color)
+	helmet_range = _f(cfg, "light", "helmet_range", helmet_range)
+	helmet_cutoff = _f(cfg, "light", "helmet_cutoff", helmet_cutoff)
+	helmet_energy = _f(cfg, "light", "helmet_energy", helmet_energy)
 
-	hunger_drain = _f(cfg, "body", "hunger_drain", hunger_drain)
-	thirst_drain = _f(cfg, "body", "thirst_drain", thirst_drain)
-	oxygen_drain = _f(cfg, "body", "oxygen_drain", oxygen_drain)
-	suit_integrity_loss_rate = _f(cfg, "body", "suit_integrity_loss_rate", suit_integrity_loss_rate)
-	jump_velocity = _f(cfg, "body", "jump_velocity", jump_velocity)
-	fall_speed_threshold = _f(cfg, "body", "fall_speed_threshold", fall_speed_threshold)
-	fall_damage_scale = _f(cfg, "body", "fall_damage_scale", fall_damage_scale)
+	bed_volume = _f(cfg, "audio", "bed_volume", bed_volume)
+	one_shot_volume = _f(cfg, "audio", "one_shot_volume", one_shot_volume)
 
 
 func _f(cfg: ConfigFile, section: String, key: String, fallback: float) -> float:
 	return float(cfg.get_value(section, key, fallback))
+
+
+func _i(cfg: ConfigFile, section: String, key: String, fallback: int) -> int:
+	return int(cfg.get_value(section, key, fallback))
+
+
+func _color(cfg: ConfigFile, section: String, key: String, fallback: Color) -> Color:
+	var value: Variant = cfg.get_value(section, key, fallback)
+	if value is Color:
+		return value
+	return fallback
