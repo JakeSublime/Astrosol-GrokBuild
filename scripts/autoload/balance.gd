@@ -51,7 +51,7 @@ var giant_radius := 120.0
 var giant_disc_color := Color(0.10, 0.28, 0.18, 1.0)
 var giant_light_color := Color(0.16, 0.34, 0.24, 1.0)
 var ambient_energy := 0.03
-var horizon_light_margin_deg := 2.0
+var horizon_light_margin_deg := 0.0
 
 var gravity := 5.0
 var jump_speed := 4.8
@@ -66,6 +66,13 @@ var backpack_slots := 24
 var craft_queue_slots := 8
 var craft_energy_per_sec := 0.1
 var place_energy_cost := 0.15
+## id -> seconds to break with a converter multiplier of 1. Bedrock is absent.
+var mine_seconds_by_id: Dictionary = {}
+## Suit energy spent when a block breaks: mine seconds * this. Placement spends half.
+var mine_energy_scale := 0.01
+var place_cooldown := 0.1
+## Used when a matter-converter item does not store converter_multiplier.
+var matter_converter_multiplier := 1.0
 var helmet_energy_drain := 0.02
 var step_rate := 2.2
 var stride_deg := 28.0
@@ -131,6 +138,7 @@ func _ready() -> void:
 	var cfg := ConfigFile.new()
 	var err := cfg.load(PATH)
 	ore_curves = _default_ore_curves()
+	mine_seconds_by_id = _default_mine_seconds()
 	if err != OK:
 		push_warning("Balance could not load %s (%s). Using built-in defaults." % [PATH, error_string(err)])
 		return
@@ -254,6 +262,82 @@ func _ready() -> void:
 	bed_volume = _f(cfg, "audio", "bed_volume", bed_volume)
 	bed_sheltered_volume = _f(cfg, "audio", "bed_sheltered_volume", bed_sheltered_volume)
 	one_shot_volume = _f(cfg, "audio", "one_shot_volume", one_shot_volume)
+	_load_mine_seconds(cfg)
+
+
+## Seconds of contact for a multiplier of 1. Zero means the block cannot be mined.
+func block_mine_seconds(id: int) -> float:
+	return maxf(float(mine_seconds_by_id.get(id, 0.0)), 0.0)
+
+
+## Energy spent once, when the block actually breaks. Uses the base seconds, not tool-scaled time.
+func block_mine_energy(id: int) -> float:
+	return block_mine_seconds(id) * mine_energy_scale
+
+
+func _default_mine_seconds() -> Dictionary:
+	return {
+		MaterialDB.ID_REGOLITH: 2.0,
+		MaterialDB.ID_ICE: 1.5,
+		MaterialDB.ID_IRON: 3.0,
+		MaterialDB.ID_COPPER: 3.0,
+		MaterialDB.ID_SILICA: 3.0,
+		MaterialDB.ID_BASALT: 4.0,
+		MaterialDB.ID_BAUXITE: 5.0,
+		MaterialDB.ID_GABBRO: 6.0,
+		MaterialDB.ID_NICKEL: 6.0,
+		MaterialDB.ID_ILMENITE: 6.0,
+		MaterialDB.ID_CRYSTAL: 7.0,
+		MaterialDB.ID_PERIDOTITE: 8.0,
+		MaterialDB.ID_GOLD: 8.0,
+		MaterialDB.ID_URANINITE: 8.0,
+	}
+
+
+func _load_mine_seconds(cfg: ConfigFile) -> void:
+	for id in mine_seconds_by_id.keys():
+		var key := _mine_key(int(id))
+		if key.is_empty():
+			continue
+		var fallback := float(mine_seconds_by_id[id])
+		mine_seconds_by_id[id] = maxf(_f(cfg, "mining", key, fallback), 0.0)
+	mine_energy_scale = maxf(_f(cfg, "mining", "mine_energy_scale", mine_energy_scale), 0.0)
+	place_cooldown = maxf(_f(cfg, "mining", "place_cooldown", place_cooldown), 0.0)
+	matter_converter_multiplier = maxf(_f(cfg, "mining", "matter_converter_multiplier", matter_converter_multiplier), 0.0)
+
+
+func _mine_key(id: int) -> String:
+	match id:
+		MaterialDB.ID_REGOLITH:
+			return "regolith"
+		MaterialDB.ID_ICE:
+			return "ice"
+		MaterialDB.ID_IRON:
+			return "iron"
+		MaterialDB.ID_COPPER:
+			return "copper"
+		MaterialDB.ID_SILICA:
+			return "silica"
+		MaterialDB.ID_BASALT:
+			return "basalt"
+		MaterialDB.ID_BAUXITE:
+			return "bauxite"
+		MaterialDB.ID_GABBRO:
+			return "gabbro"
+		MaterialDB.ID_NICKEL:
+			return "nickel"
+		MaterialDB.ID_ILMENITE:
+			return "ilmenite"
+		MaterialDB.ID_CRYSTAL:
+			return "crystal"
+		MaterialDB.ID_PERIDOTITE:
+			return "peridotite"
+		MaterialDB.ID_GOLD:
+			return "gold"
+		MaterialDB.ID_URANINITE:
+			return "uraninite"
+		_:
+			return ""
 
 
 func _f(cfg: ConfigFile, section: String, key: String, fallback: float) -> float:

@@ -635,9 +635,9 @@ anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
 offset_left = -328.0
-offset_top = -84.0
+offset_top = -112.0
 offset_right = 328.0
-offset_bottom = -16.0
+offset_bottom = -8.0
 grow_horizontal = 2
 theme_override_constants/separation = 6
 alignment = 1
@@ -715,10 +715,10 @@ anchor_left = 0.5
 anchor_top = 0.5
 anchor_right = 0.5
 anchor_bottom = 0.5
-offset_left = -240.0
-offset_top = -300.0
-offset_right = 240.0
-offset_bottom = 168.0
+offset_left = -248.0
+offset_top = -360.0
+offset_right = 248.0
+offset_bottom = 220.0
 grow_horizontal = 2
 grow_vertical = 2
 theme_override_styles/panel = SubResource("StyleBoxFlat_panel")
@@ -756,7 +756,7 @@ text = "Crafting  →"
 layout_mode = 2
 theme_override_colors/font_color = Color(0.5, 0.54, 0.52, 1)
 theme_override_font_sizes/font_size = 12
-text = "Hover a material and press that slot's number key (1-9) to assign it. Drag a material onto a slot. Right-click a slot to clear it. Esc or Tab closes this."
+text = "Drag to rearrange or equip. Press 1-9 to assign the hovered stack. Right-click a usable stack to use it, or a hotbar slot to clear it."
 horizontal_alignment = 1
 autowrap_mode = 3
 
@@ -768,20 +768,37 @@ theme_override_font_sizes/font_size = 14
 text = "Suit integrity 65%"
 horizontal_alignment = 1
 
-[node name="CraftStatus" type="Label" parent="InventoryPanel/InventoryBox"]
-unique_name_in_owner = true
+[node name="StatusRow" type="HBoxContainer" parent="InventoryPanel/InventoryBox"]
 visible = false
 layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+alignment = 1
+
+[node name="CraftStatus" type="Label" parent="InventoryPanel/InventoryBox/StatusRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 4
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
 theme_override_font_sizes/font_size = 14
 text = ""
 horizontal_alignment = 1
-autowrap_mode = 3
+clip_text = true
+text_overrun_behavior = 3
+
+[node name="CraftQueue" type="GridContainer" parent="InventoryPanel/InventoryBox/StatusRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 4
+mouse_filter = 2
+theme_override_constants/h_separation = 3
+theme_override_constants/v_separation = 0
+columns = 8
 
 [node name="InventoryScroll" type="ScrollContainer" parent="InventoryPanel/InventoryBox"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 188)
+custom_minimum_size = Vector2(0, 360)
 layout_mode = 2
 size_flags_vertical = 3
 horizontal_scroll_mode = 0
@@ -790,16 +807,7 @@ horizontal_scroll_mode = 0
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-theme_override_constants/separation = 6
-
-[node name="CraftQueue" type="GridContainer" parent="InventoryPanel/InventoryBox"]
-unique_name_in_owner = true
-visible = false
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/h_separation = 6
-theme_override_constants/v_separation = 6
-columns = 8
+theme_override_constants/separation = 8
 
 [node name="ItemPanel" type="PanelContainer" parent="."]
 unique_name_in_owner = true

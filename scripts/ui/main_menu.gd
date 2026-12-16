@@ -15,4 +15,5 @@ func _on_new_game_pressed() -> void:
 
 
 func _on_exit_pressed() -> void:
+	await VoxelShutdown.prepare_and_wait(get_tree())
 	get_tree().quit()

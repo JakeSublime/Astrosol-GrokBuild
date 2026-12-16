@@ -1,10 +1,11 @@
 extends RefCounted
-## 32px inventory pictures. texture_for(id) is the only entry point; results are cached.
+## 32px inventory pictures. texture_for(id) and texture_for_recipe(recipe) are the entry points.
 
 const SIZE := 32
 const RATION_FALLBACK := Color(0.64, 0.42, 0.26, 1)
 
 static var _cache: Dictionary = {}
+static var _pictures: Dictionary = {}
 
 
 static func texture_for(id: int) -> Texture2D:
@@ -26,12 +27,56 @@ static func texture_for(id: int) -> Texture2D:
 		_draw_bar(image, _ink(MaterialDB.color_of(id), Color(0.72, 0.74, 0.76, 1)))
 	elif id == MaterialDB.ID_BASIC_SUIT_RECHARGER:
 		_draw_battery(image, _ink(MaterialDB.color_of(id), Color(0.45, 0.62, 0.38, 1)))
+	elif id == MaterialDB.ID_SURVIVAL_SUIT:
+		_draw_suit(image)
+	elif id == MaterialDB.ID_SURVIVAL_MATTER_CONVERTER:
+		_draw_converter(image)
 	elif _is_emergency_ration(id):
 		_draw_ration(image, _ration_color(id))
 	else:
 		_draw_cube(image, _ink(MaterialDB.color_of(id), Color(0.48, 0.5, 0.48, 1)))
 	var texture := ImageTexture.create_from_image(image)
 	_cache[id] = texture
+	return texture
+
+
+## One picture for a recipe row and for that recipe's queue square.
+## A single output kind uses that item's icon. Oxygen and hydrogen share one pair picture.
+static func texture_for_recipe(recipe: Dictionary) -> Texture2D:
+	var picture := str(recipe.get("picture", ""))
+	if picture == "oxygen_hydrogen":
+		return _picture(picture)
+	var outputs: Variant = recipe.get("outputs", {})
+	if outputs is Dictionary:
+		var ids: Array[int] = []
+		for key in (outputs as Dictionary).keys():
+			if int((outputs as Dictionary)[key]) > 0:
+				ids.append(int(key))
+		ids.sort()
+		if ids.size() == 1:
+			return texture_for(ids[0])
+		if picture.is_empty() and _is_gas_pair(ids):
+			return _picture("oxygen_hydrogen")
+		if not picture.is_empty():
+			return _picture(picture)
+		if not ids.is_empty():
+			return texture_for(ids[0])
+	return texture_for(0)
+
+
+static func _is_gas_pair(ids: Array[int]) -> bool:
+	return ids.size() == 2 and ids.has(MaterialDB.ID_OXYGEN) and ids.has(MaterialDB.ID_HYDROGEN)
+
+
+static func _picture(key: String) -> Texture2D:
+	if _pictures.has(key):
+		return _pictures[key] as Texture2D
+	var image := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
+	image.fill(Color(0, 0, 0, 0))
+	if key == "oxygen_hydrogen":
+		_draw_gas_pair(image)
+	var texture := ImageTexture.create_from_image(image)
+	_pictures[key] = texture
 	return texture
 
 
@@ -205,9 +250,96 @@ static func _draw_battery(image: Image, tint: Color) -> void:
 	_rect(image, 9, 8, 14, 19, _mul(body, 1.4))
 	_rect(image, 10, 9, 12, 17, body)
 	_rect(image, 12, 12, 8, 9, charge)
-	_rect(image, 15, 13, 2, 6, metal)
-	_rect(image, 13, 15, 6, 2, metal)
+	_draw_bolt(image, Color(0.98, 0.94, 0.62, 1))
 	_rect(image, 11, 23, 10, 2, _mul(charge, 0.7))
+
+
+static func _draw_bolt(image: Image, bolt: Color) -> void:
+	var shade := _mul(bolt, 0.72)
+	# Jagged diagonal. A cross would read as a plus.
+	_hline(image, 17, 19, 11, bolt)
+	_hline(image, 16, 18, 12, bolt)
+	_hline(image, 15, 17, 13, shade)
+	_hline(image, 13, 18, 14, bolt)
+	_hline(image, 13, 16, 15, bolt)
+	_hline(image, 14, 16, 16, shade)
+	_hline(image, 15, 17, 17, bolt)
+	_hline(image, 16, 18, 18, bolt)
+	_hline(image, 17, 18, 19, shade)
+
+
+static func _draw_suit(image: Image) -> void:
+	var cloth := Color(0.24, 0.28, 0.32, 1)
+	var plate := Color(0.68, 0.72, 0.76, 1)
+	var dark := Color(0.08, 0.09, 0.11, 1)
+	var visor := Color(0.32, 0.78, 0.9, 1)
+	var visor_hi := Color(0.82, 0.96, 1.0, 1)
+	var trim := Color(0.78, 0.46, 0.24, 1)
+	_ellipse(image, 16, 22, 6, 7, cloth, dark)
+	_ellipse(image, 8, 17, 4, 3, plate, dark)
+	_ellipse(image, 24, 17, 4, 3, plate, dark)
+	_rect(image, 14, 13, 4, 3, dark)
+	_ellipse(image, 16, 8, 6, 5, plate, dark)
+	_ellipse(image, 16, 9, 4, 2, visor, Color(0, 0, 0, 0))
+	_hline(image, 14, 16, 8, visor_hi)
+	_rect(image, 15, 18, 2, 5, visor)
+	_px(image, 15, 18, visor_hi)
+	_rect(image, 12, 19, 1, 6, trim)
+
+
+static func _draw_converter(image: Image) -> void:
+	var body := Color(0.22, 0.24, 0.27, 1)
+	var metal := Color(0.7, 0.74, 0.76, 1)
+	var dark := Color(0.08, 0.09, 0.1, 1)
+	var plasma := Color(0.4, 0.86, 1.0, 1)
+	var core := Color(0.9, 0.98, 1.0, 1)
+	# Grip under the housing so the silhouette is a tool, not a block.
+	_rect(image, 6, 18, 7, 10, dark)
+	_rect(image, 7, 19, 5, 8, body)
+	_rect(image, 8, 20, 1, 6, metal)
+	# Short body and barrel, muzzle to the right.
+	_rect(image, 5, 12, 14, 8, dark)
+	_rect(image, 6, 13, 12, 6, metal)
+	_rect(image, 17, 14, 8, 5, dark)
+	_rect(image, 18, 15, 6, 3, body)
+	_hline(image, 8, 20, 16, plasma)
+	_rect(image, 24, 13, 5, 7, plasma)
+	_rect(image, 27, 15, 2, 3, core)
+	_px(image, 30, 16, core)
+
+
+static func _draw_gas_pair(image: Image) -> void:
+	_draw_mini_bottle(image, 1, Color(0.62, 0.84, 0.94, 1), Color(0.35, 0.7, 0.9, 1), 18)
+	_draw_mini_bottle(image, 17, Color(0.94, 0.95, 0.96, 1), Color(0, 0, 0, 0), -1)
+
+
+static func _draw_mini_bottle(image: Image, ox: int, glass: Color, liquid: Color, liquid_top: int) -> void:
+	var outline := _mul(glass, 0.28)
+	var cap := Color(0.42, 0.34, 0.24, 1)
+	var highlight := _mul(glass, 1.28)
+	_rect(image, ox + 4, 3, 6, 3, cap)
+	_rect(image, ox + 5, 4, 4, 1, _mul(cap, 1.3))
+	_rect(image, ox + 5, 6, 4, 4, outline)
+	_rect(image, ox + 6, 6, 2, 4, glass)
+	_rect(image, ox + 2, 10, 10, 16, outline)
+	_rect(image, ox + 3, 11, 8, 14, glass)
+	if liquid.a > 0.0 and liquid_top >= 0:
+		var top := clampi(liquid_top, 11, 24)
+		_rect(image, ox + 3, top, 8, 25 - top, liquid)
+	_rect(image, ox + 4, 14, 1, 7, highlight)
+
+
+static func _ellipse(image: Image, cx: int, cy: int, rx: int, ry: int, fill: Color, edge: Color) -> void:
+	if rx <= 0 or ry <= 0:
+		return
+	for y in range(cy - ry, cy + ry + 1):
+		for x in range(cx - rx, cx + rx + 1):
+			var nx := float(x - cx) / float(rx)
+			var ny := float(y - cy) / float(ry)
+			var dist := nx * nx + ny * ny
+			if dist > 1.0:
+				continue
+			_px(image, x, y, edge if dist > 0.78 else fill)
 
 
 static func _draw_ration(image: Image, wrap: Color) -> void:

@@ -27,6 +27,12 @@ const ID_ALUMINUM_INGOT := 23
 const ID_ELECTROLYTE := 24
 const ID_BASIC_SUIT_RECHARGER := 25
 const ID_EMERGENCY_RATION := 26
+const ID_SURVIVAL_SUIT := 27
+const ID_SURVIVAL_MATTER_CONVERTER := 28
+
+const EQUIP_SUIT := "suit"
+const EQUIP_TOOL := "tool"
+const EQUIP_UPGRADE := "upgrade"
 
 const _DEFS := {
 	ID_AIR: {
@@ -245,6 +251,25 @@ const _DEFS := {
 		"radioactive": false,
 		"volatile": false,
 	},
+	ID_SURVIVAL_SUIT: {
+		"id": ID_SURVIVAL_SUIT,
+		"name": "Survival suit",
+		"color": Color(0.55, 0.60, 0.66),
+		"placeable": false,
+		"radioactive": false,
+		"volatile": false,
+		"equip": EQUIP_SUIT,
+	},
+	ID_SURVIVAL_MATTER_CONVERTER: {
+		"id": ID_SURVIVAL_MATTER_CONVERTER,
+		"name": "Survival matter converter",
+		"color": Color(0.45, 0.70, 0.78),
+		"placeable": false,
+		"radioactive": false,
+		"volatile": false,
+		"equip": EQUIP_TOOL,
+		"converter_multiplier": 1.0,
+	},
 }
 
 func get_def(id: int) -> Dictionary:
@@ -269,6 +294,27 @@ func is_placeable(id: int) -> bool:
 	if def.is_empty():
 		return false
 	return bool(def["placeable"])
+
+## "suit", "tool", "upgrade", or empty when the item fits no equipment slot.
+func equip_category(id: int) -> String:
+	var def := get_def(id)
+	if def.is_empty():
+		return ""
+	return str(def.get("equip", ""))
+
+
+## Time multiplier for an equipped matter converter. 0 when id is not a tool.
+## The survival converter stores 1. A missing field uses Balance.matter_converter_multiplier.
+func converter_multiplier(id: int) -> float:
+	var def := get_def(id)
+	if def.is_empty() or str(def.get("equip", "")) != EQUIP_TOOL:
+		return 0.0
+	if def.has("converter_multiplier"):
+		return maxf(float(def["converter_multiplier"]), 0.0)
+	if "matter_converter_multiplier" in Balance:
+		return maxf(float(Balance.get("matter_converter_multiplier")), 0.0)
+	return 1.0
+
 
 func hotbar_use(id: int) -> String:
 	if id == ID_OXYGEN:
@@ -317,9 +363,9 @@ func blurb(id: int) -> String:
 		ID_BEDROCK:
 			return "The floor of the column. It cannot be mined or placed."
 		ID_WATER:
-			return "Drinking water. Use it from the hotbar to restore thirst."
+			return "Drinking water. Use it to restore thirst."
 		ID_OXYGEN:
-			return "Breathing gas. Use it from the hotbar to restore oxygen."
+			return "Breathing gas. Use it to restore oxygen."
 		ID_HYDROGEN:
 			return "Unused. Reserved for a later jetpack."
 		ID_REGOLITH_SAND:
@@ -335,13 +381,18 @@ func blurb(id: int) -> String:
 		ID_ELECTROLYTE:
 			return "A suit-craft chemical. Used to craft the basic suit recharger."
 		ID_BASIC_SUIT_RECHARGER:
-			return "A charged cell for the suit. Use it from the hotbar to restore suit energy."
+			return "A charged cell for the suit. Use it to restore suit energy."
 		ID_EMERGENCY_RATION:
-			return "Food. Use it from the hotbar to restore hunger. Nothing crafts it yet."
+			return "Food. Use it to restore hunger. Nothing crafts it yet."
+		ID_SURVIVAL_SUIT:
+			return "The suit you start in. Only a suit fits the suit slot."
+		ID_SURVIVAL_MATTER_CONVERTER:
+			return "A short plasma tool. Mine and place need it in the tool slot. This one cuts at normal speed."
 		_:
 			return ""
 
 func model_count() -> int:
+	# Terrain models stop at bedrock. Later ids are carried items, not voxels.
 	return ID_BEDROCK + 1
 
 

@@ -65,23 +65,20 @@ func queue_slots() -> int:
 	return maxi(Balance.craft_queue_slots, 0)
 
 
+## One entry per distinct recipe, in the order that recipe first appears.
+## count is how many of that recipe are queued, including a job waiting on backpack space.
 func queue_icons() -> Array:
 	var order: Array[int] = []
 	var totals: Dictionary = {}
 	for recipe_index in _queue:
-		var outputs := _outputs_of(recipe_index)
-		for key in outputs:
-			var amount := int(outputs[key])
-			if amount <= 0:
-				continue
-			var id := int(key)
-			if not totals.has(id):
-				order.append(id)
-				totals[id] = 0
-			totals[id] = int(totals[id]) + amount
+		var index := int(recipe_index)
+		if not totals.has(index):
+			order.append(index)
+			totals[index] = 0
+		totals[index] = int(totals[index]) + 1
 	var icons: Array = []
-	for id in order:
-		icons.append({"id": id, "count": int(totals[id])})
+	for index in order:
+		icons.append({"recipe_index": index, "count": int(totals[index])})
 	return icons
 
 
@@ -209,10 +206,9 @@ func _deliver_front() -> void:
 
 func _outputs_fit(recipe_index: int) -> bool:
 	var inventory := _inventory()
-	if inventory == null or not inventory.has_method(&"can_add") or not inventory.has_method(&"count") or not inventory.has_method(&"amounts_dict"):
+	if inventory == null or not inventory.has_method(&"can_add") or not inventory.has_method(&"count") or not inventory.has_method(&"free_slots"):
 		return false
-	var amounts: Dictionary = inventory.call(&"amounts_dict")
-	var slots_left := Balance.backpack_slots - amounts.size()
+	var slots_left := int(inventory.call(&"free_slots"))
 	var reserved: Dictionary = {}
 	var outputs := _outputs_of(recipe_index)
 	for key in outputs:

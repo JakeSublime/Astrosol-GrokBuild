@@ -4,8 +4,13 @@ extends Node
 ## generator exists before the player tries to spawn.
 
 const MESH_BLOCK_SIZE := 16
+## One picture per block face. The last row and column are copies, so the
+## unique texels are one shorter than the image on each axis.
+const _TEX_SIZE := 64
+const _PERIOD := 63
 
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
+const _BLOCK_FACE_SHADER := preload("res://scripts/world/block_face.gdshader")
 
 
 func _ready() -> void:
@@ -101,13 +106,26 @@ func _make_air() -> VoxelBlockyModelEmpty:
 func _make_cube(id: int) -> VoxelBlockyModelCube:
 	var cube := VoxelBlockyModelCube.new()
 	cube.culls_neighbors = true
+	# The cube defaults to a 16x16 atlas, which would show one corner tile.
+	# A 1x1 atlas draws this texture once across the face.
+	cube.atlas_size_in_tiles = Vector2i.ONE
+	var texture := ImageTexture.create_from_image(_albedo_image(id))
 	var material := StandardMaterial3D.new()
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
-	material.albedo_color = MaterialDB.color_of(id)
+	# The texture already holds the material color, so a tint would shift fleck hue.
+	material.albedo_color = Color.WHITE
+	material.albedo_texture = texture
 	material.roughness = 0.96
 	material.metallic = 0.0
 	# Specular glints exaggerate voxel edge/corner light leaks underground.
 	material.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+	# Lambert does not wrap past a cube corner. Shadow settings stay at engine defaults.
+	material.diffuse_mode = BaseMaterial3D.DIFFUSE_LAMBERT
+	var grazing := ShaderMaterial.new()
+	grazing.shader = _BLOCK_FACE_SHADER
+	grazing.set_shader_parameter(&"albedo_texture", texture)
+	material.next_pass = grazing
+	# Override 0 is the material for every face of a blocky cube.
 	cube.set_material_override(0, material)
 	if cube.get_collision_aabbs().is_empty():
 		cube.collision_aabbs = [AABB(Vector3.ZERO, Vector3.ONE)]
@@ -124,3 +142,190 @@ func _player_camera() -> Camera3D:
 	# The player script's @onready camera is not assigned until the player's
 	# own _ready, which runs after this node.
 	return player.get_node_or_null(^"Head/Camera3D") as Camera3D
+
+
+func _albedo_image(id: int) -> Image:
+	var base := MaterialDB.color_of(id)
+	var image := Image.create(_TEX_SIZE, _TEX_SIZE, false, Image.FORMAT_RGBA8)
+	image.fill(base)
+	for y in _PERIOD:
+		for x in _PERIOD:
+			image.set_pixel(x, y, _texel(id, x, y, base))
+	_force_tile_edges(image)
+	return image
+
+
+# Marks are drawn on a torus of (_TEX_SIZE - 1). The last column is then a copy
+# of the first, and the last row a copy of the first, so the pixels that meet at
+# a shared block edge are the same texels.
+func _force_tile_edges(image: Image) -> void:
+	var width := image.get_width()
+	var height := image.get_height()
+	for y in height:
+		image.set_pixel(width - 1, y, image.get_pixel(0, y))
+	for x in width:
+		image.set_pixel(x, height - 1, image.get_pixel(x, 0))
+
+
+func _texel(id: int, x: int, y: int, base: Color) -> Color:
+	if id == MaterialDB.ID_REGOLITH:
+		return _regolith(x, y, base)
+	if id == MaterialDB.ID_BASALT:
+		return _basalt(x, y, base)
+	if id == MaterialDB.ID_ICE:
+		return _ice(x, y, base)
+	if _is_ore(id):
+		return _ore(x, y, base, _fleck_color(id))
+	return _grain(x, y, base, id)
+
+
+func _is_ore(id: int) -> bool:
+	return (
+		id == MaterialDB.ID_IRON
+		or id == MaterialDB.ID_COPPER
+		or id == MaterialDB.ID_GOLD
+		or id == MaterialDB.ID_BAUXITE
+		or id == MaterialDB.ID_NICKEL
+		or id == MaterialDB.ID_ILMENITE
+		or id == MaterialDB.ID_URANINITE
+		or id == MaterialDB.ID_SILICA
+	)
+
+
+func _fleck_color(id: int) -> Color:
+	if id == MaterialDB.ID_IRON:
+		return Color(0.46, 0.24, 0.10)
+	if id == MaterialDB.ID_COPPER:
+		return Color(0.95, 0.45, 0.08)
+	if id == MaterialDB.ID_GOLD:
+		return Color(1.0, 0.82, 0.15)
+	if id == MaterialDB.ID_BAUXITE:
+		return Color(0.78, 0.26, 0.18)
+	if id == MaterialDB.ID_NICKEL:
+		return Color(0.52, 0.74, 0.26)
+	if id == MaterialDB.ID_ILMENITE:
+		return Color(0.42, 0.55, 0.78)
+	if id == MaterialDB.ID_URANINITE:
+		return Color(0.32, 0.92, 0.22)
+	return Color(0.97, 0.98, 1.0)
+
+
+func _regolith(x: int, y: int, base: Color) -> Color:
+	var shade := lerpf(0.94, 1.05, _hash01(x, y, 2))
+	for i in 18:
+		var cx := int(_hash01(i, 0, 11) * float(_PERIOD))
+		var cy := int(_hash01(i, 1, 11) * float(_PERIOD))
+		var radius := lerpf(1.6, 3.3, _hash01(i, 2, 11))
+		var dist := _torus_length(x, y, cx, cy)
+		if dist < radius:
+			var t := dist / radius
+			shade = minf(shade, lerpf(0.46, 1.0, t * t))
+	return _shade(base, shade)
+
+
+func _basalt(x: int, y: int, base: Color) -> Color:
+	var shade := lerpf(0.94, 1.04, _hash01(x, y, 5))
+	for i in 10:
+		var cx := int(_hash01(i, 0, 17) * float(_PERIOD))
+		var cy := int(_hash01(i, 1, 17) * float(_PERIOD))
+		var angle := _hash01(i, 2, 17) * TAU
+		var rx := lerpf(3.4, 5.6, _hash01(i, 3, 17))
+		var ry := lerpf(0.8, 1.5, _hash01(i, 4, 17))
+		var dx := float(_torus_signed(x, cx))
+		var dy := float(_torus_signed(y, cy))
+		var along := dx * cos(angle) + dy * sin(angle)
+		var across := -dx * sin(angle) + dy * cos(angle)
+		var ellipse := (along * along) / (rx * rx) + (across * across) / (ry * ry)
+		if ellipse < 1.0:
+			shade = minf(shade, lerpf(0.38, 1.0, ellipse))
+	return _shade(base, shade)
+
+
+func _ice(x: int, y: int, base: Color) -> Color:
+	var color := _shade(base, lerpf(0.97, 1.04, _hash01(x, y, 8)))
+	var dist := 1000.0
+	for i in 6:
+		var ax := int(_hash01(i, 0, 31) * float(_PERIOD))
+		var ay := int(_hash01(i, 1, 31) * float(_PERIOD))
+		var angle := _hash01(i, 2, 31) * TAU
+		var length := lerpf(16.0, 30.0, _hash01(i, 3, 31))
+		var bx := ax + int(round(cos(angle) * length))
+		var by := ay + int(round(sin(angle) * length))
+		dist = minf(dist, _wrap_seg_dist(x, y, ax, ay, bx, by))
+	if dist < 0.55:
+		return Color(0.94, 0.98, 1.0)
+	if dist < 1.05:
+		return color.lerp(Color(0.38, 0.56, 0.74), 0.7)
+	return color
+
+
+func _ore(x: int, y: int, base: Color, fleck: Color) -> Color:
+	var color := _shade(base, lerpf(0.86, 1.05, _hash01(x, y, 21)))
+	var amount := _fleck_amount(x, y)
+	if amount <= 0.0:
+		return color
+	return color.lerp(fleck, amount * 0.9)
+
+
+func _grain(x: int, y: int, base: Color, id: int) -> Color:
+	return _shade(base, lerpf(0.90, 1.08, _hash01(x, y, 60 + id)))
+
+
+# Same fleck centers for every ore. Only the tint changes.
+func _fleck_amount(x: int, y: int) -> float:
+	var best := 0.0
+	for i in 16:
+		var cx := int(_hash01(i, 0, 44) * float(_PERIOD))
+		var cy := int(_hash01(i, 1, 44) * float(_PERIOD))
+		var radius := lerpf(1.15, 2.2, _hash01(i, 2, 44))
+		var dist := _torus_length(x, y, cx, cy)
+		if dist < radius:
+			best = maxf(best, 1.0 - dist / radius)
+	return best
+
+
+func _shade(base: Color, factor: float) -> Color:
+	return Color(base.r * factor, base.g * factor, base.b * factor, 1.0)
+
+
+func _torus_length(x: int, y: int, cx: int, cy: int) -> float:
+	var dx := float(_torus_signed(x, cx))
+	var dy := float(_torus_signed(y, cy))
+	return sqrt(dx * dx + dy * dy)
+
+
+func _torus_signed(a: int, b: int) -> int:
+	var delta := a - b
+	var half := _PERIOD >> 1
+	if delta > half:
+		delta -= _PERIOD
+	elif delta < -half:
+		delta += _PERIOD
+	return delta
+
+
+func _wrap_seg_dist(px: int, py: int, ax: int, ay: int, bx: int, by: int) -> float:
+	var best := 1000.0
+	for oy in [-_PERIOD, 0, _PERIOD]:
+		for ox in [-_PERIOD, 0, _PERIOD]:
+			best = minf(best, _seg_dist(float(px), float(py), float(ax + ox), float(ay + oy), float(bx + ox), float(by + oy)))
+	return best
+
+
+func _seg_dist(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
+	var abx := bx - ax
+	var aby := by - ay
+	var denom := abx * abx + aby * aby
+	var t := 0.0
+	if denom > 0.0001:
+		t = clampf(((px - ax) * abx + (py - ay) * aby) / denom, 0.0, 1.0)
+	var dx := ax + abx * t - px
+	var dy := ay + aby * t - py
+	return sqrt(dx * dx + dy * dy)
+
+
+func _hash01(x: int, y: int, salt: int) -> float:
+	var n := x * 374761393 + y * 668265263 + salt * 1442695041
+	n = (n ^ (n >> 13)) * 1274126177
+	n = n ^ (n >> 16)
+	return float(absi(n % 1000003)) / 1000002.0

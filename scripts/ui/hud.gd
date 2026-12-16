@@ -25,6 +25,8 @@ const PAGE_TO_CRAFT := "Crafting  " + ARROW_RIGHT
 const PAGE_TO_INVENTORY := ARROW_LEFT + "  Inventory"
 const GRID_COLUMNS := 6
 const CELL_SIZE := 48
+const QUEUE_CELL := 28
+const EQUIP_LABELS: PackedStringArray = ["Suit", "Converter", "Upgrade", "Upgrade", "Upgrade"]
 const TOOLTIP_DELAY_SEC := 0.4
 ## Fixed wheel step. Marked handled even when the scroll bar cannot move.
 const INVENTORY_SCROLL_STEP := 48
@@ -87,9 +89,7 @@ const ItemIcon := preload("res://scripts/ui/item_icon.gd")
 @onready var _fps_label: Label = $"%FpsLabel"
 
 var _slot_panels: Array[PanelContainer] = []
-var _slot_swatches: Array[ColorRect] = []
 var _slot_icons: Array[TextureRect] = []
-var _slot_names: Array[Label] = []
 var _slot_counts: Array[Label] = []
 var _slot_idle: StyleBoxFlat
 var _slot_hot: StyleBoxFlat
@@ -137,6 +137,12 @@ var _cell_dragged := false
 var _tooltip_timer: Timer
 var _tooltip_id := 0
 var _tooltip_cell: Control
+var _use_popup: PanelContainer
+var _use_button: Button
+var _use_item_id := 0
+var _grid_layout_waiting := false
+## Set before the death reload so a second R cannot start another scene change.
+var _restarting := false
 
 
 func _ready() -> void:
@@ -161,6 +167,7 @@ func _ready() -> void:
 	_quit_button.pressed.connect(_on_quit_pressed)
 	_prepare_arrow_font()
 	_prepare_craft_controls()
+	_prepare_use_popup()
 	_connect_runtime()
 	var waits := 0
 	while (_stats == null or _inventory == null or _grox == null) and waits < 3:
@@ -174,6 +181,10 @@ func _ready() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _use_popup != null and _use_popup.visible and event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+		var click := event as InputEventMouseButton
+		if not _use_popup.get_global_rect().has_point(click.global_position):
+			_hide_use_popup()
 	if _is_escape(event):
 		# Death screen owns the cursor. Escape must not pause, recapture, or consume the event.
 		if _dead:
@@ -273,10 +284,20 @@ func _spin_line_has_focus() -> bool:
 
 
 func _restart_world() -> void:
+	if _quitting or _restarting:
+		return
+	_restarting = true
 	var tree := get_tree()
 	if tree == null:
 		return
-	tree.call_deferred(&"change_scene_to_file", "res://scenes/restart.tscn")
+	# process_frame does not tick while the tree is paused, so the drain would never return.
+	_paused = false
+	_pause_overlay.visible = false
+	tree.paused = false
+	await _await_voxel_shutdown(tree)
+	if not is_inside_tree():
+		return
+	tree.change_scene_to_file("res://scenes/restart.tscn")
 
 
 func _handle_input() -> void:
@@ -291,36 +312,24 @@ func _handle_input() -> void:
 func _cache_slots() -> void:
 	var count := mini(HOTBAR_SLOTS, _hotbar.get_child_count())
 	for i in count:
-		var slot := _hotbar.get_child(i) as PanelContainer
-		_slot_panels.append(slot)
-		var number := slot.get_node("Number") as Label
+		var root := _hotbar.get_child(i) as Control
+		var square := root.get_node("Square") as PanelContainer
+		_slot_panels.append(square)
+		var number := root.get_node("Number") as Label
 		number.text = str(i + 1)
-		var swatch := slot.get_node("Box/Swatch") as ColorRect
-		swatch.visible = false
-		_slot_swatches.append(swatch)
-		var box := slot.get_node("Box") as VBoxContainer
-		box.add_theme_constant_override("separation", 0)
-		var icon := TextureRect.new()
-		icon.name = "Icon"
-		icon.custom_minimum_size = Vector2(32, 32)
-		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		number.add_theme_font_size_override("font_size", 11)
+		var icon := square.get_node("Icon") as TextureRect
 		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		icon.visible = false
-		box.add_child(icon)
-		box.move_child(icon, 0)
 		_slot_icons.append(icon)
-		var name_label := slot.get_node("Box/Initials") as Label
-		name_label.visible = false
-		name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		name_label.clip_text = true
-		_slot_names.append(name_label)
-		_slot_counts.append(slot.get_node("Box/Count") as Label)
-		slot.mouse_filter = Control.MOUSE_FILTER_STOP
-		slot.gui_input.connect(_on_slot_gui_input.bind(i))
-		slot.set_drag_forwarding(Callable(), _can_drop_on_slot, _drop_on_slot.bind(i))
+		var stack_count := square.get_node("Count") as Label
+		stack_count.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_slot_counts.append(stack_count)
+		root.mouse_filter = Control.MOUSE_FILTER_STOP
+		square.mouse_filter = Control.MOUSE_FILTER_STOP
+		square.gui_input.connect(_on_slot_gui_input.bind(i))
+		root.gui_input.connect(_on_slot_gui_input.bind(i))
+		square.set_drag_forwarding(Callable(), _can_drop_on_slot, _drop_on_slot.bind(i))
 
 
 func _prepare_slot_styles() -> void:
@@ -669,7 +678,6 @@ func _refresh_hotbar() -> void:
 	var amounts: Dictionary = _inventory.call("amounts_dict")
 	for i in _slot_panels.size():
 		var id := int(ids[i]) if i < ids.size() else 0
-		_slot_names[i].text = ""
 		if id != 0:
 			var amount := _amount_of(amounts, id)
 			_slot_icons[i].texture = ItemIcon.texture_for(id)
@@ -702,7 +710,10 @@ func _on_slot_gui_input(event: InputEvent, index: int) -> void:
 
 
 func _can_drop_on_slot(_at: Vector2, data: Variant) -> bool:
-	return _material_id_from_drag(data) > 0
+	var id := _material_id_from_drag(data)
+	if id <= 0 or _inventory == null:
+		return false
+	return int(_inventory.call(&"count", id)) > 0
 
 
 func _drop_on_slot(_at: Vector2, data: Variant, index: int) -> void:
@@ -742,6 +753,7 @@ func _set_inventory_open(open: bool) -> void:
 		_hovered_material_id = 0
 		_detail_id = 0
 		_hide_tooltip()
+		_hide_use_popup()
 	_sync_detail_panel()
 	if open:
 		# Tab opens on the backpack. The crafting page is only reached from the button.
@@ -782,8 +794,7 @@ func _apply_page_chrome() -> void:
 	_page_button.text = PAGE_TO_INVENTORY if _crafting_page else PAGE_TO_CRAFT
 	_page_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_inventory_hint.visible = not _crafting_page
-	_craft_status.visible = _crafting_page
-	_craft_queue.visible = _crafting_page
+	_set_craft_chrome_visible(_crafting_page)
 	_inventory_title.text = "CRAFTING" if _crafting_page else "INVENTORY"
 	_inventory_list.add_theme_constant_override("separation", 10 if _crafting_page else 6)
 	_sync_detail_panel()
@@ -798,8 +809,25 @@ func _prepare_craft_controls() -> void:
 	if not _page_button.pressed.is_connected(_on_page_button_pressed):
 		_page_button.pressed.connect(_on_page_button_pressed)
 	_craft_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_craft_status.visible = false
+	_craft_status.clip_text = true
+	_craft_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_set_craft_chrome_visible(false)
 	_inventory_hint.visible = true
+
+
+func _set_craft_chrome_visible(show: bool) -> void:
+	if _craft_status == null:
+		return
+	var row := _craft_status.get_parent()
+	if row != null and str(row.name) == "StatusRow":
+		row.visible = show
+		_craft_status.visible = true
+		if _craft_queue != null:
+			_craft_queue.visible = true
+		return
+	_craft_status.visible = show
+	if _craft_queue != null:
+		_craft_queue.visible = show
 
 
 func _suit_crafter() -> Node:
@@ -883,11 +911,24 @@ func _capture_craft_counts() -> void:
 
 
 func _add_craft_row(index: int, recipe: Dictionary) -> void:
+	var wrap := HBoxContainer.new()
+	wrap.add_theme_constant_override("separation", 8)
+	wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wrap.set_meta(&"recipe_index", index)
+	var picture := TextureRect.new()
+	picture.custom_minimum_size = Vector2(40, 40)
+	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	picture.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	picture.texture = ItemIcon.texture_for_recipe(recipe)
+	wrap.add_child(picture)
+
 	var row := VBoxContainer.new()
 	row.add_theme_constant_override("separation", 2)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.set_meta(&"recipe_index", index)
 
 	var header := HBoxContainer.new()
 	header.add_theme_constant_override("separation", 8)
@@ -932,15 +973,15 @@ func _add_craft_row(index: int, recipe: Dictionary) -> void:
 	spin.allow_greater = false
 	spin.allow_lesser = false
 	spin.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	spin.custom_minimum_size = Vector2(88, 28)
-	spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spin.custom_minimum_size = Vector2(70, 28)
+	spin.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	spin.mouse_filter = Control.MOUSE_FILTER_STOP
 	spin.value = float(clamped)
 	_style_spin(spin)
 	spin.value_changed.connect(_on_craft_count_changed.bind(index))
 	var craft := Button.new()
 	craft.text = "Craft"
-	craft.custom_minimum_size = Vector2(88, 28)
+	craft.custom_minimum_size = Vector2(112, 28)
 	craft.mouse_filter = Control.MOUSE_FILTER_STOP
 	_style_like_page_button(craft)
 	craft.pressed.connect(_on_craft_pressed.bind(index, spin))
@@ -950,7 +991,8 @@ func _add_craft_row(index: int, recipe: Dictionary) -> void:
 	row.add_child(header)
 	row.add_child(line)
 	row.add_child(controls)
-	_inventory_list.add_child(row)
+	wrap.add_child(row)
+	_inventory_list.add_child(wrap)
 
 
 func _recipe_line(recipe: Dictionary) -> String:
@@ -1020,8 +1062,10 @@ func _refresh_craft_queue() -> void:
 			child.free()
 		_craft_cells.clear()
 		_craft_queue.columns = mini(maxi(slot_count, 1), 8)
+		_craft_queue.add_theme_constant_override("h_separation", 3)
+		_craft_queue.add_theme_constant_override("v_separation", 0)
 		for _i in slot_count:
-			var cell := _make_square(false)
+			var cell := _make_square(false, QUEUE_CELL)
 			_craft_queue.add_child(cell)
 			_craft_cells.append(cell)
 	var icons: Array = []
@@ -1030,14 +1074,18 @@ func _refresh_craft_queue() -> void:
 		var raw: Variant = crafter.call(&"queue_icons")
 		if raw is Array:
 			icons = raw
+	var recipes := _suit_recipes()
 	for i in _craft_cells.size():
-		var id := 0
+		var recipe_index := -1
 		var amount := 0
 		if i < icons.size() and icons[i] is Dictionary:
 			var entry: Dictionary = icons[i]
-			id = int(entry.get("id", 0))
+			recipe_index = int(entry.get("recipe_index", -1))
 			amount = int(entry.get("count", 0))
-		_paint_square(_craft_cells[i], id, amount)
+		var recipe: Dictionary = {}
+		if recipe_index >= 0 and recipe_index < recipes.size() and recipes[recipe_index] is Dictionary:
+			recipe = recipes[recipe_index]
+		_paint_recipe_square(_craft_cells[i], recipe, amount)
 
 
 func _refresh_craft_status() -> void:
@@ -1050,14 +1098,32 @@ func _refresh_craft_status() -> void:
 	var status := str(crafter.call(&"status_text")).strip_edges()
 	if status.is_empty():
 		status = "Idle"
-	_craft_status.text = status
+	_fit_craft_status(status)
 
 
 func _show_crafter_unavailable() -> void:
 	if _craft_status == null:
 		return
-	_craft_status.visible = _crafting_page
-	_craft_status.text = "Crafter unavailable"
+	_set_craft_chrome_visible(_crafting_page)
+	_fit_craft_status("Crafter unavailable")
+
+
+func _fit_craft_status(status: String) -> void:
+	_craft_status.text = status
+	var font := _craft_status.get_theme_font("font")
+	if font == null:
+		return
+	var font_size := _craft_status.get_theme_font_size("font_size")
+	var text_w := font.get_string_size(status, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + 2.0
+	var width := text_w
+	var row := _craft_status.get_parent() as Control
+	if row != null and row.size.x > 32.0 and _craft_queue != null:
+		var queue_w := _craft_queue.get_combined_minimum_size().x
+		var sep := float(row.get_theme_constant("separation", "HBoxContainer"))
+		var room := row.size.x - queue_w - sep - 4.0
+		if room > 24.0:
+			width = minf(width, room)
+	_craft_status.custom_minimum_size = Vector2(maxf(width, 0.0), 0.0)
 
 
 func _style_like_page_button(button: Button) -> void:
@@ -1152,36 +1218,137 @@ func _chevron_texture(point_up: bool) -> Texture2D:
 
 
 func _refresh_inventory_list() -> void:
+	_hide_use_popup()
 	_clear_inventory_rows()
+	var cell_px := _backpack_cell_px()
+	var equipment := _make_equipment_row(cell_px)
+	equipment.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_inventory_list.add_child(equipment)
 	var grid := GridContainer.new()
 	grid.columns = GRID_COLUMNS
-	grid.add_theme_constant_override("h_separation", 6)
-	grid.add_theme_constant_override("v_separation", 6)
+	grid.add_theme_constant_override("h_separation", 4)
+	grid.add_theme_constant_override("v_separation", 4)
 	grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_inventory_list.add_child(grid)
-	var stacks := _backpack_stacks()
 	var slots := _backpack_slot_count()
 	for i in slots:
-		var id := 0
-		var amount := 0
-		if i < stacks.size():
-			var entry: Dictionary = stacks[i]
-			id = int(entry.get("id", 0))
-			amount = int(entry.get("count", 0))
-		var cell := _make_square(true)
+		var stack := _backpack_stack(i)
+		var id := int(stack.get("id", 0))
+		var amount := int(stack.get("count", 0))
+		var cell := _make_square(true, cell_px)
 		_paint_square(cell, id, amount)
-		_bind_cell(cell, id)
+		_bind_storage_cell(cell, "backpack", i, id, true)
 		grid.add_child(cell)
 		_inventory_cells.append(cell)
-	if _detail_id > 0 and _held_count(_detail_id) <= 0:
+	if _detail_id > 0 and _visible_stack_count(_detail_id) <= 0:
 		_detail_id = 0
 	_mark_selected_cell()
 	_sync_detail_panel()
 	call_deferred(&"_resync_hovered_inventory_row")
+	if _inventory_scroll != null and _inventory_scroll.size.y < 200.0 and not _grid_layout_waiting:
+		_grid_layout_waiting = true
+		call_deferred(&"_refresh_inventory_after_layout")
+
+
+func _refresh_inventory_after_layout() -> void:
+	if not is_inside_tree() or not _inventory_open or _crafting_page:
+		_grid_layout_waiting = false
+		return
+	# Flag stays set so this pass cannot schedule another one.
+	_refresh_inventory_list()
+	_grid_layout_waiting = false
+
+
+func _backpack_cell_px() -> int:
+	var area := Vector2.ZERO
+	if _inventory_scroll != null:
+		area = _inventory_scroll.size
+	var fallback_w := 472.0
+	var fallback_h := 390.0
+	if _inventory_panel != null:
+		fallback_w = maxf(_inventory_panel.size.x - 24.0, fallback_w)
+		fallback_h = maxf(_inventory_panel.size.y - 176.0, fallback_h)
+	if area.x < 200.0:
+		area.x = fallback_w
+	if area.y < 200.0:
+		area.y = fallback_h
+	var sep := 4.0
+	var from_w := int((area.x - sep * float(GRID_COLUMNS - 1)) / float(GRID_COLUMNS))
+	# One equipment row, its caption, the gap, and four backpack rows.
+	var chrome := 16.0 + 8.0 + sep * 3.0
+	var from_h := int((area.y - chrome) / 5.0)
+	return clampi(mini(from_w, from_h), 56, 84)
+
+
+func _make_equipment_row(cell_px: int) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	var count := 5
+	if _inventory != null and _inventory.has_method(&"equipment_capacity"):
+		count = int(_inventory.call(&"equipment_capacity"))
+	for i in count:
+		var stack := _equipment_stack(i)
+		var id := int(stack.get("id", 0))
+		var amount := int(stack.get("count", 0))
+		var column := VBoxContainer.new()
+		column.add_theme_constant_override("separation", 2)
+		column.mouse_filter = Control.MOUSE_FILTER_STOP
+		column.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		var cell := _make_square(true, cell_px)
+		_paint_square(cell, id, amount)
+		_bind_storage_cell(cell, "equipment", i, id, false)
+		column.add_child(cell)
+		var caption := Label.new()
+		caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		var label := "Upgrade"
+		if i < EQUIP_LABELS.size():
+			label = EQUIP_LABELS[i]
+		caption.text = label
+		caption.add_theme_font_size_override("font_size", 11)
+		caption.add_theme_color_override("font_color", COLOR_MUTED)
+		column.add_child(caption)
+		column.gui_input.connect(_on_cell_gui_input.bind(id, false))
+		column.set_drag_forwarding(_cancel_drag, _can_drop_storage.bind("equipment", i), _drop_storage.bind("equipment", i))
+		row.add_child(column)
+		_inventory_cells.append(cell)
+	return row
+
+
+func _backpack_stack(index: int) -> Dictionary:
+	if _inventory == null or not _inventory.has_method(&"backpack_slot"):
+		return {"id": 0, "count": 0}
+	var raw: Variant = _inventory.call(&"backpack_slot", index)
+	if raw is Dictionary:
+		return raw
+	return {"id": 0, "count": 0}
+
+
+func _equipment_stack(index: int) -> Dictionary:
+	if _inventory == null or not _inventory.has_method(&"equipment_slot"):
+		return {"id": 0, "count": 0}
+	var raw: Variant = _inventory.call(&"equipment_slot", index)
+	if raw is Dictionary:
+		return raw
+	return {"id": 0, "count": 0}
+
+
+func _visible_stack_count(id: int) -> int:
+	var total := _held_count(id)
+	if _inventory != null and _inventory.has_method(&"equipment_capacity") and _inventory.has_method(&"equipment_slot"):
+		var count := int(_inventory.call(&"equipment_capacity"))
+		for i in count:
+			var stack := _equipment_stack(i)
+			if int(stack.get("id", 0)) == id:
+				total += int(stack.get("count", 0))
+	return total
 
 
 func _clear_inventory_rows() -> void:
+	_hide_use_popup()
 	_hovered_material_id = 0
 	_inventory_cells.clear()
 	_hide_tooltip()
@@ -1190,31 +1357,17 @@ func _clear_inventory_rows() -> void:
 		child.free()
 
 
-func _backpack_stacks() -> Array:
-	var stacks: Array = []
-	if _inventory == null or not _inventory.has_method(&"amounts_dict"):
-		return stacks
-	var amounts: Dictionary = _inventory.call(&"amounts_dict")
-	var ids: Array = amounts.keys()
-	ids.sort()
-	for raw_id in ids:
-		var id := int(raw_id)
-		var amount := int(amounts[raw_id])
-		if id <= 0 or amount <= 0:
-			continue
-		stacks.append({"id": id, "count": amount})
-	return stacks
-
-
 func _held_count(id: int) -> int:
 	if _inventory == null or id <= 0 or not _inventory.has_method(&"count"):
 		return 0
 	return int(_inventory.call(&"count", id))
 
 
-func _make_square(interactive: bool) -> PanelContainer:
+func _make_square(interactive: bool, size: int = -1) -> PanelContainer:
+	if size < 0:
+		size = CELL_SIZE
 	var cell := PanelContainer.new()
-	cell.custom_minimum_size = Vector2(CELL_SIZE, CELL_SIZE)
+	cell.custom_minimum_size = Vector2(size, size)
 	cell.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	cell.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	cell.mouse_filter = Control.MOUSE_FILTER_STOP if interactive else Control.MOUSE_FILTER_IGNORE
@@ -1236,7 +1389,7 @@ func _make_square(interactive: bool) -> PanelContainer:
 	count.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 	count.clip_text = true
 	count.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	count.add_theme_font_size_override("font_size", 12)
+	count.add_theme_font_size_override("font_size", 12 if size >= 40 else 10)
 	count.add_theme_color_override("font_color", Color(0.93, 0.95, 0.92, 1))
 	count.add_theme_color_override("font_outline_color", Color(0.02, 0.02, 0.02, 0.95))
 	count.add_theme_constant_override("outline_size", 4)
@@ -1256,18 +1409,25 @@ func _paint_square(cell: PanelContainer, id: int, amount: int) -> void:
 	count.text = str(amount)
 
 
-func _bind_cell(cell: Control, id: int) -> void:
-	cell.gui_input.connect(_on_cell_gui_input.bind(id))
+func _bind_storage_cell(cell: Control, source: String, index: int, id: int, allow_use: bool) -> void:
+	cell.gui_input.connect(_on_cell_gui_input.bind(id, allow_use))
 	cell.mouse_entered.connect(_on_cell_hover.bind(id, cell))
 	cell.mouse_exited.connect(_on_cell_unhover.bind(id, cell))
-	if id > 0:
-		cell.set_drag_forwarding(_drag_material.bind(cell, id), Callable(), Callable())
+	cell.set_drag_forwarding(
+		_drag_storage.bind(cell, source, index),
+		_can_drop_storage.bind(source, index),
+		_drop_storage.bind(source, index)
+	)
 
 
-func _on_cell_gui_input(event: InputEvent, id: int) -> void:
+func _on_cell_gui_input(event: InputEvent, id: int, allow_use: bool) -> void:
 	if event is not InputEventMouseButton:
 		return
 	var mouse := event as InputEventMouseButton
+	if mouse.button_index == MOUSE_BUTTON_RIGHT and mouse.pressed:
+		if allow_use:
+			_open_use_popup(id, mouse.global_position)
+		return
 	if mouse.button_index != MOUSE_BUTTON_LEFT:
 		return
 	if mouse.pressed:
@@ -1435,9 +1595,13 @@ func _material_id_from_hovered_control(control: Control) -> int:
 	return 0
 
 
-func _drag_material(_at: Vector2, row: Control, id: int) -> Variant:
+func _drag_storage(_at: Vector2, row: Control, source: String, index: int) -> Variant:
+	var id := int(row.get_meta(&"material_id", 0))
+	if id <= 0:
+		return null
 	_cell_dragged = true
 	_hide_tooltip()
+	_hide_use_popup()
 	var preview := HBoxContainer.new()
 	preview.add_theme_constant_override("separation", 8)
 	var icon := TextureRect.new()
@@ -1451,7 +1615,122 @@ func _drag_material(_at: Vector2, row: Control, id: int) -> Variant:
 	preview.add_child(icon)
 	preview.add_child(label)
 	row.set_drag_preview(preview)
-	return {"material_id": id}
+	var amount := 0
+	var count_label := row.get_node_or_null("Count") as Label
+	if count_label != null and count_label.text.is_valid_int():
+		amount = int(count_label.text)
+	return {"source": source, "slot": index, "material_id": id, "count": amount}
+
+
+func _can_drop_storage(_at: Vector2, data: Variant, source: String, index: int) -> bool:
+	if _inventory == null or not _inventory.has_method(&"can_accept_drop"):
+		return false
+	return bool(_inventory.call(&"can_accept_drop", data, source, index))
+
+
+func _drop_storage(_at: Vector2, data: Variant, source: String, index: int) -> void:
+	if _dead or _paused or _inventory == null or not _inventory.has_method(&"handle_drop"):
+		return
+	_inventory.call(&"handle_drop", data, source, index)
+
+
+func _cancel_drag(_at: Vector2) -> Variant:
+	return null
+
+
+func _prepare_use_popup() -> void:
+	_use_popup = PanelContainer.new()
+	_use_popup.name = "UsePopup"
+	_use_popup.visible = false
+	_use_popup.z_index = 30
+	_use_popup.mouse_filter = Control.MOUSE_FILTER_STOP
+	var panel := StyleBoxFlat.new()
+	panel.bg_color = Color(0.05, 0.058, 0.068, 0.96)
+	panel.border_color = Color(0.42, 0.4, 0.34, 0.75)
+	panel.set_border_width_all(1)
+	panel.set_corner_radius_all(2)
+	panel.content_margin_left = 4.0
+	panel.content_margin_top = 4.0
+	panel.content_margin_right = 4.0
+	panel.content_margin_bottom = 4.0
+	_use_popup.add_theme_stylebox_override("panel", panel)
+	_use_button = Button.new()
+	_use_button.text = "Use"
+	_use_button.custom_minimum_size = Vector2(72, 28)
+	_use_button.focus_mode = Control.FOCUS_NONE
+	_style_like_page_button(_use_button)
+	_use_button.pressed.connect(_on_use_pressed)
+	_use_popup.add_child(_use_button)
+	add_child(_use_popup)
+
+
+func _open_use_popup(id: int, at: Vector2) -> void:
+	if _use_popup == null or id <= 0 or MaterialDB.hotbar_use(id).is_empty() or _held_count(id) <= 0:
+		_hide_use_popup()
+		return
+	_use_item_id = id
+	_use_popup.visible = true
+	_use_popup.reset_size()
+	var tip := _use_popup.get_combined_minimum_size()
+	var pos := at
+	var viewport := get_viewport()
+	if viewport != null:
+		var view_size := viewport.get_visible_rect().size
+		if pos.x + tip.x > view_size.x - 8.0:
+			pos.x = maxf(8.0, view_size.x - tip.x - 8.0)
+		if pos.y + tip.y > view_size.y - 8.0:
+			pos.y = maxf(8.0, at.y - tip.y - 4.0)
+	_use_popup.global_position = pos
+
+
+func _hide_use_popup() -> void:
+	_use_item_id = 0
+	if _use_popup != null:
+		_use_popup.visible = false
+
+
+func _on_use_pressed() -> void:
+	var id := _use_item_id
+	_hide_use_popup()
+	_use_stack(id)
+
+
+func _use_stack(id: int) -> void:
+	var kind := MaterialDB.hotbar_use(id)
+	if kind.is_empty():
+		return
+	var interactor := _voxel_interactor()
+	if interactor != null and interactor.has_method(&"use_item"):
+		interactor.call(&"use_item", id)
+		return
+	if _inventory == null or not bool(_inventory.call(&"try_consume", id, 1)):
+		return
+	if _stats != null and _stats.has_method(&"apply_item_use"):
+		_stats.call(&"apply_item_use", kind)
+
+
+func _voxel_interactor() -> Node:
+	var tree := get_tree()
+	if tree == null:
+		return null
+	for player in tree.get_nodes_in_group(&"player"):
+		var found := player.find_child("VoxelInteractor", true, false)
+		if found != null:
+			return found
+	return null
+
+
+func _paint_recipe_square(cell: PanelContainer, recipe: Dictionary, amount: int) -> void:
+	var icon := cell.get_node("Icon") as TextureRect
+	var count := cell.get_node("Count") as Label
+	if recipe.is_empty() or amount <= 0:
+		icon.texture = null
+		count.text = ""
+		cell.set_meta(&"material_id", 0)
+		return
+	icon.texture = ItemIcon.texture_for_recipe(recipe)
+	count.text = str(amount)
+	cell.set_meta(&"material_id", 0)
 
 
 func _balance_int(key: String, fallback: int) -> int:
@@ -1461,6 +1740,8 @@ func _balance_int(key: String, fallback: int) -> int:
 
 
 func _backpack_slot_count() -> int:
+	if _inventory != null and _inventory.has_method(&"backpack_capacity"):
+		return maxi(0, int(_inventory.call(&"backpack_capacity")))
 	return maxi(0, _balance_int("backpack_slots", DEFAULT_BACKPACK_SLOTS))
 
 
@@ -1509,6 +1790,7 @@ func _on_player_died() -> void:
 	_detail_id = 0
 	_inventory_panel.visible = false
 	_hide_tooltip()
+	_hide_use_popup()
 	_sync_detail_panel()
 	_crosshair.visible = false
 	_hotbar.z_index = 0
@@ -1531,6 +1813,7 @@ func _set_paused(pause_on: bool) -> void:
 		_inventory_panel.visible = false
 		_crosshair.visible = false
 		_hide_tooltip()
+		_hide_use_popup()
 		_sync_detail_panel()
 		_refresh_seed_label()
 		_set_player_input_locked(true)
@@ -1558,32 +1841,17 @@ func _on_quit_pressed() -> void:
 	var tree := get_tree()
 	tree.paused = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	# VoxelTerrain finishes meshes inside _process. Stopping process, then freeing the
-	# node, deadlocks those worker threads against the main thread. Leave it running
-	# and only stop new viewer work so in-flight meshes can finish.
-	var terrain := tree.get_first_node_in_group(&"voxel_terrain")
-	if terrain == null and tree.current_scene != null:
-		terrain = tree.current_scene.find_child("VoxelTerrain", true, false)
-	if terrain != null and "automatic_loading_enabled" in terrain:
-		terrain.set(&"automatic_loading_enabled", false)
-	var scene := tree.current_scene
-	if scene != null:
-		var pending: Array[Node] = [scene]
-		while not pending.is_empty():
-			var node: Node = pending.pop_back()
-			if node is VoxelViewer:
-				var viewer := node as VoxelViewer
-				viewer.view_distance = 0
-				viewer.requires_visuals = false
-				viewer.requires_collisions = false
-			for child in node.get_children():
-				pending.append(child)
-	# process_frame does not resume while the tree is paused, so this wait is after unpause.
-	for _frame in 3:
-		await tree.process_frame
-		if not is_inside_tree():
-			return
+	await _await_voxel_shutdown(tree)
+	if not is_inside_tree():
+		return
 	tree.change_scene_to_file("res://scenes/main_menu.tscn")
+
+
+## The terrain process stays enabled. prepare_and_wait only stops new viewer loads.
+func _await_voxel_shutdown(tree: SceneTree) -> void:
+	if tree == null:
+		return
+	await VoxelShutdown.prepare_and_wait(tree)
 
 
 func _is_escape(event: InputEvent) -> bool:

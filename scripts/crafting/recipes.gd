@@ -18,7 +18,7 @@ static func for_station(station: String) -> Array:
 static func _rows() -> Array:
 	return [
 		_suit("Water", 3.0, {MaterialDB.ID_ICE: 2}, {MaterialDB.ID_WATER: 1}),
-		_suit("Oxygen and hydrogen", 3.0, {MaterialDB.ID_ICE: 2}, {MaterialDB.ID_OXYGEN: 1, MaterialDB.ID_HYDROGEN: 1}),
+		_suit("Oxygen and hydrogen", 3.0, {MaterialDB.ID_ICE: 2}, {MaterialDB.ID_OXYGEN: 1, MaterialDB.ID_HYDROGEN: 1}, "oxygen_hydrogen"),
 		_suit("Regolith sand", 5.0, {MaterialDB.ID_REGOLITH: 2}, {MaterialDB.ID_REGOLITH_SAND: 1}),
 		_suit("Basalt sand", 5.0, {MaterialDB.ID_BASALT: 2}, {MaterialDB.ID_BASALT_SAND: 1}),
 		_suit("Copper ingots", 10.0, {MaterialDB.ID_COPPER: 5}, {MaterialDB.ID_COPPER_INGOT: 2}),
@@ -30,11 +30,14 @@ static func _rows() -> Array:
 	]
 
 
-static func _suit(title: String, seconds: float, inputs: Dictionary, outputs: Dictionary) -> Dictionary:
-	return {
+static func _suit(title: String, seconds: float, inputs: Dictionary, outputs: Dictionary, picture: String = "") -> Dictionary:
+	var row := {
 		"title": title,
 		"station": "suit",
 		"seconds": seconds,
 		"inputs": inputs.duplicate(),
 		"outputs": outputs.duplicate(),
 	}
+	if not picture.is_empty():
+		row["picture"] = picture
+	return row

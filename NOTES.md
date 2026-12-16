@@ -1,5 +1,9 @@
 # Astrosol slice notes
 
+## Tools, textures, and leaving the world
+
+Quit to menu, death reload, and main-menu Exit wait on `VoxelShutdown.prepare_and_wait` before leaving. The voxel terrain keeps processing while that drain finishes. Lamps turn on when elevation is above 0, and upward faces stay dark only while the light is still skimming. Each material is one seamless block texture with wrapped edges. A run starts with the survival suit and matter converter equipped, an empty hotbar with numbers under the slots, and consumables in the 24-slot backpack (right-click Use). Mining and placing need that equipped converter: hold for the block's seconds times the multiplier, spend those seconds times 0.01 suit energy once on break, and place for half that cost after a 0.1 s cooldown. Assigning a hotbar id clears it from the other slots. The craft queue is one icon per recipe on the status row, beside the status line. Oxygen and hydrogen share one picture.
+
 ## Craft queue, backpack, and field
 
 Unpaid jobs that have not started are cancelled when the crafter tries to start them. A finished job that will not fit in the backpack waits at **0.0 s** with no energy drain, then deposits and continues. The crafter shows **8** queue icon slots.
