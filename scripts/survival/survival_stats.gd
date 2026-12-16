@@ -11,9 +11,9 @@ const MAX_CATCHUP := 5.0
 const OXYGEN_SUIT_DRAIN := 0.25
 const SUIT_LEAK_BELOW := 50.0
 const RAD_HIGH_AT := 40.0
-## Rads/sec above this wears the suit. Shade is 0. Full sun is about 7.
-const SUIT_DEGRADE_ABOVE := 1.0
 const NEED_CRITICAL_BELOW := 15.0
+## These hurts damage health only. Fall and any other cause also hit the suit 1:1.
+const SUIT_HIT_EXEMPT: PackedStringArray = ["Hunger", "Thirst", "Oxygen", "Heat", "Cold", "Radiation"]
 const STARVE_DAMAGE := 1.0
 const OXYGEN_DAMAGE := 4.0
 const CAUSES: PackedStringArray = ["Cold", "Heat", "Radiation", "Fall", "Hunger", "Thirst", "Oxygen"]
@@ -50,11 +50,27 @@ func _process(delta: float) -> void:
 			_accum = 0.0
 			return
 
-func restore_from_ice() -> void:
-	oxygen = minf(100.0, oxygen + 40.0)
-	thirst = minf(100.0, thirst + 25.0)
-	_watch_need("oxygen", oxygen)
-	_watch_need("thirst", thirst)
+func drain_suit_energy(amount: float) -> void:
+	if amount <= 0.0:
+		return
+	var before := suit_energy
+	suit_energy = maxf(0.0, suit_energy - amount)
+	if before > 0.0 and suit_energy <= 0.0:
+		_force_flashlight_off()
+	_emit_snapshot()
+
+func apply_item_use(kind: String) -> void:
+	if _dead:
+		return
+	match kind:
+		"oxygen":
+			oxygen = clampf(oxygen + 40.0, 0.0, 100.0)
+		"thirst":
+			thirst = clampf(thirst + 40.0, 0.0, 100.0)
+		"energy":
+			suit_energy = clampf(suit_energy + 40.0, 0.0, 100.0)
+		_:
+			return
 	_emit_snapshot()
 
 func apply_impact(downward_speed: float) -> void:
@@ -111,7 +127,7 @@ func _tick() -> void:
 	var resist := clampf(Balance.suit_radiation_resistance, 0.0, 1.0)
 	radiation += rate * Balance.dose_gain_per_rad * (1.0 - resist) * TICK_SEC
 	radiation -= Balance.dose_recover_per_sec * TICK_SEC
-	if rate > SUIT_DEGRADE_ABOVE:
+	if rate > 0.0:
 		suit_integrity -= Balance.suit_integrity_loss_rate * TICK_SEC
 
 	var exposure := _env_float(&"exposure_celsius", core_c)
@@ -159,6 +175,8 @@ func _hurt(amount: float, cause: String) -> void:
 	if _dead or amount <= 0.0:
 		return
 	health -= amount
+	if not SUIT_HIT_EXEMPT.has(cause):
+		suit_integrity = clampf(suit_integrity - amount, 0.0, 100.0)
 	_causes[cause] = true
 	if cause == "Fall":
 		_report_fall = true

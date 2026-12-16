@@ -16,6 +16,16 @@ const ID_CRYSTAL := 12
 const ID_GABBRO := 13
 const ID_PERIDOTITE := 14
 const ID_BEDROCK := 15
+const ID_WATER := 16
+const ID_OXYGEN := 17
+const ID_HYDROGEN := 18
+const ID_REGOLITH_SAND := 19
+const ID_BASALT_SAND := 20
+const ID_COPPER_INGOT := 21
+const ID_IRON_INGOT := 22
+const ID_ALUMINUM_INGOT := 23
+const ID_ELECTROLYTE := 24
+const ID_BASIC_SUIT_RECHARGER := 25
 
 const _DEFS := {
 	ID_AIR: {
@@ -52,7 +62,7 @@ const _DEFS := {
 	},
 	ID_IRON: {
 		"id": ID_IRON,
-		"name": "Iron",
+		"name": "Iron ore",
 		"color": Color(0.55, 0.32, 0.22),
 		"placeable": true,
 		"radioactive": false,
@@ -60,7 +70,7 @@ const _DEFS := {
 	},
 	ID_COPPER: {
 		"id": ID_COPPER,
-		"name": "Copper",
+		"name": "Copper ore",
 		"color": Color(0.72, 0.45, 0.20),
 		"placeable": true,
 		"radioactive": false,
@@ -76,7 +86,7 @@ const _DEFS := {
 	},
 	ID_GOLD: {
 		"id": ID_GOLD,
-		"name": "Gold",
+		"name": "Gold ore",
 		"color": Color(0.85, 0.70, 0.20),
 		"placeable": true,
 		"radioactive": false,
@@ -108,7 +118,7 @@ const _DEFS := {
 	},
 	ID_NICKEL: {
 		"id": ID_NICKEL,
-		"name": "Nickel",
+		"name": "Nickel ore",
 		"color": Color(0.65, 0.68, 0.55),
 		"placeable": true,
 		"radioactive": false,
@@ -146,6 +156,86 @@ const _DEFS := {
 		"radioactive": false,
 		"volatile": false,
 	},
+	ID_WATER: {
+		"id": ID_WATER,
+		"name": "Water",
+		"color": Color(0.25, 0.55, 0.92),
+		"placeable": false,
+		"radioactive": false,
+		"volatile": false,
+	},
+	ID_OXYGEN: {
+		"id": ID_OXYGEN,
+		"name": "Oxygen",
+		"color": Color(0.72, 0.90, 0.96),
+		"placeable": false,
+		"radioactive": false,
+		"volatile": false,
+	},
+	ID_HYDROGEN: {
+		"id": ID_HYDROGEN,
+		"name": "Hydrogen",
+		"color": Color(0.82, 0.86, 0.90),
+		"placeable": false,
+		"radioactive": false,
+		"volatile": false,
+	},
+	ID_REGOLITH_SAND: {
+		"id": ID_REGOLITH_SAND,
+		"name": "Regolith sand",
+		"color": Color(0.68, 0.62, 0.52),
+		"placeable": false,
+		"radioactive": false,
+		"volatile": false,
+	},
+	ID_BASALT_SAND: {
+		"id": ID_BASALT_SAND,
+		"name": "Basalt sand",
+		"color": Color(0.38, 0.38, 0.42),
+		"placeable": false,
+		"radioactive": false,
+		"volatile": false,
+	},
+	ID_COPPER_INGOT: {
+		"id": ID_COPPER_INGOT,
+		"name": "Copper ingot",
+		"color": Color(0.86, 0.48, 0.22),
+		"placeable": false,
+		"radioactive": false,
+		"volatile": false,
+	},
+	ID_IRON_INGOT: {
+		"id": ID_IRON_INGOT,
+		"name": "Iron ingot",
+		"color": Color(0.72, 0.74, 0.76),
+		"placeable": false,
+		"radioactive": false,
+		"volatile": false,
+	},
+	ID_ALUMINUM_INGOT: {
+		"id": ID_ALUMINUM_INGOT,
+		"name": "Aluminum ingot",
+		"color": Color(0.80, 0.84, 0.86),
+		"placeable": false,
+		"radioactive": false,
+		"volatile": false,
+	},
+	ID_ELECTROLYTE: {
+		"id": ID_ELECTROLYTE,
+		"name": "Electrolyte",
+		"color": Color(0.78, 0.86, 0.32),
+		"placeable": false,
+		"radioactive": false,
+		"volatile": false,
+	},
+	ID_BASIC_SUIT_RECHARGER: {
+		"id": ID_BASIC_SUIT_RECHARGER,
+		"name": "Basic suit recharger",
+		"color": Color(0.45, 0.62, 0.38),
+		"placeable": false,
+		"radioactive": false,
+		"volatile": false,
+	},
 }
 
 func get_def(id: int) -> Dictionary:
@@ -170,6 +260,15 @@ func is_placeable(id: int) -> bool:
 	if def.is_empty():
 		return false
 	return bool(def["placeable"])
+
+func hotbar_use(id: int) -> String:
+	if id == ID_OXYGEN:
+		return "oxygen"
+	if id == ID_WATER:
+		return "thirst"
+	if id == ID_BASIC_SUIT_RECHARGER:
+		return "energy"
+	return ""
 
 func model_count() -> int:
 	return ID_BEDROCK + 1

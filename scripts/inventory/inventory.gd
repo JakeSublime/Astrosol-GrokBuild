@@ -39,9 +39,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			select_hotbar(slot)
 			_mark_input_handled()
 			return
-	if InputMap.has_action("process_ice") and event.is_action_pressed("process_ice"):
-		_process_ice()
-		_mark_input_handled()
 
 
 func add(id: int, amount: int) -> void:
@@ -148,18 +145,6 @@ func _blank_hotbar_slots(id: int) -> bool:
 			_hotbar[i] = AIR
 			cleared = true
 	return cleared
-
-
-func _process_ice() -> void:
-	if count(ICE) < 1 or not try_consume(ICE, 1):
-		return
-	var stats := get_tree().get_first_node_in_group("survival_stats")
-	if stats != null and stats.has_method("restore_from_ice"):
-		stats.call("restore_from_ice")
-	var events := get_node_or_null(^"/root/GameEvents")
-	if events != null and events.has_signal(&"ice_processed"):
-		events.emit_signal(&"ice_processed")
-	changed.emit()
 
 
 func _mark_input_handled() -> void:

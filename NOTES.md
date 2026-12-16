@@ -1,5 +1,19 @@
 # Astrosol slice notes
 
+## Suit crafting
+
+Tab opens the backpack. A button on that panel reads "Crafting →" and swaps the same panel to the suit crafter; "← Inventory" swaps back. Opening the panel starts on the backpack. E no longer processes ice.
+
+Suit recipes, all tagged suit (other stations empty): 2 ice → 1 water (3s); 2 ice → 1 oxygen and 1 hydrogen (3s); 2 regolith → 1 regolith sand (5s); 2 basalt → 1 basalt sand (5s); 5 copper ore → 2 copper ingots (10s); 5 iron ore → 2 iron ingots (10s); 5 bauxite → 2 aluminum ingots (10s); 1 sand + 1 water → 1 electrolyte (3s, either sand); 2 copper ingots + 1 iron ingot + 1 electrolyte → 1 basic suit recharger (8s).
+
+One job runs. Ingredients are taken when that job starts, not when queued. Missing inputs wait. A started job finishes. Craft drains 0.1 suit energy per second and stops at 0 without cancelling.
+
+Hotbar left click uses one oxygen (+40 oxygen), one water (+40 thirst), or one basic suit recharger (+40 suit energy), capped at 100. Hydrogen has no use yet.
+
+Hunger, thirst, oxygen, heat, cold, and radiation sickness do not damage suit integrity. Other health loss (falls) removes the same amount. Any radiation field above 0 wears the suit at 0.02/s.
+
+Ground metal blocks are named Iron ore, Copper ore, Gold ore, Nickel ore. Bauxite, Ilmenite, and Uraninite keep their mineral names.
+
 This slice is a first-person blocky-voxel moon. Terrain is cubic voxels (Voxel Tools blocky mesher). Smooth SDF / transvoxel terrain is not used.
 
 Quit to menu unpauses, leaves the voxel terrain processing, stops new viewer loads (`automatic_loading_enabled` off when present, every VoxelViewer distance 0), waits three frames, then changes to the main menu. Disabling the terrain's process was the lockup. Sun and gas giant lamps are fully on or fully off. Above the camera horizon the lamp is at full Balance energy. At or below the horizon it is hidden and energy is 0. There is no 4 degree fade. Custom shadow settings are gone. The sun and the gas giant use Godot's own directional shadow. `shadow_enabled` matches the lamp: on above the horizon, off when the lamp is hidden. No split, bias, pancake, or degree gate. Terrain casts with the normal one-sided mode, not double-sided. A sun-facing cave floor may be lit. A shadows-only torso and two legs walk with the player on the default layer, so both lights cast them. No custom shadow bounds. The helmet lamp does not cast. The discs are drawn **2500 m** from the camera along the orbital ray, scaled so apparent size is unchanged (the sun matches the old 16 m disc at 480 m, and the giant matches `giant_radius` 120 at 400 m). The player camera far plane is back to Godot's **4000 m** default. That 40 km far plane was hiding the helmet spot from Forward+ light clusters. The helmet lamp is the **42** degree cone again, shadows off, and it does not use a light projector. Giant rads, warmth, and light energy are unchanged. Exposure rays are unchanged. At spawn the giant is still up, so a soft green fill remains until it sets. The window is windowed, bordered, resizable, and opens at 1600x900. The cursor is captured while playing, so Escape (which already frees the cursor) then dragging a window edge resizes it. HUD panels stay anchored to the edges.

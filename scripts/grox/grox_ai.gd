@@ -131,9 +131,9 @@ func _on_stat_critical(stat_name: String, value: float) -> void:
 		"hunger":
 			_say("Hunger is critical (%.2f). Eat before you weaken." % value)
 		"thirst":
-			_say("Thirst is critical (%.2f). Drink or process ice." % value)
+			_say("Thirst is critical (%.2f). Craft water and use it from the hotbar." % value)
 		"oxygen":
-			_say("Oxygen is critical (%.2f). Process ice immediately." % value)
+			_say("Oxygen is critical (%.2f). Craft oxygen and use it from the hotbar." % value)
 		"temperature":
 			_say("Temperature is critical (%.2f). Get to shelter." % value)
 		"suit", "suit_integrity":
@@ -309,7 +309,7 @@ func _material_note(id: int) -> String:
 		2:
 			return "Dense stone. Suitable for structure."
 		3:
-			return "Process it for oxygen and water."
+			return "Craft it into water or oxygen."
 		4:
 			return "Structural metal."
 		5:

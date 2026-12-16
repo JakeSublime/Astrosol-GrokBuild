@@ -8,11 +8,14 @@ const AIR_ID: int = 0
 
 var _cooldown: float = 0.0
 var _discovered: Dictionary[int, bool] = {}
+var _item_use_latched: bool = false
 
 
 func _physics_process(delta: float) -> void:
 	if _cooldown > 0.0:
 		_cooldown = maxf(0.0, _cooldown - delta)
+	if not Input.is_action_pressed(&"mine"):
+		_item_use_latched = false
 
 	var player := _player()
 	if player == null or _controls_blocked(player):
@@ -21,6 +24,8 @@ func _physics_process(delta: float) -> void:
 	var mining := Input.is_action_pressed(&"mine")
 	var placing := Input.is_action_pressed(&"place")
 	if not mining and not placing:
+		return
+	if mining and _use_hotbar_item_instead_of_mining():
 		return
 	if _cooldown > 0.0:
 		return
@@ -117,6 +122,38 @@ func _voxel_tool() -> VoxelTool:
 		return null
 	tool.channel = VoxelBuffer.CHANNEL_TYPE
 	return tool
+
+
+func _use_hotbar_item_instead_of_mining() -> bool:
+	var kind := _selected_hotbar_use()
+	if kind.is_empty():
+		return false
+	# just_pressed stays true for every physics step in the press frame.
+	if Input.is_action_just_pressed(&"mine") and not _item_use_latched:
+		_item_use_latched = true
+		_consume_hotbar_use(kind)
+	return true
+
+
+func _selected_hotbar_use() -> String:
+	var inventory := _inventory()
+	if inventory == null or not inventory.has_method(&"selected_id"):
+		return ""
+	return MaterialDB.hotbar_use(int(inventory.call(&"selected_id")))
+
+
+func _consume_hotbar_use(kind: String) -> void:
+	var inventory := _inventory()
+	if inventory == null or not inventory.has_method(&"selected_id") or not inventory.has_method(&"try_consume"):
+		return
+	var selected := int(inventory.call(&"selected_id"))
+	if kind.is_empty() or MaterialDB.hotbar_use(selected) != kind:
+		return
+	if not bool(inventory.call(&"try_consume", selected, 1)):
+		return
+	var stats := _survival_stats()
+	if stats != null and stats.has_method(&"apply_item_use"):
+		stats.call(&"apply_item_use", kind)
 
 
 func _inventory() -> Node:

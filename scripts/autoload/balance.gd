@@ -56,7 +56,8 @@ var fall_damage_scale := 4.0
 var hunger_drain := 0.15
 var thirst_drain := 0.22
 var oxygen_drain := 0.35
-var suit_integrity_loss_rate := 0.4
+var suit_integrity_loss_rate := 0.02
+var craft_energy_per_sec := 0.1
 var place_energy_cost := 0.15
 var helmet_energy_drain := 0.02
 var step_rate := 2.2
@@ -176,6 +177,7 @@ func _ready() -> void:
 	thirst_drain = _f(cfg, "player", "thirst_drain", thirst_drain)
 	oxygen_drain = _f(cfg, "player", "oxygen_drain", oxygen_drain)
 	suit_integrity_loss_rate = _f(cfg, "player", "suit_integrity_loss_rate", suit_integrity_loss_rate)
+	craft_energy_per_sec = _f(cfg, "player", "craft_energy_per_sec", craft_energy_per_sec)
 	place_energy_cost = _f(cfg, "player", "place_energy_cost", place_energy_cost)
 	helmet_energy_drain = _f(cfg, "player", "helmet_energy_drain", helmet_energy_drain)
 	step_rate = _f(cfg, "player", "step_rate", step_rate)

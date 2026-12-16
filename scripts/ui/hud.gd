@@ -21,6 +21,10 @@ const ARROW_LEFT := "←"
 const ARROW_RIGHT := "→"
 const ARROW_UP := "↑"
 const ARROW_DOWN := "↓"
+const PAGE_TO_CRAFT := "Crafting  " + ARROW_RIGHT
+const PAGE_TO_INVENTORY := ARROW_LEFT + "  Inventory"
+## Suit station recipes. Static for_station("suit") -> Array[Dictionary].
+const RecipesScript := preload("res://scripts/crafting/recipes.gd")
 
 @onready var _crosshair: Control = $"%Crosshair"
 @onready var _health_bar: ProgressBar = $"%HealthBar"
@@ -52,6 +56,10 @@ const ARROW_DOWN := "↓"
 @onready var _damage_label: Label = $"%DamageSourcesLabel"
 @onready var _grox_log: Label = $"%GroxLog"
 @onready var _inventory_panel: PanelContainer = $"%InventoryPanel"
+@onready var _inventory_title: Label = $"InventoryPanel/InventoryBox/Title"
+@onready var _inventory_hint: Label = $"InventoryPanel/InventoryBox/Hint"
+@onready var _page_button: Button = $"%PageButton"
+@onready var _craft_status: Label = $"%CraftStatus"
 @onready var _inventory_list: VBoxContainer = $"%InventoryList"
 @onready var _suit_label: Label = $"%SuitIntegrityLabel"
 @onready var _hotbar: HBoxContainer = $"%Hotbar"
@@ -83,6 +91,18 @@ var _has_previous := false
 var _arrow_hold_until: Dictionary = {}
 var _snapshot_has_altitude := false
 var _inventory_open := false
+## False = backpack list. True = suit crafting rows inside the same panel.
+var _crafting_page := false
+var _crafter: Node
+## recipe index -> last SpinBox count, kept across row rebuilds.
+var _craft_batch: Dictionary = {}
+var _craft_rebuild_queued := false
+var _rebuilding_craft := false
+var _spin_field: StyleBoxFlat
+var _spin_field_focus: StyleBoxFlat
+var _spin_button: StyleBoxFlat
+var _icon_up: Texture2D
+var _icon_down: Texture2D
 var _paused := false
 ## Set before the one-frame wait so a second Quit click cannot start another scene change.
 var _quitting := false
@@ -106,6 +126,7 @@ func _ready() -> void:
 	_resume_button.pressed.connect(_on_resume_pressed)
 	_quit_button.pressed.connect(_on_quit_pressed)
 	_prepare_arrow_font()
+	_prepare_craft_controls()
 	_connect_runtime()
 	var waits := 0
 	while (_stats == null or _inventory == null or _grox == null) and waits < 3:
@@ -222,7 +243,8 @@ func _connect_runtime() -> void:
 		_listen(inventory, "changed", _on_inventory_changed)
 		_refresh_hotbar()
 		if _inventory_open:
-			_refresh_inventory_list()
+			_refresh_open_page()
+	_suit_crafter()
 	var grox := _first_in_group("grox")
 	if grox != null:
 		_grox = grox
@@ -259,6 +281,9 @@ func _sync_already_dead() -> void:
 
 func _process(_delta: float) -> void:
 	_fps_label.text = str(Engine.get_frames_per_second())
+	# Job timer only. Rebuilding rows here would reset the count boxes.
+	if _inventory_open and _crafting_page:
+		_refresh_craft_status()
 	if _snapshot_has_altitude:
 		return
 	_write_altimeter_from_sim()
@@ -481,8 +506,12 @@ func _tint(label: Label, warn: bool) -> void:
 
 func _on_inventory_changed() -> void:
 	_refresh_hotbar()
-	if _inventory_open:
-		_refresh_inventory_list()
+	if not _inventory_open:
+		return
+	if _crafting_page:
+		_request_craft_rebuild()
+		return
+	_refresh_inventory_list()
 
 
 func _refresh_hotbar() -> void:
@@ -558,6 +587,7 @@ func _amount_of(amounts: Dictionary, id: int) -> int:
 func _set_inventory_open(open: bool) -> void:
 	if _dead or _paused:
 		return
+	var opening := open and not _inventory_open
 	_inventory_open = open
 	_inventory_panel.visible = open
 	_crosshair.visible = not open
@@ -565,8 +595,378 @@ func _set_inventory_open(open: bool) -> void:
 	if not open:
 		_hovered_material_id = 0
 	if open:
-		_refresh_inventory_list()
+		# Tab opens on the backpack. The crafting page is only reached from the button.
+		if opening:
+			_crafting_page = false
+		_refresh_open_page()
 	_set_player_input_locked(open)
+
+
+func _refresh_open_page() -> void:
+	if _crafting_page:
+		_show_crafting_page()
+	else:
+		_show_inventory_page()
+
+
+func _on_page_button_pressed() -> void:
+	if not _inventory_open or _dead or _paused:
+		return
+	_crafting_page = not _crafting_page
+	_refresh_open_page()
+
+
+func _show_inventory_page() -> void:
+	_crafting_page = false
+	_apply_page_chrome()
+	_refresh_inventory_list()
+
+
+func _show_crafting_page() -> void:
+	_crafting_page = true
+	_apply_page_chrome()
+	_rebuild_craft_rows()
+	_refresh_craft_status()
+
+
+func _apply_page_chrome() -> void:
+	_page_button.text = PAGE_TO_INVENTORY if _crafting_page else PAGE_TO_CRAFT
+	_page_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_inventory_hint.visible = not _crafting_page
+	_craft_status.visible = _crafting_page
+	_inventory_title.text = "CRAFTING" if _crafting_page else "INVENTORY"
+	_inventory_list.add_theme_constant_override("separation", 10 if _crafting_page else 6)
+
+
+func _prepare_craft_controls() -> void:
+	_page_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_page_button.focus_mode = Control.FOCUS_NONE
+	_page_button.text = PAGE_TO_CRAFT
+	if _arrow_font != null:
+		_page_button.add_theme_font_override("font", _arrow_font)
+	if not _page_button.pressed.is_connected(_on_page_button_pressed):
+		_page_button.pressed.connect(_on_page_button_pressed)
+	_craft_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_craft_status.visible = false
+	_inventory_hint.visible = true
+
+
+func _suit_crafter() -> Node:
+	if is_instance_valid(_crafter) and _crafter.is_in_group("suit_crafter"):
+		_listen(_crafter, "changed", _on_crafter_changed)
+		return _crafter
+	_crafter = null
+	var tree := get_tree()
+	if tree == null:
+		return null
+	_crafter = tree.get_first_node_in_group("suit_crafter")
+	if _crafter != null:
+		_listen(_crafter, "changed", _on_crafter_changed)
+	return _crafter
+
+
+func _on_crafter_changed() -> void:
+	if _inventory_open and _crafting_page:
+		_request_craft_rebuild()
+
+
+func _request_craft_rebuild() -> void:
+	if _craft_rebuild_queued:
+		return
+	_craft_rebuild_queued = true
+	call_deferred(&"_flush_craft_rebuild")
+
+
+func _flush_craft_rebuild() -> void:
+	_craft_rebuild_queued = false
+	if not is_inside_tree() or not _inventory_open or not _crafting_page:
+		return
+	_rebuild_craft_rows()
+	_refresh_craft_status()
+
+
+func _suit_recipes() -> Array:
+	var found: Variant = RecipesScript.for_station("suit")
+	if found is Array:
+		return found
+	return []
+
+
+func _rebuild_craft_rows() -> void:
+	_capture_craft_counts()
+	_rebuilding_craft = true
+	_clear_inventory_rows()
+	var recipes := _suit_recipes()
+	var any := false
+	for i in recipes.size():
+		var raw: Variant = recipes[i]
+		if raw is not Dictionary:
+			continue
+		var recipe := raw as Dictionary
+		var station := str(recipe.get("station", "suit"))
+		if station != "suit":
+			continue
+		any = true
+		_add_craft_row(i, recipe)
+	if not any:
+		var empty := Label.new()
+		empty.text = "No suit recipes"
+		empty.add_theme_color_override("font_color", COLOR_MUTED)
+		empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_inventory_list.add_child(empty)
+	_rebuilding_craft = false
+
+
+func _capture_craft_counts() -> void:
+	if _inventory_list == null:
+		return
+	for child in _inventory_list.get_children():
+		if not (child is Node) or not (child as Node).has_meta(&"recipe_index"):
+			continue
+		var index := int((child as Node).get_meta(&"recipe_index"))
+		var spin := (child as Node).find_child("CraftCount", true, false) as SpinBox
+		if spin == null:
+			continue
+		_craft_batch[index] = clampi(int(round(spin.value)), 1, 99)
+
+
+func _add_craft_row(index: int, recipe: Dictionary) -> void:
+	var row := VBoxContainer.new()
+	row.add_theme_constant_override("separation", 2)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.set_meta(&"recipe_index", index)
+
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 8)
+	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var title := Label.new()
+	title.text = str(recipe.get("title", "Recipe"))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title.clip_text = true
+	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	title.add_theme_color_override("font_color", COLOR_READOUT)
+	title.add_theme_font_size_override("font_size", 14)
+	var pending := Label.new()
+	pending.custom_minimum_size = Vector2(84, 0)
+	pending.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	pending.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pending.add_theme_color_override("font_color", COLOR_MUTED)
+	pending.add_theme_font_size_override("font_size", 13)
+	pending.text = "Queued %d" % _pending_of(index)
+	header.add_child(title)
+	header.add_child(pending)
+
+	var line := RichTextLabel.new()
+	line.bbcode_enabled = true
+	line.fit_content = true
+	line.scroll_active = false
+	line.selection_enabled = false
+	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line.add_theme_color_override("default_color", COLOR_MUTED)
+	line.add_theme_font_size_override("normal_font_size", 13)
+	if _arrow_font != null:
+		line.add_theme_font_override("normal_font", _arrow_font)
+	line.text = _recipe_line(recipe)
+
+	var controls := HBoxContainer.new()
+	controls.add_theme_constant_override("separation", 8)
+	controls.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var spin := SpinBox.new()
+	spin.name = "CraftCount"
+	spin.min_value = 1.0
+	spin.max_value = 99.0
+	spin.step = 1.0
+	spin.rounded = true
+	spin.allow_greater = false
+	spin.allow_lesser = false
+	spin.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	spin.custom_minimum_size = Vector2(88, 28)
+	spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spin.mouse_filter = Control.MOUSE_FILTER_STOP
+	spin.value = float(clampi(int(_craft_batch.get(index, 1)), 1, 99))
+	_style_spin(spin)
+	spin.value_changed.connect(_on_craft_count_changed.bind(index))
+	var craft := Button.new()
+	craft.text = "Craft"
+	craft.custom_minimum_size = Vector2(88, 28)
+	craft.mouse_filter = Control.MOUSE_FILTER_STOP
+	_style_like_page_button(craft)
+	craft.pressed.connect(_on_craft_pressed.bind(index, spin))
+	controls.add_child(spin)
+	controls.add_child(craft)
+
+	row.add_child(header)
+	row.add_child(line)
+	row.add_child(controls)
+	_inventory_list.add_child(row)
+
+
+func _recipe_line(recipe: Dictionary) -> String:
+	var inputs := _stack_bbcode(recipe.get("inputs", {}))
+	var outputs := _stack_bbcode(recipe.get("outputs", {}))
+	if inputs.is_empty():
+		inputs = "—"
+	if outputs.is_empty():
+		outputs = "—"
+	return "%s   [color=#85908a]%s[/color]   %s" % [inputs, ARROW_RIGHT, outputs]
+
+
+func _stack_bbcode(raw: Variant) -> String:
+	if typeof(raw) != TYPE_DICTIONARY:
+		return ""
+	var stacks: Dictionary = raw
+	var parts := PackedStringArray()
+	for key in stacks.keys():
+		var id := int(key)
+		var amount := int(stacks[key])
+		var color := MaterialDB.color_of(id)
+		var name := _bbcode_escape(MaterialDB.display_name(id))
+		parts.append("[color=#%s]%d %s[/color]" % [color.to_html(false), amount, name])
+	return ", ".join(parts)
+
+
+func _bbcode_escape(text: String) -> String:
+	return text.replace("[", "[lb]")
+
+
+func _on_craft_count_changed(value: float, index: int) -> void:
+	if _rebuilding_craft:
+		return
+	_craft_batch[index] = clampi(int(round(value)), 1, 99)
+
+
+func _on_craft_pressed(index: int, spin: SpinBox) -> void:
+	var count := 1
+	if is_instance_valid(spin):
+		count = clampi(int(round(spin.value)), 1, 99)
+		_craft_batch[index] = count
+	var crafter := _suit_crafter()
+	if crafter == null or not crafter.has_method(&"queue_jobs"):
+		_show_crafter_unavailable()
+		return
+	crafter.call(&"queue_jobs", index, count)
+
+
+func _pending_of(index: int) -> int:
+	var crafter := _suit_crafter()
+	if crafter == null or not crafter.has_method(&"pending_of"):
+		return 0
+	return maxi(0, int(crafter.call(&"pending_of", index)))
+
+
+func _refresh_craft_status() -> void:
+	if _craft_status == null:
+		return
+	var crafter := _suit_crafter()
+	if crafter == null or not crafter.has_method(&"status_text"):
+		_show_crafter_unavailable()
+		return
+	var status := str(crafter.call(&"status_text")).strip_edges()
+	if status.is_empty():
+		status = "Idle"
+	_craft_status.text = status
+
+
+func _show_crafter_unavailable() -> void:
+	if _craft_status == null:
+		return
+	_craft_status.visible = _crafting_page
+	_craft_status.text = "Crafter unavailable"
+
+
+func _style_like_page_button(button: Button) -> void:
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.focus_mode = Control.FOCUS_NONE
+	button.add_theme_color_override("font_color", _page_button.get_theme_color("font_color"))
+	button.add_theme_color_override("font_hover_color", _page_button.get_theme_color("font_hover_color"))
+	button.add_theme_color_override("font_pressed_color", _page_button.get_theme_color("font_pressed_color"))
+	var font_size := _page_button.get_theme_font_size("font_size")
+	if font_size > 0:
+		button.add_theme_font_size_override("font_size", font_size)
+	var font := _page_button.get_theme_font("font")
+	if font != null:
+		button.add_theme_font_override("font", font)
+	for state_name in ["normal", "hover", "pressed", "focus"]:
+		if _page_button.has_theme_stylebox_override(state_name):
+			button.add_theme_stylebox_override(state_name, _page_button.get_theme_stylebox(state_name))
+
+
+func _style_spin(spin: SpinBox) -> void:
+	_ensure_spin_styles()
+	spin.add_theme_constant_override("buttons_width", 18)
+	if _spin_button != null:
+		for state_name in [
+			"up_background", "up_background_hovered", "up_background_pressed", "up_background_disabled",
+			"down_background", "down_background_hovered", "down_background_pressed", "down_background_disabled",
+		]:
+			spin.add_theme_stylebox_override(state_name, _spin_button)
+	if _icon_up != null:
+		for icon_name in ["up_icon", "up_hover_icon", "up_pressed_icon", "up_disabled_icon"]:
+			spin.add_theme_icon_override(icon_name, _icon_up)
+	if _icon_down != null:
+		for icon_name in ["down_icon", "down_hover_icon", "down_pressed_icon", "down_disabled_icon"]:
+			spin.add_theme_icon_override(icon_name, _icon_down)
+	var edit := spin.get_line_edit()
+	if edit == null:
+		return
+	edit.mouse_filter = Control.MOUSE_FILTER_STOP
+	edit.add_theme_color_override("font_color", COLOR_READOUT)
+	edit.add_theme_font_size_override("font_size", 14)
+	edit.add_theme_color_override("caret_color", Color(0.9, 0.86, 0.74, 1))
+	edit.add_theme_color_override("font_selected_color", Color(0.12, 0.1, 0.06, 1))
+	edit.add_theme_color_override("selection_color", Color(0.9, 0.72, 0.36, 0.45))
+	if _arrow_font != null:
+		edit.add_theme_font_override("font", _arrow_font)
+	if _spin_field != null:
+		edit.add_theme_stylebox_override("normal", _spin_field)
+		edit.add_theme_stylebox_override("read_only", _spin_field)
+	if _spin_field_focus != null:
+		edit.add_theme_stylebox_override("focus", _spin_field_focus)
+
+
+func _ensure_spin_styles() -> void:
+	if _spin_field != null:
+		return
+	var normal := _page_button.get_theme_stylebox("normal")
+	var hover := _page_button.get_theme_stylebox("hover")
+	if normal is StyleBoxFlat:
+		_spin_field = (normal as StyleBoxFlat).duplicate() as StyleBoxFlat
+		_spin_field.content_margin_left = 4.0
+		_spin_field.content_margin_right = 4.0
+		_spin_field.content_margin_top = 2.0
+		_spin_field.content_margin_bottom = 2.0
+		_spin_button = (normal as StyleBoxFlat).duplicate() as StyleBoxFlat
+		_spin_button.content_margin_left = 1.0
+		_spin_button.content_margin_right = 1.0
+		_spin_button.content_margin_top = 1.0
+		_spin_button.content_margin_bottom = 1.0
+	if hover is StyleBoxFlat:
+		_spin_field_focus = (hover as StyleBoxFlat).duplicate() as StyleBoxFlat
+		_spin_field_focus.content_margin_left = 4.0
+		_spin_field_focus.content_margin_right = 4.0
+		_spin_field_focus.content_margin_top = 2.0
+		_spin_field_focus.content_margin_bottom = 2.0
+	_icon_up = _chevron_texture(true)
+	_icon_down = _chevron_texture(false)
+
+
+func _chevron_texture(point_up: bool) -> Texture2D:
+	var width := 9
+	var height := 6
+	var image := Image.create(width, height, false, Image.FORMAT_RGBA8)
+	image.fill(Color(0, 0, 0, 0))
+	var color := Color(0.9, 0.86, 0.74, 1)
+	var mid := width >> 1
+	for y in height:
+		var from_tip := y if point_up else height - 1 - y
+		for x in width:
+			if absi(x - mid) <= from_tip:
+				image.set_pixel(x, y, color)
+	return ImageTexture.create_from_image(image)
 
 
 func _refresh_inventory_list() -> void:

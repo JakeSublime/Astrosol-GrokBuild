@@ -1,4 +1,4 @@
-[gd_scene load_steps=9 format=3 uid="uid://bastrosolworld01"]
+[gd_scene load_steps=10 format=3 uid="uid://bastrosolworld01"]
 
 [ext_resource type="PackedScene" uid="uid://bastrosolplayer01" path="res://scenes/player/player.tscn" id="1_player"]
 [ext_resource type="PackedScene" path="res://scenes/ui/hud.tscn" id="2_hud"]
@@ -8,6 +8,7 @@
 [ext_resource type="Script" path="res://scripts/survival/survival_stats.gd" id="6_stats"]
 [ext_resource type="Script" path="res://scripts/inventory/inventory.gd" id="7_inv"]
 [ext_resource type="Script" path="res://scripts/grox/grox_ai.gd" id="8_grox"]
+[ext_resource type="Script" path="res://scripts/crafting/suit_crafter.gd" id="9_craft"]
 
 [node name="World" type="Node3D"]
 
@@ -30,6 +31,9 @@ script = ExtResource("6_stats")
 
 [node name="Inventory" type="Node" parent="."]
 script = ExtResource("7_inv")
+
+[node name="SuitCrafter" type="Node" parent="." groups=["suit_crafter"]]
+script = ExtResource("9_craft")
 
 [node name="Grox" type="Node" parent="."]
 script = ExtResource("8_grox")

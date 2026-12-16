@@ -2,6 +2,20 @@
 
 Tested with Godot 4.8.stable.official (`C:\Users\Jacob\# Utilities\@@@LocalInstall\Godot\Godot_v4.8.exe`). `application/config/features` is `4.8` and Forward Plus. The voxel addon requires Godot 4.4.1 or newer.
 
+## Suit crafting
+
+Tab opens the backpack. A button on that panel reads "Crafting →" and swaps the same panel to the suit crafter; "← Inventory" swaps back. Opening the panel starts on the backpack. E no longer processes ice.
+
+Suit recipes, all tagged suit (other stations empty): 2 ice → 1 water (3s); 2 ice → 1 oxygen and 1 hydrogen (3s); 2 regolith → 1 regolith sand (5s); 2 basalt → 1 basalt sand (5s); 5 copper ore → 2 copper ingots (10s); 5 iron ore → 2 iron ingots (10s); 5 bauxite → 2 aluminum ingots (10s); 1 sand + 1 water → 1 electrolyte (3s, either sand); 2 copper ingots + 1 iron ingot + 1 electrolyte → 1 basic suit recharger (8s).
+
+One job runs. Ingredients are taken when that job starts, not when queued. Missing inputs wait. A started job finishes. Craft drains 0.1 suit energy per second and stops at 0 without cancelling. The craft status line is the crafter's own text (for example "Water  2.0 s"), refreshed while the page is open, without rebuilding the recipe rows.
+
+Hotbar left click uses one oxygen (+40 oxygen), one water (+40 thirst), or one basic suit recharger (+40 suit energy), capped at 100. Hydrogen has no use yet.
+
+Hunger, thirst, oxygen, heat, cold, and radiation sickness do not damage suit integrity. Other health loss (falls) removes the same amount. Any radiation field above 0 wears the suit at 0.02/s.
+
+Ground metal blocks are named Iron ore, Copper ore, Gold ore, Nickel ore. Bauxite, Ilmenite, and Uraninite keep their mineral names.
+
 ## Deeper moon, shelter, light, sound
 
 Quit to menu unpauses, leaves the voxel terrain processing, stops new viewer loads (`automatic_loading_enabled` off when present, every VoxelViewer distance 0), waits three frames, then changes to the main menu. Disabling the terrain's process was the lockup.
