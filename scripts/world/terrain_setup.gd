@@ -24,7 +24,8 @@ func _ready() -> void:
 	terrain.generator = _MoonGenerator.new()
 	terrain.mesher = mesher
 	# Block meshes have to cast shadows or directional light passes through them.
-	terrain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	# Double-sided so ceiling faces block the sun. Front-only quads let light through a roof.
+	terrain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED
 	terrain.generate_collisions = true
 	terrain.collision_layer = 1
 	terrain.collision_mask = 1

@@ -8,9 +8,6 @@ const SUN_CLEAR_ELEV_DEG := 4.0
 const TWILIGHT_DEPTH_DEG := 8.0
 const SUN_DISTANCE := 480.0
 const SUN_DISC_RADIUS := 16.0
-const SHADOW_DISTANCE := 100.0
-const SHADOW_BIAS := 0.06
-const SHADOW_NORMAL_BIAS := 2.0
 const GIANT_RADIUS := 40.0
 const GIANT_DISTANCE := 400.0
 const GIANT_TILT_DEG := 25.0
@@ -181,9 +178,11 @@ func _unshaded(color: Color) -> StandardMaterial3D:
 
 func _configure_shadows(light: DirectionalLight3D) -> void:
 	light.shadow_enabled = true
-	light.directional_shadow_max_distance = SHADOW_DISTANCE
-	light.shadow_bias = SHADOW_BIAS
-	light.shadow_normal_bias = SHADOW_NORMAL_BIAS
+	light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	light.directional_shadow_max_distance = Balance.shadow_distance
+	light.directional_shadow_pancake_size = Balance.shadow_pancake
+	light.shadow_bias = Balance.shadow_bias
+	light.shadow_normal_bias = Balance.shadow_normal_bias
 
 func _orient_light(light: DirectionalLight3D, direction_to_body: Vector3) -> void:
 	# DirectionalLight3D emits along -Z. Point +Z at the body so rays travel inward.

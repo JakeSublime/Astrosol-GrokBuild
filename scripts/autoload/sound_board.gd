@@ -22,7 +22,7 @@ func _ready() -> void:
 	_bed = AudioStreamPlayer.new()
 	_bed.name = "Bed"
 	_bed.stream = _looping(BED_PATH)
-	_bed.volume_db = _db(Balance.bed_volume)
+	_bed.volume_db = _db(_balance_volume(&"bed_volume", 0.42))
 	add_child(_bed)
 	if _bed.stream != null:
 		_bed.play()
@@ -38,8 +38,10 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	if _bed == null or _bed.stream == null:
 		return
-	var cover := _cover_amount()
-	var linear := Balance.bed_volume * lerpf(1.0, 0.35, cover)
+	var shelter := _shelter_amount()
+	var open_volume := _balance_volume(&"bed_volume", 0.42)
+	var sheltered_volume := _balance_volume(&"bed_sheltered_volume", 0.05)
+	var linear := lerpf(open_volume, sheltered_volume, shelter)
 	_bed.volume_db = _db(linear)
 
 
@@ -74,6 +76,15 @@ func _play(cue_name: String) -> void:
 	voice.play()
 
 
+func _shelter_amount() -> float:
+	var env := _environment()
+	if env == null:
+		return 0.0
+	if env.has_method(&"shelter_amount"):
+		return clampf(float(env.call(&"shelter_amount")), 0.0, 1.0)
+	return _cover_amount()
+
+
 func _cover_amount() -> float:
 	var env := _environment()
 	if env == null:
@@ -84,6 +95,13 @@ func _cover_amount() -> float:
 	if env.has_method(&"is_sheltered") and bool(env.call(&"is_sheltered")):
 		cover = maxf(cover, 1.0)
 	return cover
+
+
+func _balance_volume(field: StringName, fallback: float) -> float:
+	var value: Variant = Balance.get(field)
+	if typeof(value) != TYPE_FLOAT and typeof(value) != TYPE_INT:
+		return fallback
+	return maxf(float(value), 0.0)
 
 
 func _environment() -> Node:
@@ -102,11 +120,19 @@ func _looping(path: String) -> AudioStream:
 		push_warning("SoundBoard missing %s" % path)
 		return null
 	var copy := stream.duplicate() as AudioStream
-	if copy is AudioStreamWAV:
-		(copy as AudioStreamWAV).loop_mode = AudioStreamWAV.LOOP_FORWARD
-	elif copy is AudioStreamOggVorbis:
-		(copy as AudioStreamOggVorbis).loop = true
+	if copy == null:
+		return null
+	_force_loop(copy)
 	return copy
+
+
+func _force_loop(stream: AudioStream) -> void:
+	if stream is AudioStreamWAV:
+		(stream as AudioStreamWAV).loop_mode = AudioStreamWAV.LOOP_FORWARD
+	elif stream is AudioStreamOggVorbis:
+		(stream as AudioStreamOggVorbis).loop = true
+	elif stream.get(&"loop") != null:
+		stream.set(&"loop", true)
 
 
 func _db(linear: float) -> float:

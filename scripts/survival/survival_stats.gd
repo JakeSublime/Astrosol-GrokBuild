@@ -2,6 +2,7 @@ extends Node
 ## Suit needs. Most stats are 0..100. radiation is accumulated dose, not the sky rate.
 ## core_c is body temperature in Celsius. exposure_c comes from the environment.
 ## Rates live in balance.cfg. Gravity does not.
+## suit_energy powers the helmet lamp and block edits. It does not recover.
 
 signal stats_changed(snapshot: Dictionary)
 
@@ -23,6 +24,7 @@ var thirst: float = 70.0
 var oxygen: float = 100.0
 var radiation: float = 0.0
 var suit_integrity: float = 65.0
+var suit_energy: float = 100.0
 var core_c: float = 37.0
 
 var _accum: float = 0.0
@@ -66,6 +68,17 @@ func apply_impact(downward_speed: float) -> void:
 	_commit_death()
 	_emit_snapshot()
 
+func try_spend_energy(amount: float) -> bool:
+	if amount <= 0.0:
+		return true
+	if suit_energy < amount:
+		return false
+	suit_energy = clampf(suit_energy - amount, 0.0, 100.0)
+	if suit_energy <= 0.0:
+		_force_flashlight_off()
+	_emit_snapshot()
+	return true
+
 func snapshot() -> Dictionary:
 	var rate := _env_float(&"rads_per_sec", 0.0)
 	return {
@@ -74,6 +87,7 @@ func snapshot() -> Dictionary:
 		"thirst": thirst,
 		"oxygen": oxygen,
 		"suit_integrity": suit_integrity,
+		"suit_energy": suit_energy,
 		"rads_per_sec": rate,
 		"radiation": radiation,
 		"exposure_c": _env_float(&"exposure_celsius", core_c),
@@ -89,6 +103,9 @@ func _tick() -> void:
 	oxygen -= Balance.oxygen_drain * TICK_SEC
 	if suit_integrity < SUIT_LEAK_BELOW:
 		oxygen -= OXYGEN_SUIT_DRAIN * TICK_SEC
+	var lamp_on := _flashlight_on()
+	if lamp_on:
+		suit_energy -= Balance.helmet_energy_drain * TICK_SEC
 
 	var rate := _env_float(&"rads_per_sec", 0.0)
 	var resist := clampf(Balance.suit_radiation_resistance, 0.0, 1.0)
@@ -106,6 +123,9 @@ func _tick() -> void:
 	oxygen = clampf(oxygen, 0.0, 100.0)
 	radiation = clampf(radiation, 0.0, 100.0)
 	suit_integrity = clampf(suit_integrity, 0.0, 100.0)
+	suit_energy = clampf(suit_energy, 0.0, 100.0)
+	if lamp_on and suit_energy <= 0.0:
+		_force_flashlight_off()
 
 	_hurt_if(hunger <= 0.0, STARVE_DAMAGE, "Hunger")
 	_hurt_if(thirst <= 0.0, STARVE_DAMAGE, "Thirst")
@@ -188,14 +208,30 @@ func _emit_player_died() -> void:
 	_emit(&"player_died", null, null, 0)
 
 func _lock_player_input() -> void:
+	var player := _player()
+	if player != null and player.has_method(&"set_input_locked"):
+		player.call(&"set_input_locked", true)
+
+func _player() -> Node:
 	var tree := get_tree()
 	if tree == null:
-		return
+		return null
 	var player := tree.get_first_node_in_group(&"player")
 	if player == null or not player.is_in_group(&"player"):
+		return null
+	return player
+
+func _flashlight_on() -> bool:
+	var player := _player()
+	if player == null or not player.has_method(&"is_flashlight_on"):
+		return false
+	return bool(player.call(&"is_flashlight_on"))
+
+func _force_flashlight_off() -> void:
+	var player := _player()
+	if player == null or not player.has_method(&"force_flashlight_off"):
 		return
-	if player.has_method(&"set_input_locked"):
-		player.call(&"set_input_locked", true)
+	player.call(&"force_flashlight_off")
 
 func _emit_snapshot() -> void:
 	stats_changed.emit(snapshot())

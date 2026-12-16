@@ -3,6 +3,7 @@ extends CharacterBody3D
 ## First-person body. Gravity and jump speed come from balance.cfg.
 ## Fall damage uses the threshold and scale in balance.cfg.
 ## Feet are the bottom of the capsule; the body origin is the capsule center.
+## A shadows-only torso and legs ride on the body so the sun and gas giant can cast the suit.
 
 const MOVE_SPEED: float = 5.0
 const MOUSE_SENSITIVITY: float = 0.0025
@@ -11,6 +12,10 @@ const SPAWN_CLEARANCE: float = 2.0
 const SPAWN_RETRY_SEC: float = 0.25
 const SPAWN_ATTEMPT_LIMIT: int = 40
 const HOVER_CLEARANCE: float = 50.0
+## Visual layer 2. The sun still casts this body. The helmet lamp does not.
+const BODY_SHADOW_LAYER: int = 2
+const STRIDE_SPEED: float = 0.2
+const STRIDE_RETURN: float = 8.0
 
 var alive: bool = true
 var _lamp_on: bool = false
@@ -29,10 +34,14 @@ var _touched_ground: bool = false
 @onready var _head: Marker3D = $Head
 @onready var _camera: Camera3D = $Head/Camera3D
 var _lamp: SpotLight3D
+var _leg_left: Node3D
+var _leg_right: Node3D
+var _stride_phase: float = 0.0
 
 
 func _ready() -> void:
 	_build_helmet_light()
+	_build_body_shadow()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if get_node_or_null("/root/GameEvents") != null and not GameEvents.player_died.is_connected(_on_player_died):
 		GameEvents.player_died.connect(_on_player_died)
@@ -65,6 +74,7 @@ func _physics_process(delta: float) -> void:
 	if not _spawn_snapped:
 		velocity = Vector3.ZERO
 		_clear_fall_tracking()
+		_update_leg_stride(delta)
 		return
 	if not _ground_ready:
 		# Collisions stream in after the viewer asks for chunks. Hold the spawn
@@ -77,6 +87,7 @@ func _physics_process(delta: float) -> void:
 			if not _ground_wait_warned and _ground_wait > 8.0:
 				_ground_wait_warned = true
 				push_warning("Player is still waiting for terrain collision under the spawn point.")
+			_update_leg_stride(delta)
 			return
 		_ground_ready = true
 
@@ -109,6 +120,7 @@ func _physics_process(delta: float) -> void:
 		_was_airborne = false
 	elif _touched_ground:
 		_was_airborne = true
+	_update_leg_stride(delta)
 
 
 func set_input_locked(locked: bool) -> void:
@@ -132,24 +144,142 @@ func _build_helmet_light() -> void:
 	_lamp = SpotLight3D.new()
 	_lamp.name = "HelmetLight"
 	_lamp.visible = false
-	_lamp.shadow_enabled = false
+	# Godot only samples a spot cookie while shadows are enabled. Opacity 0 keeps
+	# that cookie and still casts no visible lamp shadow. The body is excluded below.
+	_lamp.shadow_enabled = true
+	_lamp.shadow_opacity = 0.0
+	_lamp.shadow_caster_mask = 0xFFFFFFFF & ~BODY_SHADOW_LAYER
 	_lamp.light_color = Balance.helmet_color
 	_lamp.light_energy = Balance.helmet_energy
 	_lamp.light_specular = 0.25
 	# spot_range is the hard cutoff. The engine fades the beam before that, so the
 	# useful reach (helmet_range) sits inside a dim tail instead of a hard wall of light.
 	_lamp.spot_range = maxf(Balance.helmet_cutoff, 1.0)
-	_lamp.spot_angle = 28.0
+	_lamp.spot_angle = Balance.helmet_spot_angle
 	_lamp.spot_attenuation = 1.5
+	# Oval cookie. White passes the beam; black cuts the round cone so it is wider than it is tall.
+	_lamp.light_projector = _make_helmet_cookie()
 	_camera.add_child(_lamp)
 	_lamp_on = false
 
 
 func _set_flashlight(enabled: bool) -> void:
+	if enabled and not _suit_has_energy():
+		return
 	_lamp_on = enabled
 	if _lamp != null:
 		_lamp.visible = enabled
 	SoundBoard.play_flashlight()
+
+
+func is_flashlight_on() -> bool:
+	return _lamp_on
+
+
+func force_flashlight_off() -> void:
+	if not _lamp_on:
+		return
+	_lamp_on = false
+	if _lamp != null:
+		_lamp.visible = false
+
+
+func _suit_has_energy() -> bool:
+	var stats: Node = get_tree().get_first_node_in_group(&"survival_stats")
+	if stats == null or not ("suit_energy" in stats):
+		return false
+	return float(stats.get(&"suit_energy")) > 0.0
+
+
+func _make_helmet_cookie() -> ImageTexture:
+	const SIZE := 128
+	const SOFT := 0.2
+	var image := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
+	image.fill(Color(0.0, 0.0, 0.0, 1.0))
+	var wide := maxf(Balance.helmet_beam_wide, 0.05)
+	# 1 is a round spot. Larger values stretch the cone horizontally inside the unit circle.
+	var radius_x := 1.0
+	var radius_y := radius_x / wide
+	var span := float(SIZE)
+	for y in SIZE:
+		var v := ((float(y) + 0.5) / span) * 2.0 - 1.0
+		for x in SIZE:
+			var u := ((float(x) + 0.5) / span) * 2.0 - 1.0
+			var along := sqrt((u * u) / (radius_x * radius_x) + (v * v) / (radius_y * radius_y))
+			var mask := 1.0 - smoothstep(1.0 - SOFT, 1.0, along)
+			if mask <= 0.0:
+				continue
+			image.set_pixel(x, y, Color(mask, mask, mask, 1.0))
+	return ImageTexture.create_from_image(image)
+
+
+func _build_body_shadow() -> void:
+	var shape_node := $CollisionShape3D as CollisionShape3D
+	var capsule := shape_node.shape as CapsuleShape3D
+	if capsule == null:
+		return
+	var height := capsule.height
+	var radius := capsule.radius
+	var feet_y := shape_node.position.y - height * 0.5
+	var hip_y := feet_y + height * 0.48
+	var shoulder_y := feet_y + height * 0.78
+	var torso_h := maxf(shoulder_y - hip_y, 0.1)
+	var root := Node3D.new()
+	root.name = "BodyShadow"
+	add_child(root)
+	var torso := _shadow_box(Vector3(radius * 1.55, torso_h, radius * 1.05))
+	torso.name = "Torso"
+	torso.position = Vector3(0.0, hip_y + torso_h * 0.5, 0.0)
+	root.add_child(torso)
+	var leg_len := maxf(hip_y - feet_y, 0.1)
+	var leg_size := Vector3(radius * 0.46, leg_len, radius * 0.5)
+	var spread := radius * 0.38
+	_leg_left = _shadow_leg(leg_size)
+	_leg_left.name = "LegLeft"
+	_leg_left.position = Vector3(-spread, hip_y, 0.0)
+	root.add_child(_leg_left)
+	_leg_right = _shadow_leg(leg_size)
+	_leg_right.name = "LegRight"
+	_leg_right.position = Vector3(spread, hip_y, 0.0)
+	root.add_child(_leg_right)
+
+
+func _shadow_box(size: Vector3) -> MeshInstance3D:
+	var mesh_instance := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = size
+	mesh_instance.mesh = box
+	mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	mesh_instance.layers = BODY_SHADOW_LAYER
+	mesh_instance.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	return mesh_instance
+
+
+func _shadow_leg(size: Vector3) -> Node3D:
+	var pivot := Node3D.new()
+	var mesh_instance := _shadow_box(size)
+	mesh_instance.name = "Mesh"
+	mesh_instance.position.y = -size.y * 0.5
+	pivot.add_child(mesh_instance)
+	return pivot
+
+
+func _update_leg_stride(delta: float) -> void:
+	if _leg_left == null or _leg_right == null:
+		return
+	var horizontal := Vector2(velocity.x, velocity.z).length()
+	if is_on_floor() and horizontal > STRIDE_SPEED:
+		# step_rate is footsteps per second. Both feet plant once per cycle, so the swing is half that.
+		_stride_phase += delta * Balance.step_rate * PI
+		var swing := sin(_stride_phase) * deg_to_rad(Balance.stride_deg)
+		_leg_left.rotation.x = swing
+		_leg_right.rotation.x = -swing
+		return
+	# Standing holds neutral. In the air the legs settle back instead of freezing mid-step.
+	_stride_phase = 0.0
+	var blend := clampf(delta * STRIDE_RETURN, 0.0, 1.0)
+	_leg_left.rotation.x = lerpf(_leg_left.rotation.x, 0.0, blend)
+	_leg_right.rotation.x = lerpf(_leg_right.rotation.x, 0.0, blend)
 
 
 func _clear_fall_tracking() -> void:

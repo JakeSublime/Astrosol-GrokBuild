@@ -8,9 +8,13 @@ Tested with Godot 4.8.stable.official (`C:\Users\Jacob\# Utilities\@@@LocalInsta
 
 The solid column is about **150** blocks. Layers are regolith, basalt, gabbro, peridotite, then a flat bedrock floor that mining cannot remove. Craters come in four overlapping tiers and cannot reach bedrock. Chunk requests use sphere radius **120**, clamped to a box whose corners stay inside that sphere.
 
-Surface temperature is about **170°C** in sun and **-160°C** at night (0.8 AU), plus giant warmth. Open sky stays there. A roofed shaft blends toward **-20°C** over about 20 blocks of cover. Dose math is unchanged (sun 7 rad/s, gain 0.10, recover 0.20).
+Surface temperature is about **170°C** in sun and **-160°C** at night (0.8 AU), plus giant warmth. A clear ray to the sun or the gas giant keeps that body's full horizon gain for heat and rads. A blocked ray samples a short fan (`shade_rays` **8**, out to `shade_radius` **8** blocks). Residual stays full at or below hit fraction `shade_open` (**0.10**) and smoothsteps to 0 at `shade_full` (**0.55**). A pillar in the open keeps most of that body's heat and rads. A closed pocket keeps none. Uraninite is unchanged. Dose math is unchanged (sun 7 rad/s, gain 0.10, recover 0.20).
 
-**F** toggles a dim near-white helmet lamp (off by default, cutoff 16). `SoundBoard` loops a quiet generated bed and plays Kenney CC0 cues for jump, land, flashlight, mine, and place. No music.
+A roof still blends toward **-20°C** over about 20 blocks of cover. A tight shaft does too: depth is the generator surface minus the chest cell, and a tight ring (`shaft_enclosure_full` **0.85**) eases from the sky temperature to underground across **12** blocks (`shaft_blend_distance`). A wide quarry (enclosure below **0.35**) stays at the surface temperature. The stronger of the roof blend and the shaft blend wins. `shelter_amount()`, `altitude_m()`, and `depth_m()` expose that cover, chest height, and depth below the local surface.
+
+Terrain casts double-sided shadows, so a ceiling blocks the sun. Directional lights use 4-split cascades, bias **0.02**, normal bias **0.12**, distance **140**, and pancake **48**. The helmet beam is wider than it is tall (spot about **42°**, `helmet_beam_wide` **1.55**). A shadows-only body walks with the player (`step_rate` **2.2**, `stride_deg` **28**) and is not a lit mesh. Suit energy does not regenerate: placing spends **0.15**, and the helmet lamp drains **0.02** per second. Vitals show change arrows, and an altimeter reads altitude and depth.
+
+**F** toggles a dim near-white helmet lamp (off by default, cutoff 16). The sky bed is louder in the open (`bed_volume` **0.42**) and ducks toward `bed_sheltered_volume` (**0.05**) as `shelter_amount()` rises. Cues are still Kenney CC0 for jump, land, flashlight, mine, and place. No music.
 
 Headless `res://scenes/world.tscn --quit-after 500` exited **0** with a clean console. A direct check reported surface height **153** at the origin, bedrock on y=0–5, and mining bedrock refused.
 

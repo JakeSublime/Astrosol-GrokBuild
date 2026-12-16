@@ -1,7 +1,8 @@
 extends Node
 ## Radiation rate and air temperature from the sky rig, the body, and nearby voxels.
-## Sky occlusion is two cached rays. Uraninite is the only source that ignores the sky.
-## Rates live in balance.cfg.
+## A clear ray keeps a body's horizon gain. A blocked ray keeps a residual from a short fan.
+## Roof cover and tight-shaft depth both pull temperature toward underground_c.
+## Uraninite is the only source that ignores the sky. Rates live in balance.cfg.
 
 const URANINITE_ID := 8
 const AIR_ID := 0
@@ -10,10 +11,12 @@ const SAMPLE_INTERVAL := 0.25
 const FAN_COUNT := 9
 const RING_COUNT := 8
 const RING_REACH := 6.0
+## Wide enough that a one-block pillar does not fill the fan, tight enough that a pocket wall does.
+const SHADE_CONE_DEG := 32.0
 
 var _ore_spike: float = 0.0
-var _sun_blocked: bool = false
-var _giant_blocked: bool = false
+var _sun_visibility: float = 1.0
+var _giant_visibility: float = 1.0
 var _sky_cover: float = 0.0
 var _cover_blocks: float = 0.0
 var _openness: float = 1.0
@@ -34,24 +37,42 @@ func _process(delta: float) -> void:
 	_refresh_samples()
 
 func rads_per_sec() -> float:
-	return Balance.sun_rads * _sky_gain(_sun_blocked, &"sun_elevation_degrees") + Balance.giant_rads * _sky_gain(_giant_blocked, &"gas_giant_elevation_degrees") + _ore_spike
+	return Balance.sun_rads * _body_gain(_sun_visibility, &"sun_elevation_degrees") + Balance.giant_rads * _body_gain(_giant_visibility, &"gas_giant_elevation_degrees") + _ore_spike
 
-## Surface air is night lerped toward sunlit by the sun's horizon factor.
-## A blocked sun adds no sun heat. Giant warmth is the same idea.
-## Cover then eases that toward underground_c. Being below the original surface is not enough.
+## Surface air is night lerped toward sunlit by the sun's visible horizon factor.
+## Residual shade scales heat the same way it scales rads. Giant warmth is the same idea.
+## Roof cover and a tight shaft then ease that toward underground_c. The stronger blend wins.
 func exposure_celsius() -> float:
-	var exposure := lerpf(Balance.night_c, Balance.sunlit_c, _sky_gain(_sun_blocked, &"sun_elevation_degrees"))
-	exposure += Balance.giant_warmth * _sky_gain(_giant_blocked, &"gas_giant_elevation_degrees")
-	var blend := Balance.cover_blend_distance
-	if blend <= 0.0:
-		return exposure
-	# Open sky stays at the surface temperature. A roofed shaft eases toward underground_c
-	# across cover_blend_distance. The horizontal ring is openness; walls are not a roof.
-	var covered := smoothstep(0.0, blend, _cover_blocks) * clampf(_sky_cover, 0.0, 1.0)
-	# A wide open ring keeps a grazing hit at surface temperature. A real roof does not.
-	if _sky_cover < 0.5:
-		covered *= clampf(1.0 - _openness, 0.0, 1.0)
-	return lerpf(exposure, Balance.underground_c, covered)
+	var exposure := lerpf(Balance.night_c, Balance.sunlit_c, _body_gain(_sun_visibility, &"sun_elevation_degrees"))
+	exposure += Balance.giant_warmth * _body_gain(_giant_visibility, &"gas_giant_elevation_degrees")
+	return lerpf(exposure, Balance.underground_c, shelter_amount())
+
+## Cover blend used for temperature, from 0 (surface air) to 1 (underground_c).
+func shelter_amount() -> float:
+	return clampf(maxf(_roof_blend(), _shaft_blend()), 0.0, 1.0)
+
+## Chest height in world meters. One voxel is one meter.
+func altitude_m() -> float:
+	var player := _player_body()
+	if player == null:
+		return 0.0
+	return _chest_world(player).y
+
+## Meters below the local generator surface. 0 at or above that surface.
+func depth_m() -> float:
+	var player := _player_body()
+	if player == null:
+		return 0.0
+	var terrain := _terrain_node()
+	var chest := _chest_world(player)
+	var surface := _surface_height_at(terrain, chest)
+	if surface < 0:
+		return 0.0
+	var local_y := chest.y
+	var spatial := terrain as Node3D
+	if spatial != null:
+		local_y = spatial.to_local(chest).y
+	return maxf(0.0, float(surface) - local_y)
 
 ## Fraction of the upward fan that hits rock before the sky. 0 is open sky.
 func sky_cover() -> float:
@@ -71,8 +92,8 @@ func _refresh_samples() -> void:
 	_ore_spike = _measure_ore_spike()
 
 func _refresh_occlusion() -> void:
-	_sun_blocked = _ray_hits_solid(_body_direction(&"sun_direction", &"sun_elevation_degrees"))
-	_giant_blocked = _ray_hits_solid(_body_direction(&"gas_giant_direction", &"gas_giant_elevation_degrees"))
+	_sun_visibility = _measure_visibility(&"sun_direction", &"sun_elevation_degrees")
+	_giant_visibility = _measure_visibility(&"gas_giant_direction", &"gas_giant_elevation_degrees")
 
 func _refresh_shelter() -> void:
 	var player := _player_body()
@@ -129,10 +150,103 @@ func _cover_thickness(tool: VoxelTool, origin: Vector3, direction: Vector3, reac
 		air_run = 0
 	return solids
 
-func _sky_gain(blocked: bool, elevation_method: StringName) -> float:
-	if blocked:
+func _body_gain(visibility: float, elevation_method: StringName) -> float:
+	return clampf(visibility, 0.0, 1.0) * _horizon_factor(_sky_float(elevation_method))
+
+## Clear direct ray: full residual. Blocked: a short fan around that direction.
+func _measure_visibility(direction_method: StringName, elevation_method: StringName) -> float:
+	if _horizon_factor(_sky_float(elevation_method)) <= 0.0:
+		return 1.0
+	var direction := _body_direction(direction_method, elevation_method)
+	if not _ray_hits_solid(direction):
+		return 1.0
+	return _shade_residual(direction)
+
+func _shade_residual(axis: Vector3) -> float:
+	var count := Balance.shade_rays
+	var reach := Balance.shade_radius
+	if count <= 0 or reach <= 0.0:
 		return 0.0
-	return _horizon_factor(_sky_float(elevation_method))
+	var hits := 0
+	for i in count:
+		if _ray_hits_solid(_fan_around(axis, i, count), reach):
+			hits += 1
+	return _residual_from_fraction(float(hits) / float(count))
+
+func _residual_from_fraction(fraction: float) -> float:
+	var open_at := Balance.shade_open
+	var full_at := Balance.shade_full
+	if fraction <= open_at:
+		return 1.0
+	if full_at <= open_at or fraction >= full_at:
+		return 0.0
+	return 1.0 - smoothstep(open_at, full_at, fraction)
+
+func _fan_around(axis: Vector3, index: int, count: int) -> Vector3:
+	var forward := axis.normalized()
+	var reference := Vector3.UP
+	if absf(forward.dot(reference)) > 0.95:
+		reference = Vector3.FORWARD
+	var right := reference.cross(forward).normalized()
+	var up := forward.cross(right).normalized()
+	var angle := TAU * (float(index) + 0.5) / float(count)
+	var cone := deg_to_rad(SHADE_CONE_DEG)
+	var lateral := right * cos(angle) + up * sin(angle)
+	return (forward * cos(cone) + lateral * sin(cone)).normalized()
+
+## Existing roof path. A wide ring keeps a grazing hit at surface temperature.
+func _roof_blend() -> float:
+	var blend := Balance.cover_blend_distance
+	if blend <= 0.0:
+		return 0.0
+	var covered := smoothstep(0.0, blend, _cover_blocks) * clampf(_sky_cover, 0.0, 1.0)
+	if _sky_cover < 0.5:
+		covered *= clampf(1.0 - _openness, 0.0, 1.0)
+	return clampf(covered, 0.0, 1.0)
+
+## Tight ring only. Enclosure below shaft_enclosure_start stays at surface temperature.
+func _shaft_blend() -> float:
+	var distance := Balance.shaft_blend_distance
+	if distance <= 0.0:
+		return 0.0
+	var tightness := _enclosure_tightness()
+	if tightness <= 0.0:
+		return 0.0
+	return clampf(tightness * smoothstep(0.0, distance, _shaft_depth_blocks()), 0.0, 1.0)
+
+func _enclosure_tightness() -> float:
+	var enclosure := clampf(1.0 - _openness, 0.0, 1.0)
+	var start := Balance.shaft_enclosure_start
+	var full := Balance.shaft_enclosure_full
+	if enclosure <= start:
+		return 0.0
+	if full <= start:
+		return 1.0
+	return smoothstep(start, full, enclosure)
+
+## Generator surface minus the chest cell. 0 at or above the original surface.
+func _shaft_depth_blocks() -> float:
+	var player := _player_body()
+	if player == null:
+		return 0.0
+	var terrain := _terrain_node()
+	var chest := _chest_world(player)
+	var surface := _surface_height_at(terrain, chest)
+	if surface < 0:
+		return 0.0
+	return maxf(0.0, float(surface - _world_to_voxel(terrain, chest).y))
+
+func _surface_height_at(terrain: Node, world: Vector3) -> int:
+	if terrain == null or not terrain.has_method(&"get_generator"):
+		return -1
+	var generator: Variant = terrain.call(&"get_generator")
+	if not (generator is Object):
+		return -1
+	var generator_object := generator as Object
+	if not generator_object.has_method(&"surface_height"):
+		return -1
+	var cell := _world_to_voxel(terrain, world)
+	return int(generator_object.call(&"surface_height", cell.x, cell.z))
 
 func _horizon_factor(elevation_deg: float) -> float:
 	if elevation_deg <= 0.0:

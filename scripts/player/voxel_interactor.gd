@@ -52,7 +52,12 @@ func _mine(tool: VoxelTool, hit: VoxelRaycastResult, _player_body: CharacterBody
 	var id := int(tool.get_voxel(hit.position))
 	if not _can_remove(id):
 		return false
+	# A mine always costs twice a place. There is no separate mine price.
+	var cost := Balance.place_energy_cost * 2.0
+	if not _has_suit_energy(cost):
+		return false
 	tool.set_voxel(hit.position, AIR_ID)
+	_spend_suit_energy(cost)
 	SoundBoard.play_mine()
 	var inventory := _inventory()
 	if inventory != null and inventory.has_method(&"add"):
@@ -73,9 +78,13 @@ func _place(tool: VoxelTool, hit: VoxelRaycastResult, player: CharacterBody3D) -
 	var selected := int(inventory.call(&"selected_id"))
 	if selected == AIR_ID or not MaterialDB.is_placeable(selected):
 		return false
+	var cost := Balance.place_energy_cost
+	if not _has_suit_energy(cost):
+		return false
 	if not bool(inventory.call(&"try_consume", selected, 1)):
 		return false
 	tool.set_voxel(target, selected)
+	_spend_suit_energy(cost)
 	SoundBoard.play_place()
 	var events := get_node_or_null(^"/root/GameEvents")
 	if events != null and events.has_signal(&"block_placed"):
@@ -112,6 +121,25 @@ func _voxel_tool() -> VoxelTool:
 
 func _inventory() -> Node:
 	return get_tree().get_first_node_in_group(&"inventory")
+
+
+func _survival_stats() -> Node:
+	return get_tree().get_first_node_in_group(&"survival_stats")
+
+
+func _has_suit_energy(cost: float) -> bool:
+	if cost <= 0.0:
+		return true
+	var stats := _survival_stats()
+	if stats == null or not stats.has_method(&"try_spend_energy") or not ("suit_energy" in stats):
+		return false
+	return float(stats.get(&"suit_energy")) >= cost
+
+
+func _spend_suit_energy(cost: float) -> void:
+	var stats := _survival_stats()
+	if stats != null and stats.has_method(&"try_spend_energy"):
+		stats.call(&"try_spend_energy", cost)
 
 
 func _player() -> CharacterBody3D:

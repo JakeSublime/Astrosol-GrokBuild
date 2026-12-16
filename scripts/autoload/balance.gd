@@ -42,6 +42,10 @@ var hunger_drain := 0.15
 var thirst_drain := 0.22
 var oxygen_drain := 0.35
 var suit_integrity_loss_rate := 0.4
+var place_energy_cost := 0.15
+var helmet_energy_drain := 0.02
+var step_rate := 2.2
+var stride_deg := 28.0
 
 var sunlit_c := 170.0
 var night_c := -160.0
@@ -56,6 +60,13 @@ var core_heavy_max := 42.0
 var thermal_light_dps := 1.5
 var thermal_heavy_dps := 8.0
 var suit_thermal_insulation := 0.0
+var shade_radius := 8.0
+var shade_rays := 8
+var shade_full := 0.55
+var shade_open := 0.10
+var shaft_blend_distance := 12.0
+var shaft_enclosure_start := 0.35
+var shaft_enclosure_full := 0.85
 
 var sun_rads := 7.0
 var giant_rads := 2.3
@@ -75,8 +86,15 @@ var helmet_color := Color(0.95, 0.97, 1.0)
 var helmet_range := 10.0
 var helmet_cutoff := 16.0
 var helmet_energy := 0.85
+var helmet_spot_angle := 42.0
+var helmet_beam_wide := 1.55
+var shadow_bias := 0.02
+var shadow_normal_bias := 0.12
+var shadow_distance := 140.0
+var shadow_pancake := 48.0
 
-var bed_volume := 0.16
+var bed_volume := 0.42
+var bed_sheltered_volume := 0.05
 var one_shot_volume := 0.45
 
 
@@ -125,6 +143,10 @@ func _ready() -> void:
 	thirst_drain = _f(cfg, "player", "thirst_drain", thirst_drain)
 	oxygen_drain = _f(cfg, "player", "oxygen_drain", oxygen_drain)
 	suit_integrity_loss_rate = _f(cfg, "player", "suit_integrity_loss_rate", suit_integrity_loss_rate)
+	place_energy_cost = _f(cfg, "player", "place_energy_cost", place_energy_cost)
+	helmet_energy_drain = _f(cfg, "player", "helmet_energy_drain", helmet_energy_drain)
+	step_rate = _f(cfg, "player", "step_rate", step_rate)
+	stride_deg = _f(cfg, "player", "stride_deg", stride_deg)
 
 	sunlit_c = _f(cfg, "temperature", "sunlit_c", sunlit_c)
 	night_c = _f(cfg, "temperature", "night_c", night_c)
@@ -139,6 +161,13 @@ func _ready() -> void:
 	thermal_light_dps = _f(cfg, "temperature", "thermal_light_dps", thermal_light_dps)
 	thermal_heavy_dps = _f(cfg, "temperature", "thermal_heavy_dps", thermal_heavy_dps)
 	suit_thermal_insulation = clampf(_f(cfg, "temperature", "suit_thermal_insulation", suit_thermal_insulation), 0.0, 1.0)
+	shade_radius = _f(cfg, "temperature", "shade_radius", shade_radius)
+	shade_rays = _i(cfg, "temperature", "shade_rays", shade_rays)
+	shade_full = _f(cfg, "temperature", "shade_full", shade_full)
+	shade_open = _f(cfg, "temperature", "shade_open", shade_open)
+	shaft_blend_distance = _f(cfg, "temperature", "shaft_blend_distance", shaft_blend_distance)
+	shaft_enclosure_start = _f(cfg, "temperature", "shaft_enclosure_start", shaft_enclosure_start)
+	shaft_enclosure_full = _f(cfg, "temperature", "shaft_enclosure_full", shaft_enclosure_full)
 
 	sun_rads = _f(cfg, "radiation", "sun_rads", sun_rads)
 	giant_rads = _f(cfg, "radiation", "giant_rads", giant_rads)
@@ -158,8 +187,15 @@ func _ready() -> void:
 	helmet_range = _f(cfg, "light", "helmet_range", helmet_range)
 	helmet_cutoff = _f(cfg, "light", "helmet_cutoff", helmet_cutoff)
 	helmet_energy = _f(cfg, "light", "helmet_energy", helmet_energy)
+	helmet_spot_angle = _f(cfg, "light", "helmet_spot_angle", helmet_spot_angle)
+	helmet_beam_wide = _f(cfg, "light", "helmet_beam_wide", helmet_beam_wide)
+	shadow_bias = _f(cfg, "light", "shadow_bias", shadow_bias)
+	shadow_normal_bias = _f(cfg, "light", "shadow_normal_bias", shadow_normal_bias)
+	shadow_distance = _f(cfg, "light", "shadow_distance", shadow_distance)
+	shadow_pancake = _f(cfg, "light", "shadow_pancake", shadow_pancake)
 
 	bed_volume = _f(cfg, "audio", "bed_volume", bed_volume)
+	bed_sheltered_volume = _f(cfg, "audio", "bed_sheltered_volume", bed_sheltered_volume)
 	one_shot_volume = _f(cfg, "audio", "one_shot_volume", one_shot_volume)
 
 

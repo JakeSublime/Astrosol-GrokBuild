@@ -9,21 +9,43 @@ const COLOR_READOUT := Color(0.78, 0.82, 0.78, 1)
 const COLOR_WARN := Color(0.86, 0.55, 0.28, 1)
 const COLOR_MUTED := Color(0.52, 0.56, 0.54, 1)
 
+## Hunger ticks by about 0.15. Ignore smaller jitter.
+const METER_DEADBAND := 0.02
+## Core drifts about 0.04°C between one-second snapshots. Stay under that.
+const TEMP_DEADBAND := 0.01
+const DEPTH_SHOW_M := 0.5
+const ARROW_LEFT := "←"
+const ARROW_RIGHT := "→"
+const ARROW_UP := "↑"
+const ARROW_DOWN := "↓"
+
 @onready var _crosshair: Control = $"%Crosshair"
 @onready var _health_bar: ProgressBar = $"%HealthBar"
 @onready var _hunger_bar: ProgressBar = $"%HungerBar"
 @onready var _thirst_bar: ProgressBar = $"%ThirstBar"
 @onready var _oxygen_bar: ProgressBar = $"%OxygenBar"
+@onready var _energy_bar: ProgressBar = $"%EnergyBar"
 @onready var _rads_bar: ProgressBar = $"%RadsBar"
 @onready var _dose_bar: ProgressBar = $"%DoseBar"
 @onready var _health_readout: Label = $"%HealthReadout"
 @onready var _hunger_readout: Label = $"%HungerReadout"
 @onready var _thirst_readout: Label = $"%ThirstReadout"
 @onready var _oxygen_readout: Label = $"%OxygenReadout"
+@onready var _energy_readout: Label = $"%EnergyReadout"
 @onready var _rads_readout: Label = $"%RadsReadout"
 @onready var _dose_readout: Label = $"%DoseReadout"
+@onready var _health_arrow: Label = $"%HealthArrow"
+@onready var _hunger_arrow: Label = $"%HungerArrow"
+@onready var _thirst_arrow: Label = $"%ThirstArrow"
+@onready var _oxygen_arrow: Label = $"%OxygenArrow"
+@onready var _energy_arrow: Label = $"%EnergyArrow"
+@onready var _rads_arrow: Label = $"%RadsArrow"
+@onready var _dose_arrow: Label = $"%DoseArrow"
 @onready var _exposure_label: Label = $"%ExposureLabel"
+@onready var _exposure_arrow: Label = $"%ExposureArrow"
 @onready var _core_label: Label = $"%CoreLabel"
+@onready var _core_arrow: Label = $"%CoreArrow"
+@onready var _altimeter_label: Label = $"%AltimeterLabel"
 @onready var _damage_label: Label = $"%DamageSourcesLabel"
 @onready var _grox_log: Label = $"%GroxLog"
 @onready var _inventory_panel: PanelContainer = $"%InventoryPanel"
@@ -46,6 +68,11 @@ var _slot_hot: StyleBoxFlat
 var _stats: Node
 var _inventory: Node
 var _grox: Node
+var _env: Node
+var _arrow_font: Font
+var _previous_snapshot: Dictionary = {}
+var _has_previous := false
+var _snapshot_has_altitude := false
 var _inventory_open := false
 var _paused := false
 var _dead := false
@@ -65,6 +92,7 @@ func _ready() -> void:
 	_rads_bar.max_value = RADS_BAR_MAX
 	_resume_button.pressed.connect(_on_resume_pressed)
 	_quit_button.pressed.connect(_on_quit_pressed)
+	_prepare_arrow_font()
 	_connect_runtime()
 	var waits := 0
 	while (_stats == null or _inventory == null or _grox == null) and waits < 3:
@@ -209,32 +237,165 @@ func _sync_already_dead() -> void:
 			return
 
 
+func _process(_delta: float) -> void:
+	if _snapshot_has_altitude:
+		return
+	_write_altimeter_from_sim()
+
+
 func _on_stats_changed(snapshot: Dictionary) -> void:
 	_apply_snapshot(snapshot)
 
 
 func _apply_snapshot(snapshot: Dictionary) -> void:
-	_set_meter(_health_bar, _health_readout, float(snapshot.get("health", 0.0)), false)
-	_set_meter(_hunger_bar, _hunger_readout, float(snapshot.get("hunger", 0.0)), false)
-	_set_meter(_thirst_bar, _thirst_readout, float(snapshot.get("thirst", 0.0)), false)
-	_set_meter(_oxygen_bar, _oxygen_readout, float(snapshot.get("oxygen", 0.0)), false)
+	var have := _has_previous
+	var health := _num(snapshot, "health")
+	var hunger := _num(snapshot, "hunger")
+	var thirst := _num(snapshot, "thirst")
+	var oxygen := _num(snapshot, "oxygen")
+	var energy := _num(snapshot, "suit_energy")
+	_set_meter(_health_bar, _health_readout, health, false)
+	_set_meter(_hunger_bar, _hunger_readout, hunger, false)
+	_set_meter(_thirst_bar, _thirst_readout, thirst, false)
+	_set_meter(_oxygen_bar, _oxygen_readout, oxygen, false)
+	_set_meter(_energy_bar, _energy_readout, energy, false)
+	_set_side_arrow(_health_arrow, health, _prev_num("health"), have)
+	_set_side_arrow(_hunger_arrow, hunger, _prev_num("hunger"), have)
+	_set_side_arrow(_thirst_arrow, thirst, _prev_num("thirst"), have)
+	_set_side_arrow(_oxygen_arrow, oxygen, _prev_num("oxygen"), have)
+	_set_side_arrow(_energy_arrow, energy, _prev_num("suit_energy"), have)
 	var rads := float(snapshot.get("rads_per_sec", snapshot.get("radiation_field", 0.0)))
 	_rads_bar.value = clampf(rads, _rads_bar.min_value, _rads_bar.max_value)
 	_rads_readout.text = "%.1f" % rads
 	_tint(_rads_readout, rads > RADS_WARN_ABOVE)
-	_set_meter(_dose_bar, _dose_readout, float(snapshot.get("radiation", 0.0)), true)
-	_apply_temperatures(snapshot)
+	_set_side_arrow(_rads_arrow, rads, _prev_rads(), have)
+	var dose := _num(snapshot, "radiation")
+	_set_meter(_dose_bar, _dose_readout, dose, true)
+	_set_side_arrow(_dose_arrow, dose, _prev_num("radiation"), have)
+	_apply_temperatures(snapshot, have)
+	_apply_altitude(snapshot)
 	_apply_damage_line(snapshot)
 	_apply_suit_line(float(snapshot.get("suit_integrity", 0.0)))
+	_previous_snapshot = snapshot.duplicate()
+	_has_previous = true
 
 
-func _apply_temperatures(snapshot: Dictionary) -> void:
+func _apply_temperatures(snapshot: Dictionary, have: bool) -> void:
 	var exposure := float(snapshot.get("exposure_c", snapshot.get("temperature", 0.0)))
 	var core := float(snapshot.get("core_c", 0.0))
+	var prev_exposure := float(_previous_snapshot.get("exposure_c", _previous_snapshot.get("temperature", 0.0)))
+	var prev_core := float(_previous_snapshot.get("core_c", 0.0))
 	_exposure_label.text = "Exposure  %d°C" % int(round(exposure))
 	_tint(_exposure_label, exposure < 0.0 or exposure > 30.0)
 	_core_label.text = "Core  %d°C" % int(round(core))
 	_tint(_core_label, core < 30.0 or core > 42.0)
+	_set_vertical_arrow(_exposure_arrow, exposure, prev_exposure, have)
+	_set_vertical_arrow(_core_arrow, core, prev_core, have)
+
+
+func _apply_altitude(snapshot: Dictionary) -> void:
+	_snapshot_has_altitude = snapshot.has("altitude_m") or snapshot.has("altitude")
+	if not _snapshot_has_altitude:
+		_write_altimeter_from_sim()
+		return
+	var altitude := float(snapshot["altitude_m"]) if snapshot.has("altitude_m") else float(snapshot["altitude"])
+	_write_altimeter(altitude, _depth_for(snapshot), true)
+
+
+func _write_altimeter_from_sim() -> void:
+	var env := _environment()
+	if env == null or not env.has_method("altitude_m"):
+		_write_altimeter(0.0, 0.0, false)
+		return
+	var altitude := float(env.call("altitude_m"))
+	var depth := 0.0
+	if env.has_method("depth_m"):
+		depth = float(env.call("depth_m"))
+	_write_altimeter(altitude, depth, true)
+
+
+func _depth_for(snapshot: Dictionary) -> float:
+	if snapshot.has("depth_m"):
+		return float(snapshot["depth_m"])
+	var env := _environment()
+	if env != null and env.has_method("depth_m"):
+		return float(env.call("depth_m"))
+	return 0.0
+
+
+func _write_altimeter(altitude: float, depth: float, known: bool) -> void:
+	if _altimeter_label == null:
+		return
+	if not known:
+		_altimeter_label.text = "Alt  -- m"
+		return
+	var line := "Alt  %.0f m" % altitude
+	if depth > DEPTH_SHOW_M:
+		line += "   %.1f m below surface" % depth
+	_altimeter_label.text = line
+
+
+func _environment() -> Node:
+	if is_instance_valid(_env) and _env.is_in_group("environment_sim"):
+		return _env
+	var tree := get_tree()
+	if tree == null:
+		_env = null
+		return null
+	_env = tree.get_first_node_in_group("environment_sim")
+	return _env
+
+
+func _num(snapshot: Dictionary, key: String) -> float:
+	return float(snapshot.get(key, 0.0))
+
+
+func _prev_num(key: String) -> float:
+	return float(_previous_snapshot.get(key, 0.0))
+
+
+func _prev_rads() -> float:
+	return float(_previous_snapshot.get("rads_per_sec", _previous_snapshot.get("radiation_field", 0.0)))
+
+
+func _set_side_arrow(arrow: Label, current: float, previous: float, have: bool) -> void:
+	_set_trend_arrow(arrow, current, previous, have, METER_DEADBAND, false)
+
+
+func _set_vertical_arrow(arrow: Label, current: float, previous: float, have: bool) -> void:
+	_set_trend_arrow(arrow, current, previous, have, TEMP_DEADBAND, true)
+
+
+func _set_trend_arrow(arrow: Label, current: float, previous: float, have: bool, deadband: float, vertical: bool) -> void:
+	if arrow == null:
+		return
+	var delta := current - previous
+	if not have or absf(delta) <= deadband:
+		arrow.text = ""
+		return
+	if vertical:
+		arrow.text = ARROW_UP if delta > 0.0 else ARROW_DOWN
+	else:
+		arrow.text = ARROW_RIGHT if delta > 0.0 else ARROW_LEFT
+
+
+func _prepare_arrow_font() -> void:
+	var font := SystemFont.new()
+	font.font_names = PackedStringArray([
+		"Segoe UI Symbol",
+		"Segoe UI",
+		"DejaVu Sans",
+		"Noto Sans",
+		"Arial",
+	])
+	_arrow_font = font
+	for arrow in [
+		_health_arrow, _hunger_arrow, _thirst_arrow, _oxygen_arrow, _energy_arrow,
+		_rads_arrow, _dose_arrow, _exposure_arrow, _core_arrow,
+	]:
+		if arrow == null:
+			continue
+		arrow.add_theme_font_override("font", _arrow_font)
 
 
 func _apply_damage_line(snapshot: Dictionary) -> void:

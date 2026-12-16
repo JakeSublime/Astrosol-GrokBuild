@@ -1,4 +1,4 @@
-[gd_scene load_steps=14 format=3]
+[gd_scene load_steps=15 format=3]
 
 [ext_resource type="Script" path="res://scripts/ui/hud.gd" id="1_hud"]
 
@@ -68,6 +68,13 @@ corner_radius_bottom_left = 1
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_dose"]
 bg_color = Color(0.78, 0.66, 0.22, 1)
+corner_radius_top_left = 1
+corner_radius_top_right = 1
+corner_radius_bottom_right = 1
+corner_radius_bottom_left = 1
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_energy"]
+bg_color = Color(0.4, 0.66, 0.46, 1)
 corner_radius_top_left = 1
 corner_radius_top_right = 1
 corner_radius_bottom_right = 1
@@ -182,8 +189,8 @@ anchors_preset = 2
 anchor_top = 1.0
 anchor_bottom = 1.0
 offset_left = 18.0
-offset_top = -276.0
-offset_right = 372.0
+offset_top = -400.0
+offset_right = 392.0
 offset_bottom = -16.0
 mouse_filter = 2
 theme_override_styles/panel = SubResource("StyleBoxFlat_panel")
@@ -199,7 +206,7 @@ mouse_filter = 2
 theme_override_constants/separation = 8
 
 [node name="Name" type="Label" parent="VitalsPanel/Vitals/HealthRow"]
-custom_minimum_size = Vector2(100, 0)
+custom_minimum_size = Vector2(112, 0)
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.74, 0.78, 0.74, 1)
@@ -230,13 +237,24 @@ theme_override_font_sizes/font_size = 14
 text = "0"
 horizontal_alignment = 2
 
+[node name="HealthArrow" type="Label" parent="VitalsPanel/Vitals/HealthRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(18, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
+theme_override_font_sizes/font_size = 14
+text = ""
+horizontal_alignment = 1
+vertical_alignment = 1
+
 [node name="HungerRow" type="HBoxContainer" parent="VitalsPanel/Vitals"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 8
 
 [node name="Name" type="Label" parent="VitalsPanel/Vitals/HungerRow"]
-custom_minimum_size = Vector2(100, 0)
+custom_minimum_size = Vector2(112, 0)
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.74, 0.78, 0.74, 1)
@@ -267,13 +285,24 @@ theme_override_font_sizes/font_size = 14
 text = "0"
 horizontal_alignment = 2
 
+[node name="HungerArrow" type="Label" parent="VitalsPanel/Vitals/HungerRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(18, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
+theme_override_font_sizes/font_size = 14
+text = ""
+horizontal_alignment = 1
+vertical_alignment = 1
+
 [node name="ThirstRow" type="HBoxContainer" parent="VitalsPanel/Vitals"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 8
 
 [node name="Name" type="Label" parent="VitalsPanel/Vitals/ThirstRow"]
-custom_minimum_size = Vector2(100, 0)
+custom_minimum_size = Vector2(112, 0)
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.74, 0.78, 0.74, 1)
@@ -304,13 +333,24 @@ theme_override_font_sizes/font_size = 14
 text = "0"
 horizontal_alignment = 2
 
+[node name="ThirstArrow" type="Label" parent="VitalsPanel/Vitals/ThirstRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(18, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
+theme_override_font_sizes/font_size = 14
+text = ""
+horizontal_alignment = 1
+vertical_alignment = 1
+
 [node name="OxygenRow" type="HBoxContainer" parent="VitalsPanel/Vitals"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 8
 
 [node name="Name" type="Label" parent="VitalsPanel/Vitals/OxygenRow"]
-custom_minimum_size = Vector2(100, 0)
+custom_minimum_size = Vector2(112, 0)
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.74, 0.78, 0.74, 1)
@@ -341,13 +381,72 @@ theme_override_font_sizes/font_size = 14
 text = "0"
 horizontal_alignment = 2
 
+[node name="OxygenArrow" type="Label" parent="VitalsPanel/Vitals/OxygenRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(18, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
+theme_override_font_sizes/font_size = 14
+text = ""
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="EnergyRow" type="HBoxContainer" parent="VitalsPanel/Vitals"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="Name" type="Label" parent="VitalsPanel/Vitals/EnergyRow"]
+custom_minimum_size = Vector2(112, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.74, 0.78, 0.74, 1)
+theme_override_font_sizes/font_size = 14
+text = "Suit energy"
+
+[node name="EnergyBar" type="ProgressBar" parent="VitalsPanel/Vitals/EnergyRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(140, 16)
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+theme_override_styles/background = SubResource("StyleBoxFlat_bar_bg")
+theme_override_styles/fill = SubResource("StyleBoxFlat_energy")
+min_value = 0.0
+max_value = 100.0
+step = 0.01
+value = 0.0
+show_percentage = false
+
+[node name="EnergyReadout" type="Label" parent="VitalsPanel/Vitals/EnergyRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(36, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
+theme_override_font_sizes/font_size = 14
+text = "0"
+horizontal_alignment = 2
+
+[node name="EnergyArrow" type="Label" parent="VitalsPanel/Vitals/EnergyRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(18, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
+theme_override_font_sizes/font_size = 14
+text = ""
+horizontal_alignment = 1
+vertical_alignment = 1
+
 [node name="RadsRow" type="HBoxContainer" parent="VitalsPanel/Vitals"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 8
 
 [node name="Name" type="Label" parent="VitalsPanel/Vitals/RadsRow"]
-custom_minimum_size = Vector2(100, 0)
+custom_minimum_size = Vector2(112, 0)
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.74, 0.78, 0.74, 1)
@@ -378,13 +477,24 @@ theme_override_font_sizes/font_size = 14
 text = "0.0"
 horizontal_alignment = 2
 
+[node name="RadsArrow" type="Label" parent="VitalsPanel/Vitals/RadsRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(18, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
+theme_override_font_sizes/font_size = 14
+text = ""
+horizontal_alignment = 1
+vertical_alignment = 1
+
 [node name="DoseRow" type="HBoxContainer" parent="VitalsPanel/Vitals"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 8
 
 [node name="Name" type="Label" parent="VitalsPanel/Vitals/DoseRow"]
-custom_minimum_size = Vector2(100, 0)
+custom_minimum_size = Vector2(112, 0)
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.74, 0.78, 0.74, 1)
@@ -415,27 +525,80 @@ theme_override_font_sizes/font_size = 14
 text = "0"
 horizontal_alignment = 2
 
+[node name="DoseArrow" type="Label" parent="VitalsPanel/Vitals/DoseRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(18, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
+theme_override_font_sizes/font_size = 14
+text = ""
+horizontal_alignment = 1
+vertical_alignment = 1
+
 [node name="Divider" type="ColorRect" parent="VitalsPanel/Vitals"]
 custom_minimum_size = Vector2(0, 1)
 layout_mode = 2
 mouse_filter = 2
 color = Color(0.42, 0.38, 0.3, 0.45)
 
-[node name="ExposureLabel" type="Label" parent="VitalsPanel/Vitals"]
+[node name="ExposureRow" type="HBoxContainer" parent="VitalsPanel/Vitals"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="ExposureLabel" type="Label" parent="VitalsPanel/Vitals/ExposureRow"]
 unique_name_in_owner = true
 layout_mode = 2
+size_flags_horizontal = 3
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
 theme_override_font_sizes/font_size = 14
 text = "Exposure  --°C"
 
-[node name="CoreLabel" type="Label" parent="VitalsPanel/Vitals"]
+[node name="ExposureArrow" type="Label" parent="VitalsPanel/Vitals/ExposureRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(18, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
+theme_override_font_sizes/font_size = 14
+text = ""
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="CoreRow" type="HBoxContainer" parent="VitalsPanel/Vitals"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="CoreLabel" type="Label" parent="VitalsPanel/Vitals/CoreRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
+theme_override_font_sizes/font_size = 14
+text = "Core  --°C"
+
+[node name="CoreArrow" type="Label" parent="VitalsPanel/Vitals/CoreRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(18, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
+theme_override_font_sizes/font_size = 14
+text = ""
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="AltimeterLabel" type="Label" parent="VitalsPanel/Vitals"]
 unique_name_in_owner = true
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.78, 0.82, 0.78, 1)
 theme_override_font_sizes/font_size = 14
-text = "Core  --°C"
+text = "Alt  -- m"
 
 [node name="DamageSourcesLabel" type="Label" parent="VitalsPanel/Vitals"]
 unique_name_in_owner = true
