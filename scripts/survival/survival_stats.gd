@@ -6,6 +6,8 @@ extends Node
 
 signal stats_changed(snapshot: Dictionary)
 
+const DevFlagsScript := preload("res://scripts/dev/dev_flags.gd")
+
 const TICK_SEC := 1.0
 const MAX_CATCHUP := 5.0
 const OXYGEN_SUIT_DRAIN := 0.25
@@ -17,12 +19,14 @@ const NEED_CRITICAL_BELOW := 15.0
 const SUIT_HIT_EXEMPT: PackedStringArray = ["Hunger", "Thirst", "Oxygen", "Heat", "Cold", "Radiation"]
 const STARVE_DAMAGE := 1.0
 const OXYGEN_DAMAGE := 4.0
+const START_HEALTH := 100.0
+const START_OXYGEN := 100.0
 const CAUSES: PackedStringArray = ["Cold", "Heat", "Radiation", "Fall", "Hunger", "Thirst", "Oxygen"]
 
-var health: float = 100.0
+var health: float = START_HEALTH
 var hunger: float = 80.0
 var thirst: float = 70.0
-var oxygen: float = 100.0
+var oxygen: float = START_OXYGEN
 var radiation: float = 0.0
 var suit_integrity: float = 65.0
 var suit_energy: float = 100.0
@@ -42,6 +46,10 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	if _dead:
+		return
+	# Freeze skips the need tick entirely, including a catch-up burst when it turns off.
+	if DevFlagsScript.freeze_stats:
+		_accum = 0.0
 		return
 	_accum = minf(_accum + delta, MAX_CATCHUP)
 	while _accum >= TICK_SEC:
@@ -85,6 +93,16 @@ func apply_impact(downward_speed: float) -> void:
 	health = clampf(health, 0.0, 100.0)
 	_watch_need("health", health)
 	_commit_death()
+	_emit_snapshot()
+
+## Back to the script's starting health and oxygen. Inventory and other needs stay.
+func restore_for_respawn() -> void:
+	health = START_HEALTH
+	oxygen = START_OXYGEN
+	_dead = false
+	_accum = 0.0
+	_causes.clear()
+	_report_fall = false
 	_emit_snapshot()
 
 func try_spend_energy(amount: float) -> bool:
@@ -193,6 +211,8 @@ func _hurt(amount: float, cause: String) -> void:
 	health -= amount
 	if not SUIT_HIT_EXEMPT.has(cause):
 		suit_integrity = clampf(suit_integrity - amount * Balance.suit_integrity_damage_fraction, 0.0, 100.0)
+		# Falls and other non-DOT hits. Hunger, thirst, oxygen, heat, cold, and radiation stay quiet.
+		SoundBoard.play_damage()
 	_causes[cause] = true
 	if cause == "Fall":
 		_report_fall = true

@@ -1,5 +1,11 @@
 # Astrosol progress
 
+## Dev menu, sunrise fade, and respawn
+
+The aimed block face gets a thin outline. Sun and gas giant lamps stay dark until they are 2 degrees above the local surface on the way up, then ease to full over about 2 seconds. On the way down they ease off over about the last 2 seconds and are fully off at the surface line. F1 opens instant mine, freeze stats, and fly (Space up, Left Ctrl down). The inventory card stays a fixed size. The crafting page shows the craft status instead of suit integrity, with larger queue squares. Block icons use the terrain face texture. Death says "You died." and R respawns at the stored world spawn without deleting `temp/session.sqlite`. The bed loops `bed.ogg` and ducks to 0.12 underground. The matter converter loops while the mine button is held and blips on place. `damage.ogg` plays for falls and other non-DOT hits. `addons/` and `temp/` are ignored with no `.gitkeep`.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited **0**. The new ogg files were imported first. A leftover `temp/session.sqlite` could not be deleted on that pass, so that run did not open a fresh cache.
+
 ## Horizon, cache, and converter
 
 Sun and gas giant lamps stay off when the disc is at or below the local surface. Side faces lose directional light from a lamp on or below the horizon. Generated chunks are cached in `temp/session.sqlite` and that file is deleted at the end of the run. The matter converter sits in the lower right, and the plasma beam runs from the muzzle to the crosshair. First-time chunk generation is still CPU; walking back reads the cache.

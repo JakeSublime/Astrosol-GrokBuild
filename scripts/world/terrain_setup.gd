@@ -9,6 +9,8 @@ const MESH_BLOCK_SIZE := 16
 const _TEX_SIZE := 64
 const _PERIOD := 63
 
+static var _face_textures: Dictionary = {}
+
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 const _BLOCK_FACE_SHADER := preload("res://scripts/world/block_face.gdshader")
 
@@ -109,7 +111,7 @@ func _make_cube(id: int) -> VoxelBlockyModelCube:
 	# The cube defaults to a 16x16 atlas, which would show one corner tile.
 	# A 1x1 atlas draws this texture once across the face.
 	cube.atlas_size_in_tiles = Vector2i.ONE
-	var texture := ImageTexture.create_from_image(_albedo_image(id))
+	var texture := face_texture(id)
 	var material := StandardMaterial3D.new()
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
 	# The texture already holds the material color, so a tint would shift fleck hue.
@@ -144,7 +146,23 @@ func _player_camera() -> Camera3D:
 	return player.get_node_or_null(^"Head/Camera3D") as Camera3D
 
 
-func _albedo_image(id: int) -> Image:
+## Albedo used on the voxel cube. The same texture the inventory icon samples. Null for air.
+static func face_texture(id: int) -> Texture2D:
+	if id <= 0:
+		return null
+	if _face_textures.has(id):
+		var cached: Variant = _face_textures[id]
+		if cached is Texture2D:
+			return cached
+	var image := _albedo_image(id)
+	if image == null:
+		return null
+	var texture := ImageTexture.create_from_image(image)
+	_face_textures[id] = texture
+	return texture
+
+
+static func _albedo_image(id: int) -> Image:
 	var base := MaterialDB.color_of(id)
 	var image := Image.create(_TEX_SIZE, _TEX_SIZE, false, Image.FORMAT_RGBA8)
 	image.fill(base)
@@ -158,7 +176,7 @@ func _albedo_image(id: int) -> Image:
 # Marks are drawn on a torus of (_TEX_SIZE - 1). The last column is then a copy
 # of the first, and the last row a copy of the first, so the pixels that meet at
 # a shared block edge are the same texels.
-func _force_tile_edges(image: Image) -> void:
+static func _force_tile_edges(image: Image) -> void:
 	var width := image.get_width()
 	var height := image.get_height()
 	for y in height:
@@ -167,7 +185,7 @@ func _force_tile_edges(image: Image) -> void:
 		image.set_pixel(x, height - 1, image.get_pixel(x, 0))
 
 
-func _texel(id: int, x: int, y: int, base: Color) -> Color:
+static func _texel(id: int, x: int, y: int, base: Color) -> Color:
 	if id == MaterialDB.ID_REGOLITH:
 		return _regolith(x, y, base)
 	if id == MaterialDB.ID_BASALT:
@@ -179,7 +197,7 @@ func _texel(id: int, x: int, y: int, base: Color) -> Color:
 	return _grain(x, y, base, id)
 
 
-func _is_ore(id: int) -> bool:
+static func _is_ore(id: int) -> bool:
 	return (
 		id == MaterialDB.ID_IRON
 		or id == MaterialDB.ID_COPPER
@@ -192,7 +210,7 @@ func _is_ore(id: int) -> bool:
 	)
 
 
-func _fleck_color(id: int) -> Color:
+static func _fleck_color(id: int) -> Color:
 	if id == MaterialDB.ID_IRON:
 		return Color(0.46, 0.24, 0.10)
 	if id == MaterialDB.ID_COPPER:
@@ -210,7 +228,7 @@ func _fleck_color(id: int) -> Color:
 	return Color(0.97, 0.98, 1.0)
 
 
-func _regolith(x: int, y: int, base: Color) -> Color:
+static func _regolith(x: int, y: int, base: Color) -> Color:
 	var shade := lerpf(0.94, 1.05, _hash01(x, y, 2))
 	for i in 18:
 		var cx := int(_hash01(i, 0, 11) * float(_PERIOD))
@@ -223,7 +241,7 @@ func _regolith(x: int, y: int, base: Color) -> Color:
 	return _shade(base, shade)
 
 
-func _basalt(x: int, y: int, base: Color) -> Color:
+static func _basalt(x: int, y: int, base: Color) -> Color:
 	var shade := lerpf(0.94, 1.04, _hash01(x, y, 5))
 	for i in 10:
 		var cx := int(_hash01(i, 0, 17) * float(_PERIOD))
@@ -241,7 +259,7 @@ func _basalt(x: int, y: int, base: Color) -> Color:
 	return _shade(base, shade)
 
 
-func _ice(x: int, y: int, base: Color) -> Color:
+static func _ice(x: int, y: int, base: Color) -> Color:
 	var color := _shade(base, lerpf(0.97, 1.04, _hash01(x, y, 8)))
 	var dist := 1000.0
 	for i in 6:
@@ -259,7 +277,7 @@ func _ice(x: int, y: int, base: Color) -> Color:
 	return color
 
 
-func _ore(x: int, y: int, base: Color, fleck: Color) -> Color:
+static func _ore(x: int, y: int, base: Color, fleck: Color) -> Color:
 	var color := _shade(base, lerpf(0.86, 1.05, _hash01(x, y, 21)))
 	var amount := _fleck_amount(x, y)
 	if amount <= 0.0:
@@ -267,12 +285,12 @@ func _ore(x: int, y: int, base: Color, fleck: Color) -> Color:
 	return color.lerp(fleck, amount * 0.9)
 
 
-func _grain(x: int, y: int, base: Color, id: int) -> Color:
+static func _grain(x: int, y: int, base: Color, id: int) -> Color:
 	return _shade(base, lerpf(0.90, 1.08, _hash01(x, y, 60 + id)))
 
 
 # Same fleck centers for every ore. Only the tint changes.
-func _fleck_amount(x: int, y: int) -> float:
+static func _fleck_amount(x: int, y: int) -> float:
 	var best := 0.0
 	for i in 16:
 		var cx := int(_hash01(i, 0, 44) * float(_PERIOD))
@@ -284,17 +302,17 @@ func _fleck_amount(x: int, y: int) -> float:
 	return best
 
 
-func _shade(base: Color, factor: float) -> Color:
+static func _shade(base: Color, factor: float) -> Color:
 	return Color(base.r * factor, base.g * factor, base.b * factor, 1.0)
 
 
-func _torus_length(x: int, y: int, cx: int, cy: int) -> float:
+static func _torus_length(x: int, y: int, cx: int, cy: int) -> float:
 	var dx := float(_torus_signed(x, cx))
 	var dy := float(_torus_signed(y, cy))
 	return sqrt(dx * dx + dy * dy)
 
 
-func _torus_signed(a: int, b: int) -> int:
+static func _torus_signed(a: int, b: int) -> int:
 	var delta := a - b
 	var half := _PERIOD >> 1
 	if delta > half:
@@ -304,7 +322,7 @@ func _torus_signed(a: int, b: int) -> int:
 	return delta
 
 
-func _wrap_seg_dist(px: int, py: int, ax: int, ay: int, bx: int, by: int) -> float:
+static func _wrap_seg_dist(px: int, py: int, ax: int, ay: int, bx: int, by: int) -> float:
 	var best := 1000.0
 	for oy in [-_PERIOD, 0, _PERIOD]:
 		for ox in [-_PERIOD, 0, _PERIOD]:
@@ -312,7 +330,7 @@ func _wrap_seg_dist(px: int, py: int, ax: int, ay: int, bx: int, by: int) -> flo
 	return best
 
 
-func _seg_dist(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
+static func _seg_dist(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
 	var abx := bx - ax
 	var aby := by - ay
 	var denom := abx * abx + aby * aby
@@ -324,7 +342,7 @@ func _seg_dist(px: float, py: float, ax: float, ay: float, bx: float, by: float)
 	return sqrt(dx * dx + dy * dy)
 
 
-func _hash01(x: int, y: int, salt: int) -> float:
+static func _hash01(x: int, y: int, salt: int) -> float:
 	var n := x * 374761393 + y * 668265263 + salt * 1442695041
 	n = (n ^ (n >> 13)) * 1274126177
 	n = n ^ (n >> 16)

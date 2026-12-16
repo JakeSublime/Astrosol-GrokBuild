@@ -5,7 +5,10 @@ extends CharacterBody3D
 ## Feet are the bottom of the capsule; the body origin is the capsule center.
 ## A shadows-only torso and legs ride on the body so the sun and gas giant can cast the suit.
 
+const DevFlagsScript := preload("res://scripts/dev/dev_flags.gd")
+
 const MOVE_SPEED: float = 5.0
+const FLY_SPEED: float = 8.0
 const MOUSE_SENSITIVITY: float = 0.0025
 const PITCH_LIMIT_DEG: float = 89.0
 const SPAWN_CLEARANCE: float = 2.0
@@ -16,6 +19,9 @@ const STRIDE_SPEED: float = 0.2
 const STRIDE_RETURN: float = 8.0
 
 var alive: bool = true
+## First successful surface snap. Respawn returns here. Later items may move this.
+var world_spawn: Vector3 = Vector3.ZERO
+var world_spawn_ready: bool = false
 var _lamp_on: bool = false
 
 var _input_locked: bool = false
@@ -89,11 +95,12 @@ func _physics_process(delta: float) -> void:
 			return
 		_ground_ready = true
 
-	if not is_on_floor():
+	var flying := DevFlagsScript.fly and alive
+	if not flying and not is_on_floor():
 		velocity += Vector3(0.0, -Balance.gravity, 0.0) * delta
 
 	var can_control := alive and not _input_locked
-	if can_control and Input.is_action_just_pressed(&"jump") and is_on_floor():
+	if can_control and not flying and Input.is_action_just_pressed(&"jump") and is_on_floor():
 		velocity.y = Balance.jump_speed
 		SoundBoard.play_jump()
 
@@ -104,8 +111,28 @@ func _physics_process(delta: float) -> void:
 		if wish.length_squared() > 1.0:
 			wish = wish.normalized()
 
-	velocity.x = wish.x * MOVE_SPEED
-	velocity.z = wish.z * MOVE_SPEED
+	var speed := FLY_SPEED if flying else MOVE_SPEED
+	velocity.x = wish.x * speed
+	velocity.z = wish.z * speed
+	if flying:
+		# Shift is reserved for a later sprint. Down is Left Ctrl (KEY_CTRL) only.
+		var vertical := 0.0
+		if can_control:
+			if Input.is_key_pressed(KEY_SPACE):
+				vertical += FLY_SPEED
+			if _fly_down_held():
+				vertical -= FLY_SPEED
+		velocity.y = vertical
+		_downward_speed = 0.0
+		move_and_slide()
+		if is_on_floor():
+			_was_airborne = false
+			_touched_ground = true
+		elif _touched_ground:
+			_was_airborne = true
+		_update_leg_stride(delta)
+		return
+
 	# Positive downward speed is how fast the body is falling before the slide.
 	_downward_speed = -velocity.y if velocity.y < 0.0 else 0.0
 	var was_airborne := _was_airborne
@@ -261,7 +288,24 @@ func _clear_fall_tracking() -> void:
 	_touched_ground = false
 
 
+func _fly_down_held() -> bool:
+	# Left Ctrl. Godot 4 reports that key as KEY_CTRL. Shift must not move the body down.
+	return Input.is_physical_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_CTRL)
+
+
+func respawn_at_world_spawn() -> void:
+	alive = true
+	if world_spawn_ready:
+		global_position = world_spawn
+		_spawn_hold = world_spawn
+	velocity = Vector3.ZERO
+	_clear_fall_tracking()
+	set_input_locked(false)
+
+
 func _apply_fall_impact(speed: float) -> void:
+	if DevFlagsScript.fly:
+		return
 	if speed <= Balance.fall_speed_threshold:
 		return
 	var stats: Node = get_tree().get_first_node_in_group(&"survival_stats")
@@ -293,6 +337,9 @@ func _try_snap_to_surface() -> void:
 	global_position = Vector3(global_position.x, _origin_y_for_feet(feet_y), global_position.z)
 	velocity = Vector3.ZERO
 	_spawn_hold = global_position
+	if not world_spawn_ready:
+		world_spawn = global_position
+		world_spawn_ready = true
 	_spawn_snapped = true
 	_ground_ready = false
 	_clear_fall_tracking()

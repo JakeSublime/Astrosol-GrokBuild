@@ -1,20 +1,16 @@
 extends Node
 ## Quiet loop and short cues. No music.
 
-const BED_PATH := "res://assets/audio/bed.wav"
-const BED_RATE := 22050
-const BED_SECONDS := 24
-const BED_PEAK := 0.22
-## Just open fifth, integer cycles over the loop: 48 Hz, 72 Hz, 96 Hz.
-const BED_ROOT_CYCLES := 1152
-const BED_FIFTH_CYCLES := 1728
-const BED_OCTAVE_CYCLES := 2304
+const BED_PATH := "res://assets/audio/bed.ogg"
+const CONVERTER_PATH := "res://assets/audio/matter-converter.ogg"
+const CONVERTER_BLIP_SEC := 0.1
 const CUE_PATHS := {
 	"jump": "res://assets/audio/jump.ogg",
 	"land": "res://assets/audio/land.ogg",
 	"flashlight": "res://assets/audio/flashlight.ogg",
 	"mine": "res://assets/audio/mine.ogg",
 	"place": "res://assets/audio/place.ogg",
+	"damage": "res://assets/audio/damage.ogg",
 }
 const VOICES := 4
 
@@ -23,17 +19,16 @@ var _voices: Array[AudioStreamPlayer] = []
 var _next_voice := 0
 var _cues: Dictionary = {}
 var _env: Node
+var _converter_loop: AudioStreamPlayer
+var _converter_blip: AudioStreamPlayer
+var _blip_left := 0.0
 
 
 func _ready() -> void:
 	_bed = AudioStreamPlayer.new()
 	_bed.name = "Bed"
 	_bed.bus = &"Master"
-	var bed := _make_bed()
-	if bed == null:
-		push_warning("SoundBoard generated bed failed; using %s" % BED_PATH)
-		bed = _looping(BED_PATH)
-	_bed.stream = bed
+	_bed.stream = _looping(BED_PATH)
 	_bed.volume_db = _db(_balance_volume(&"bed_volume", 0.50))
 	add_child(_bed)
 	for cue_name in CUE_PATHS:
@@ -44,9 +39,22 @@ func _ready() -> void:
 		voice.bus = &"Master"
 		add_child(voice)
 		_voices.append(voice)
+	_converter_loop = AudioStreamPlayer.new()
+	_converter_loop.name = "ConverterLoop"
+	_converter_loop.bus = &"Master"
+	_converter_loop.stream = _looping(CONVERTER_PATH)
+	_converter_loop.volume_db = _db(Balance.one_shot_volume)
+	add_child(_converter_loop)
+	_converter_blip = AudioStreamPlayer.new()
+	_converter_blip.name = "ConverterBlip"
+	_converter_blip.bus = &"Master"
+	_converter_blip.stream = _unlooped(CONVERTER_PATH)
+	_converter_blip.volume_db = _db(Balance.one_shot_volume)
+	add_child(_converter_blip)
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	_tick_converter_blip(delta)
 	if _bed == null or _bed.stream == null:
 		return
 	if _environment() == null:
@@ -55,7 +63,7 @@ func _process(_delta: float) -> void:
 		return
 	var shelter := _shelter_amount()
 	var open_volume := _balance_volume(&"bed_volume", 0.50)
-	var sheltered_volume := _balance_volume(&"bed_sheltered_volume", 0.08)
+	var sheltered_volume := _balance_volume(&"bed_sheltered_volume", 0.12)
 	var linear := lerpf(open_volume, sheltered_volume, shelter)
 	_bed.volume_db = _db(linear)
 	_ensure_bed_playing()
@@ -79,6 +87,31 @@ func play_mine() -> void:
 
 func play_place() -> void:
 	_play("place")
+
+
+func play_damage() -> void:
+	_play("damage")
+
+
+## Loops the matter converter while active. Safe to call every frame. Stops only this loop.
+func set_converter_loop(active: bool) -> void:
+	if _converter_loop == null or _converter_loop.stream == null:
+		return
+	if active:
+		_converter_loop.volume_db = _db(Balance.one_shot_volume)
+		if not _converter_loop.playing:
+			_converter_loop.play()
+	elif _converter_loop.playing:
+		_converter_loop.stop()
+
+
+## Plays the converter clip for a short blip on its own player, so a mining loop keeps going.
+func play_converter_blip() -> void:
+	if _converter_blip == null or _converter_blip.stream == null:
+		return
+	_converter_blip.volume_db = _db(Balance.one_shot_volume)
+	_converter_blip.play()
+	_blip_left = CONVERTER_BLIP_SEC
 
 
 func _play(cue_name: String) -> void:
@@ -140,47 +173,12 @@ func _ensure_bed_playing() -> void:
 		_bed.play()
 
 
-func _make_bed() -> AudioStream:
-	var period := BED_RATE * BED_SECONDS
-	if period < 4:
-		return null
-	# Whole cycles, so each sine is back in phase when the loop restarts.
-	var frames := period + 1
-	var samples := PackedFloat32Array()
-	if samples.resize(frames) != OK:
-		return null
-	var peak := 0.0
-	for i in period:
-		var unit := float(i) / float(period)
-		var tone := sin(TAU * float(BED_ROOT_CYCLES) * unit) * 0.72
-		tone += sin(TAU * float(BED_FIFTH_CYCLES) * unit) * 0.36
-		tone += sin(TAU * float(BED_OCTAVE_CYCLES) * unit) * 0.14
-		# One cosine cycle: same level and slope at both ends, no pulse.
-		var swell := 0.78 + 0.22 * cos(TAU * unit)
-		var sample := tone * swell
-		samples[i] = sample
-		peak = maxf(peak, absf(sample))
-	if peak <= 0.00001:
-		return null
-	# Forward looping reads loop_end, then resumes at sample 1. This copy of
-	# sample 0 is that read, so the heard cycle is the period above.
-	samples[period] = samples[0]
-	var gain := BED_PEAK / peak
-	var bytes := PackedByteArray()
-	if bytes.resize(frames * 2) != OK:
-		return null
-	for i in frames:
-		var s16 := clampi(int(round(samples[i] * gain * 32767.0)), -32768, 32767)
-		bytes.encode_s16(i * 2, s16)
-	var wav := AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = BED_RATE
-	wav.stereo = false
-	wav.data = bytes
-	_force_loop(wav)
-	if wav.data.is_empty():
-		return null
-	return wav
+func _tick_converter_blip(delta: float) -> void:
+	if _blip_left <= 0.0:
+		return
+	_blip_left = maxf(_blip_left - delta, 0.0)
+	if _blip_left <= 0.0 and _converter_blip != null and _converter_blip.playing:
+		_converter_blip.stop()
 
 
 func _wav_frames(wav: AudioStreamWAV) -> int:
@@ -199,15 +197,32 @@ func _wav_frames(wav: AudioStreamWAV) -> int:
 
 
 func _looping(path: String) -> AudioStream:
-	var stream := load(path) as AudioStream
-	if stream == null:
-		push_warning("SoundBoard missing %s" % path)
-		return null
-	var copy := stream.duplicate() as AudioStream
+	var copy := _copied_stream(path)
 	if copy == null:
 		return null
 	_force_loop(copy)
 	return copy
+
+
+func _unlooped(path: String) -> AudioStream:
+	var copy := _copied_stream(path)
+	if copy == null:
+		return null
+	if copy is AudioStreamOggVorbis:
+		(copy as AudioStreamOggVorbis).loop = false
+	elif copy is AudioStreamWAV:
+		(copy as AudioStreamWAV).loop_mode = AudioStreamWAV.LOOP_DISABLED
+	elif copy.get(&"loop") != null:
+		copy.set(&"loop", false)
+	return copy
+
+
+func _copied_stream(path: String) -> AudioStream:
+	var stream := load(path) as AudioStream
+	if stream == null:
+		push_warning("SoundBoard missing %s" % path)
+		return null
+	return stream.duplicate() as AudioStream
 
 
 func _force_loop(stream: AudioStream) -> void:

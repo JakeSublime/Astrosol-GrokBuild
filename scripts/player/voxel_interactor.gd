@@ -5,6 +5,9 @@ extends Node
 ## Placing is instant, costs half of that block's mine energy, and waits place_cooldown.
 ## The converter is a few boxes on the camera, lower right. The ribbon starts at the muzzle tip
 ## and ends on the camera center ray (the hit face, or a short miss distance).
+## A thin unshaded outline sits on the aimed face only, a few pixels proud of that face.
+
+const DevFlagsScript := preload("res://scripts/dev/dev_flags.gd")
 
 const REACH: float = 6.0
 const AIR_ID: int = 0
@@ -12,7 +15,11 @@ const PLACE_RIBBON_SEC := 0.18
 const MISS_RIBBON_DISTANCE := 2.0
 const _NO_CELL := Vector3i(2147483647, 2147483647, 2147483647)
 # Icon colors from item_icon._draw_converter. +X right, -Y down, -Z forward (muzzle).
-const _HAND_POS := Vector3(0.10, -0.028, -0.13)
+# Far enough down and right that the body only clips the bottom-right of a 75° view.
+const _HAND_POS := Vector3(0.28, -0.16, -0.12)
+const _FACE_PROUD := 0.02
+const _FACE_LINE := 0.02
+const _FACE_COLOR := Color(0.95, 0.98, 1.0, 1.0)
 const _COLOR_METAL := Color(0.7, 0.74, 0.76, 1)
 const _COLOR_BODY := Color(0.22, 0.24, 0.27, 1)
 const _COLOR_PLASMA := Color(0.4, 0.86, 1.0, 1)
@@ -28,6 +35,10 @@ var _ribbon_mat: StandardMaterial3D
 var _ribbon_until: float = 0.0
 var _converter: Node3D
 var _muzzle_tip: Marker3D
+var _face: MeshInstance3D
+var _face_mesh: ImmediateMesh
+var _face_mat: StandardMaterial3D
+var _converter_loop_on := false
 
 
 func _physics_process(delta: float) -> void:
@@ -42,37 +53,45 @@ func _physics_process(delta: float) -> void:
 	var player := _player()
 	var camera := _camera_of(player) if player != null else null
 	_sync_converter(camera)
-	if player == null or _controls_blocked(player):
+	if player == null or camera == null or _controls_blocked(player):
 		_clear_mine_progress()
 		_ribbon_until = 0.0
+		_hide_ribbon()
+		_hide_face_outline()
+		_set_converter_loop(false)
+		return
+
+	var tool := _voxel_tool()
+	var hit: VoxelRaycastResult = null
+	if tool != null:
+		var center := _viewport_center(camera)
+		var origin := camera.project_ray_origin(center)
+		var direction := camera.project_ray_normal(center)
+		hit = tool.raycast(origin, direction, REACH)
+	if hit == null:
+		_hide_face_outline()
+	else:
+		_show_face_outline(hit)
+
+	var using_item := mining and _use_hotbar_item_instead_of_mining()
+	# Loop while the equipped converter is held and the mine button is down.
+	_set_converter_loop(mining and _converter_in_hand() and not using_item)
+	if using_item:
+		_clear_mine_progress()
 		_hide_ribbon()
 		return
 
 	var placing := Input.is_action_pressed(&"place")
-	if mining and _use_hotbar_item_instead_of_mining():
-		_clear_mine_progress()
-		_hide_ribbon()
-		return
 	if not mining and not placing:
 		_finish_ribbon(now)
 		return
 
 	var multiplier := _tool_multiplier()
-	if multiplier <= 0.0:
+	if multiplier <= 0.0 or tool == null:
 		_clear_mine_progress()
 		_finish_ribbon(now)
 		return
 
-	var tool := _voxel_tool()
-	if camera == null or tool == null:
-		_clear_mine_progress()
-		_finish_ribbon(now)
-		return
-
-	var center := _viewport_center(camera)
-	var origin := camera.project_ray_origin(center)
-	var direction := camera.project_ray_normal(center)
-	var hit: VoxelRaycastResult = tool.raycast(origin, direction, REACH)
 	if hit == null:
 		if mining:
 			_clear_mine_progress()
@@ -119,7 +138,11 @@ func _advance_mine(tool: VoxelTool, hit: VoxelRaycastResult, delta: float, multi
 	if need <= 0.0:
 		_clear_mine_progress()
 		return false
-	_mine_progress += delta
+	# Instant mine still spends energy and still refuses a full backpack.
+	if DevFlagsScript.instant_mine:
+		_mine_progress = need
+	else:
+		_mine_progress += delta
 	if _mine_progress >= need:
 		_mine_progress = need
 		if _finish_mine(tool, hit, id):
@@ -172,6 +195,7 @@ func _place(tool: VoxelTool, hit: VoxelRaycastResult, player: CharacterBody3D) -
 		inventory.call(&"add", selected, 1)
 		return false
 	SoundBoard.play_place()
+	SoundBoard.play_converter_blip()
 	var events := get_node_or_null(^"/root/GameEvents")
 	if events != null and events.has_signal(&"block_placed"):
 		events.emit_signal(&"block_placed", selected)
@@ -411,12 +435,100 @@ func _hide_ribbon() -> void:
 		_ribbon.visible = false
 
 
+func _set_converter_loop(active: bool) -> void:
+	if active == _converter_loop_on:
+		return
+	_converter_loop_on = active
+	SoundBoard.set_converter_loop(active)
+
+
+func _hide_face_outline() -> void:
+	if _face != null and is_instance_valid(_face):
+		_face.visible = false
+
+
+func _show_face_outline(hit: VoxelRaycastResult) -> void:
+	var step := hit.position - hit.previous_position
+	var normal := Vector3.ZERO
+	if step.x != 0 and step.y == 0 and step.z == 0:
+		normal.x = -signf(float(step.x))
+	elif step.y != 0 and step.x == 0 and step.z == 0:
+		normal.y = -signf(float(step.y))
+	elif step.z != 0 and step.x == 0 and step.y == 0:
+		normal.z = -signf(float(step.z))
+	else:
+		_hide_face_outline()
+		return
+	_ensure_face_outline()
+	# Cell origin, axis-aligned, so the frame stays on the voxel face as the hit moves.
+	_face.global_transform = Transform3D(Basis.IDENTITY, Vector3(hit.position))
+	_draw_face_frame(normal)
+	_face.visible = true
+
+
+func _ensure_face_outline() -> void:
+	if _face != null and is_instance_valid(_face):
+		return
+	_face_mesh = ImmediateMesh.new()
+	_face_mat = StandardMaterial3D.new()
+	_face_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_face_mat.albedo_color = _FACE_COLOR
+	_face_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_face_mat.render_priority = 2
+	_face = MeshInstance3D.new()
+	_face.name = "AimedFace"
+	_face.mesh = _face_mesh
+	_face.material_override = _face_mat
+	_face.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_face.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	_face.extra_cull_margin = 2.0
+	var parent := get_tree().current_scene
+	if parent == null:
+		parent = self
+	parent.add_child(_face)
+
+
+func _draw_face_frame(normal: Vector3) -> void:
+	var center := Vector3(0.5, 0.5, 0.5) + normal * (0.5 + _FACE_PROUD)
+	var tangent := Vector3.UP.cross(normal)
+	if tangent.length_squared() < 0.0001:
+		tangent = Vector3.RIGHT.cross(normal)
+	tangent = tangent.normalized()
+	var bitangent := normal.cross(tangent).normalized()
+	var outer: Array[Vector3] = [
+		center - tangent * 0.5 - bitangent * 0.5,
+		center + tangent * 0.5 - bitangent * 0.5,
+		center + tangent * 0.5 + bitangent * 0.5,
+		center - tangent * 0.5 + bitangent * 0.5,
+	]
+	var inset: Array[Vector3] = []
+	for corner in outer:
+		var toward := center - corner
+		toward -= normal * toward.dot(normal)
+		if toward.length_squared() < 0.000001:
+			inset.append(corner)
+		else:
+			inset.append(corner + toward.normalized() * _FACE_LINE)
+	_face_mesh.clear_surfaces()
+	_face_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES, _face_mat)
+	for i in 4:
+		var j := (i + 1) % 4
+		_face_mesh.surface_add_vertex(outer[i])
+		_face_mesh.surface_add_vertex(outer[j])
+		_face_mesh.surface_add_vertex(inset[j])
+		_face_mesh.surface_add_vertex(outer[i])
+		_face_mesh.surface_add_vertex(inset[j])
+		_face_mesh.surface_add_vertex(inset[i])
+	_face_mesh.surface_end()
+
+
 func _sync_converter(camera: Camera3D) -> void:
 	if camera == null:
 		if _converter != null and is_instance_valid(_converter):
 			_converter.visible = false
 		return
 	_ensure_converter(camera)
+	_converter.position = _HAND_POS
 	_converter.visible = _converter_in_hand()
 
 

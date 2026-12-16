@@ -5,9 +5,8 @@
 # Imported files
 *.import
 
-# Addons. Voxel Tools stays a local download. godot-sqlite is the session cache binding.
-addons/*
-!addons/godot-sqlite/
+# Addons. Voxel Tools and godot-sqlite are local downloads.
+addons/
 
 # Export presets and builds
 export_presets.cfg
@@ -31,9 +30,8 @@ desktop.ini
 *.tmp
 *.log
 
-# Session world cache. Keep the folder, ignore the database.
-temp/*
-!temp/.gitkeep
+# Session world cache. The game creates this folder.
+temp/
 
 # Draw.io / diagrams.net backup files that are unnecessary to push to the repo
 *.bkp

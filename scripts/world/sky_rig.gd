@@ -23,6 +23,18 @@ var _sun_disc: MeshInstance3D
 var _giant_light: DirectionalLight3D
 var _giant: MeshInstance3D
 var _world_env: WorldEnvironment
+## Index 0 is the sun, 1 is the gas giant. Fraction is the eased share of configured energy.
+const _LAMP_SUN := 0
+const _LAMP_GIANT := 1
+## Below this many degrees per second the set window falls back to 2°.
+const _MIN_SET_SPEED := 0.05
+var _lamp_fraction: Array[float] = [0.0, 0.0]
+var _lamp_prev_elev: Array[float] = [0.0, 0.0]
+## Degrees of travel mapped onto the sunset fade. 2° until a real rate is measured.
+var _lamp_window: Array[float] = [2.0, 2.0]
+var _lamp_have_prev: Array[bool] = [false, false]
+## True after this ascent has reached full energy. Sunset uses the elevation map only then.
+var _lamp_full: Array[bool] = [false, false]
 
 func _ready() -> void:
 	add_to_group(&"sky_rig")
@@ -31,13 +43,13 @@ func _ready() -> void:
 	_build_gas_giant()
 	_build_stars()
 	_elapsed = 0.0
-	_apply_bodies()
+	_apply_bodies(0.0)
 	_update_ambient_from_shelter()
 	_was_day = is_day()
 
 func _process(delta: float) -> void:
 	_elapsed = fposmod(_elapsed + delta, _clock_cycle)
-	_apply_bodies()
+	_apply_bodies(delta)
 	_update_ambient_from_shelter()
 	var day_now := is_day()
 	if day_now == _was_day:
@@ -66,7 +78,9 @@ func _build_sun() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.name = "Sun"
 	sun.light_color = Color(1.0, 0.94, 0.82)
-	sun.light_energy = Balance.sun_light_energy
+	sun.light_energy = 0.0
+	sun.shadow_enabled = false
+	sun.visible = false
 	add_child(sun)
 	_sun = sun
 
@@ -95,7 +109,9 @@ func _build_gas_giant() -> void:
 	var light := DirectionalLight3D.new()
 	light.name = "GasGiantLight"
 	light.light_color = _balance_color(&"giant_light_color", Color(0.16, 0.34, 0.24, 1.0))
-	light.light_energy = Balance.giant_light_energy
+	light.light_energy = 0.0
+	light.shadow_enabled = false
+	light.visible = false
 	add_child(light)
 	_giant_light = light
 
@@ -122,7 +138,7 @@ func _build_stars() -> void:
 	add_child(world_env)
 	_world_env = world_env
 
-func _apply_bodies() -> void:
+func _apply_bodies(delta: float) -> void:
 	var day_length := maxf(Balance.day_length, 0.001)
 	var sun_angle := deg_to_rad(Balance.sun_start_elevation) + TAU * (_elapsed / day_length)
 	# Eastern horizon is +X. Negative elevation sits just under that horizon.
@@ -134,8 +150,8 @@ func _apply_bodies() -> void:
 	_sun_disc.global_position = _draw_position(camera, _sun_dir)
 	_giant.global_position = _draw_position(camera, giant_dir)
 
-	_drive_visible_light(_sun, _sun_disc.global_position, _sun_dir, Balance.sun_light_energy, camera)
-	_drive_visible_light(_giant_light, _giant.global_position, giant_dir, Balance.giant_light_energy, camera)
+	_drive_visible_light(_sun, _sun_disc.global_position, _sun_dir, Balance.sun_light_energy, camera, _LAMP_SUN, delta)
+	_drive_visible_light(_giant_light, _giant.global_position, giant_dir, Balance.giant_light_energy, camera, _LAMP_GIANT, delta)
 
 func _draw_position(camera: Camera3D, orbital_dir: Vector3) -> Vector3:
 	var direction := orbital_dir
@@ -147,47 +163,118 @@ func _draw_position(camera: Camera3D, orbital_dir: Vector3) -> Vector3:
 		return direction * BODY_DRAW_DISTANCE
 	return camera.global_position + direction * BODY_DRAW_DISTANCE
 
-func _drive_visible_light(light: DirectionalLight3D, disc_global: Vector3, orbital_dir: Vector3, full_energy: float, camera: Camera3D) -> float:
+func _drive_visible_light(light: DirectionalLight3D, disc_global: Vector3, orbital_dir: Vector3, full_energy: float, camera: Camera3D, body_index: int, delta: float) -> void:
 	# Aim stays on the orbital ray (the camera-to-disc ray). The noon basis guard uses that aim.
-	# The lamp gate does not. Exposure, heat, and radiation keep using orbital elevation.
+	# Exposure, heat, and radiation keep using orbital elevation, not this lamp fraction.
 	var aim := orbital_dir
 	if camera != null:
 		aim = disc_global - camera.global_position
-	# Above the local ground line: full Balance energy and a shadow. On that line or below: hidden.
-	var up := _surface_to_disc_up(disc_global)
-	var gain := 0.0
-	if up > 0.0:
-		gain = 1.0
-	# A zero-energy directional lamp can still cast. Hide it until the disc clears the ground.
-	light.visible = gain > 0.0
-	_drive_light(light, aim, full_energy, gain)
-	light.shadow_enabled = gain > 0.0
-	return up
+	var elev := _surface_elevation_degrees(disc_global)
+	var fraction := 0.0
+	if not is_nan(elev):
+		fraction = _fade_lamp(body_index, elev, delta)
+	# Energy is always the configured value times the fade. A zero-energy lamp can still cast.
+	_drive_light(light, aim, full_energy, fraction)
+	var energy := light.light_energy
+	light.visible = energy > 0.0
+	light.shadow_enabled = energy > 0.0
 
 
-## World-up component of the direction from the terrain surface under the player body to the disc.
-## The surface point is (player.x, surface_height, player.z). Positive means the body is up.
-## Zero when the player or the generator surface cannot be read, which keeps the lamp off.
-func _surface_to_disc_up(disc_global: Vector3) -> float:
+## Degrees above the horizontal plane through the terrain surface under the player.
+## The surface point is (player.x, surface_height, player.z). NAN when that point cannot be read.
+func _surface_elevation_degrees(disc_global: Vector3) -> float:
 	var tree := get_tree()
 	if tree == null:
-		return 0.0
+		return NAN
 	var player := tree.get_first_node_in_group(&"player") as Node3D
 	if player == null:
-		return 0.0
+		return NAN
 	var terrain := tree.get_first_node_in_group(&"voxel_terrain") as Node3D
 	if terrain == null or not terrain.has_method(&"get_generator"):
-		return 0.0
+		return NAN
 	var generator: Variant = terrain.call(&"get_generator")
 	if not (generator is Object):
-		return 0.0
+		return NAN
 	var generator_object := generator as Object
 	if not generator_object.has_method(&"surface_height"):
-		return 0.0
+		return NAN
 	var local := terrain.to_local(player.global_position)
 	var height := float(generator_object.call(&"surface_height", floori(local.x), floori(local.z)))
 	var surface := Vector3(player.global_position.x, height, player.global_position.z)
-	return disc_global.y - surface.y
+	var delta := disc_global - surface
+	if delta.length_squared() < 0.000001:
+		return 0.0
+	return rad_to_deg(asin(clampf(delta.normalized().y, -1.0, 1.0)))
+
+
+## Rise: hold at 0 until horizon_rise_margin_deg, then ease toward 1 over horizon_light_fade_sec.
+## Dropping back below that margin before full energy eases toward 0.
+## Set: once full, the last (angular speed * fade seconds) degrees before the surface line map onto 1..0.
+## At or below that line the fraction is 0. A reversal eases back along the same curve.
+func _fade_lamp(index: int, elev: float, delta: float) -> float:
+	var fade_sec := maxf(_balance_float(&"horizon_light_fade_sec", 2.0), 0.001)
+	var rise_margin := _balance_float(&"horizon_rise_margin_deg", 2.0)
+	if not _lamp_have_prev[index]:
+		var fraction := 0.0
+		var full := false
+		if elev >= rise_margin:
+			fraction = 1.0
+			full = true
+		_lamp_fraction[index] = fraction
+		_lamp_full[index] = full
+		_lamp_prev_elev[index] = elev
+		_lamp_have_prev[index] = true
+		return fraction
+	if delta <= 0.0:
+		_lamp_prev_elev[index] = elev
+		return _lamp_fraction[index]
+	var prev := _lamp_prev_elev[index]
+	var rising := elev >= prev
+	var speed := absf(elev - prev) / delta
+	if speed >= _MIN_SET_SPEED:
+		_lamp_window[index] = speed * fade_sec
+	var window := maxf(_lamp_window[index], 0.0001)
+	var step := delta / fade_sec
+	var fraction := _step_lamp(index, _lamp_fraction[index], elev, rising, window, rise_margin, step)
+	_lamp_prev_elev[index] = elev
+	_lamp_fraction[index] = fraction
+	return fraction
+
+
+func _step_lamp(index: int, fraction: float, elev: float, rising: bool, window: float, rise_margin: float, step: float) -> float:
+	if elev <= 0.0:
+		_lamp_full[index] = false
+		return 0.0
+	if _lamp_full[index]:
+		if not rising:
+			return _follow_set(fraction, elev, window, step)
+		if elev >= rise_margin:
+			return move_toward(fraction, 1.0, step)
+		return move_toward(fraction, _mapped_set_fraction(elev, window), step)
+	# Still on the way up. Below the rise margin the lamp stays dark, or eases back if it reversed.
+	if elev < rise_margin or (not rising and elev < window):
+		return move_toward(fraction, 0.0, step)
+	fraction = move_toward(fraction, 1.0, step)
+	if fraction >= 1.0 - 0.0001:
+		_lamp_full[index] = true
+		fraction = 1.0
+	return fraction
+
+
+func _follow_set(fraction: float, elev: float, window: float, step: float) -> float:
+	var mapped := _mapped_set_fraction(elev, window)
+	# A steady set moves this map by about one fade step per frame. Ease anything larger so a reversal cannot pop.
+	if absf(mapped - fraction) <= maxf(step, 0.0001) * 1.5:
+		return mapped
+	return move_toward(fraction, mapped, step)
+
+
+func _mapped_set_fraction(elev: float, window: float) -> float:
+	if elev <= 0.0:
+		return 0.0
+	if window <= 0.000001:
+		return 1.0
+	return clampf(elev / window, 0.0, 1.0)
 
 func _drive_light(light: DirectionalLight3D, direction: Vector3, full_energy: float, gain: float) -> void:
 	_orient_light(light, direction)

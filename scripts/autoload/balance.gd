@@ -52,6 +52,10 @@ var giant_disc_color := Color(0.10, 0.28, 0.18, 1.0)
 var giant_light_color := Color(0.16, 0.34, 0.24, 1.0)
 var ambient_energy := 0.03
 var horizon_light_margin_deg := 0.0
+## Degrees a body must climb above the local surface before its lamp starts fading in.
+var horizon_rise_margin_deg := 2.0
+## Seconds to ease a directional lamp between 0 and its configured energy.
+var horizon_light_fade_sec := 2.0
 
 var gravity := 5.0
 var jump_speed := 4.8
@@ -130,7 +134,7 @@ var helmet_beam_wide := 1.55
 var ambient_cave_energy := 0.0
 
 var bed_volume := 0.50
-var bed_sheltered_volume := 0.0
+var bed_sheltered_volume := 0.12
 var one_shot_volume := 0.45
 
 
@@ -189,6 +193,8 @@ func _ready() -> void:
 	giant_light_color = _color(cfg, "time", "giant_light_color", giant_light_color)
 	ambient_energy = _f(cfg, "time", "ambient_energy", ambient_energy)
 	horizon_light_margin_deg = _f(cfg, "time", "horizon_light_margin_deg", horizon_light_margin_deg)
+	horizon_rise_margin_deg = _f(cfg, "time", "horizon_rise_margin_deg", horizon_rise_margin_deg)
+	horizon_light_fade_sec = _f(cfg, "time", "horizon_light_fade_sec", horizon_light_fade_sec)
 
 	gravity = _f(cfg, "player", "gravity", gravity)
 	jump_speed = _f(cfg, "player", "jump_speed", jump_speed)

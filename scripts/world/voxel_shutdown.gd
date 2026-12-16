@@ -17,11 +17,12 @@ const _STATS_METHODS: Array[StringName] = [
 ]
 
 
-static func prepare_and_wait(tree: SceneTree) -> void:
+static func prepare_and_wait(tree: SceneTree, discard_session: bool = true) -> void:
 	await _wait_until_idle(tree)
-	# Quit, quit-to-menu, and death reload reach this after the drain above.
-	# The session database does not survive into the next run.
-	_SessionCache.discard_session()
+	# Quit and quit-to-menu reach this after the drain above.
+	# Death respawn does not call this, so the session database stays.
+	if discard_session:
+		_SessionCache.discard_session()
 
 
 static func _wait_until_idle(tree: SceneTree) -> void:

@@ -25,16 +25,20 @@ const PAGE_TO_CRAFT := "Crafting  " + ARROW_RIGHT
 const PAGE_TO_INVENTORY := ARROW_LEFT + "  Inventory"
 const GRID_COLUMNS := 6
 const CELL_SIZE := 48
-const QUEUE_CELL := 28
+const QUEUE_CELL := 52
 const EQUIP_LABELS: PackedStringArray = ["Suit", "Converter", "Upgrade", "Upgrade", "Upgrade"]
 const TOOLTIP_DELAY_SEC := 0.4
 ## Fixed wheel step. Marked handled even when the scroll bar cannot move.
 const INVENTORY_SCROLL_STEP := 48
 const DEFAULT_BACKPACK_SLOTS := 24
 const DEFAULT_CRAFT_QUEUE_SLOTS := 8
+## Designed InventoryPanel anchors: 496 by 580. Cell size is taken from this, never from the live control.
+const INVENTORY_CARD_SIZE := Vector2(496.0, 580.0)
+const INVENTORY_CARD_TOP := -360.0
 ## Suit station recipes. Static for_station("suit") -> Array[Dictionary].
 const RecipesScript := preload("res://scripts/crafting/recipes.gd")
 const ItemIcon := preload("res://scripts/ui/item_icon.gd")
+const DevFlagsScript := preload("res://scripts/dev/dev_flags.gd")
 
 @onready var _crosshair: Control = $"%Crosshair"
 @onready var _health_bar: ProgressBar = $"%HealthBar"
@@ -140,9 +144,12 @@ var _tooltip_cell: Control
 var _use_popup: PanelContainer
 var _use_button: Button
 var _use_item_id := 0
-var _grid_layout_waiting := false
-## Set before the death reload so a second R cannot start another scene change.
-var _restarting := false
+var _inventory_cell_px := 0
+var _dev_panel: PanelContainer
+var _dev_instant: CheckButton
+var _dev_freeze: CheckButton
+var _dev_fly: CheckButton
+var _dev_open := false
 
 
 func _ready() -> void:
@@ -168,6 +175,8 @@ func _ready() -> void:
 	_prepare_arrow_font()
 	_prepare_craft_controls()
 	_prepare_use_popup()
+	_lock_inventory_card()
+	_build_dev_panel()
 	_connect_runtime()
 	var waits := 0
 	while (_stats == null or _inventory == null or _grox == null) and waits < 3:
@@ -194,6 +203,11 @@ func _input(event: InputEvent) -> void:
 		else:
 			_set_paused(not _paused)
 		_handle_input()
+		return
+	if _is_dev_key(event):
+		if not _dead and not _quitting:
+			_set_dev_open(not _dev_open)
+			_handle_input()
 		return
 	# Runs before GUI and before Inventory._unhandled_input. Swallowing here keeps the
 	# wheel off the hotbar and off craft SpinBoxes, including at the scroll limits.
@@ -284,20 +298,10 @@ func _spin_line_has_focus() -> bool:
 
 
 func _restart_world() -> void:
-	if _quitting or _restarting:
+	if _quitting:
 		return
-	_restarting = true
-	var tree := get_tree()
-	if tree == null:
-		return
-	# process_frame does not tick while the tree is paused, so the drain would never return.
-	_paused = false
-	_pause_overlay.visible = false
-	tree.paused = false
-	await _await_voxel_shutdown(tree)
-	if not is_inside_tree():
-		return
-	tree.change_scene_to_file("res://scenes/restart.tscn")
+	# Same world, same terrain, same bags. Do not drain voxels or delete the session database.
+	_respawn_player()
 
 
 func _handle_input() -> void:
@@ -747,7 +751,6 @@ func _set_inventory_open(open: bool) -> void:
 	var opening := open and not _inventory_open
 	_inventory_open = open
 	_inventory_panel.visible = open
-	_crosshair.visible = not open
 	_hotbar.z_index = 2 if open else 0
 	if not open:
 		_hovered_material_id = 0
@@ -760,7 +763,7 @@ func _set_inventory_open(open: bool) -> void:
 		if opening:
 			_crafting_page = false
 		_refresh_open_page()
-	_set_player_input_locked(open)
+	_apply_look_lock()
 
 
 func _refresh_open_page() -> void:
@@ -794,9 +797,11 @@ func _apply_page_chrome() -> void:
 	_page_button.text = PAGE_TO_INVENTORY if _crafting_page else PAGE_TO_CRAFT
 	_page_button.mouse_filter = Control.MOUSE_FILTER_STOP
 	_inventory_hint.visible = not _crafting_page
+	_suit_label.visible = not _crafting_page
 	_set_craft_chrome_visible(_crafting_page)
 	_inventory_title.text = "CRAFTING" if _crafting_page else "INVENTORY"
 	_inventory_list.add_theme_constant_override("separation", 10 if _crafting_page else 6)
+	_lock_inventory_card()
 	_sync_detail_panel()
 
 
@@ -811,23 +816,36 @@ func _prepare_craft_controls() -> void:
 	_craft_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_craft_status.clip_text = true
 	_craft_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_craft_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_craft_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_craft_status.custom_minimum_size = Vector2.ZERO
+	# Autowrap keeps a long recipe title from reporting the full string as minimum width.
+	_craft_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_craft_status.max_lines_visible = 1
+	_place_craft_status_in_suit_spot()
 	_set_craft_chrome_visible(false)
 	_inventory_hint.visible = true
+	_suit_label.visible = true
+
+
+func _place_craft_status_in_suit_spot() -> void:
+	var box := _suit_label.get_parent()
+	if box == null or _craft_status == null:
+		return
+	if _craft_status.get_parent() != box:
+		_craft_status.reparent(box)
+	box.move_child(_craft_status, _suit_label.get_index() + 1)
 
 
 func _set_craft_chrome_visible(show: bool) -> void:
-	if _craft_status == null:
+	if _craft_status != null:
+		_craft_status.visible = show
+	if _craft_queue == null:
 		return
-	var row := _craft_status.get_parent()
-	if row != null and str(row.name) == "StatusRow":
+	_craft_queue.visible = show
+	var row := _craft_queue.get_parent() as CanvasItem
+	if row != null and row != _craft_status:
 		row.visible = show
-		_craft_status.visible = true
-		if _craft_queue != null:
-			_craft_queue.visible = true
-		return
-	_craft_status.visible = show
-	if _craft_queue != null:
-		_craft_queue.visible = show
 
 
 func _suit_crafter() -> Node:
@@ -895,6 +913,7 @@ func _rebuild_craft_rows() -> void:
 		_inventory_list.add_child(empty)
 	_rebuilding_craft = false
 	_refresh_craft_queue()
+	_lock_inventory_card()
 
 
 func _capture_craft_counts() -> void:
@@ -938,6 +957,8 @@ func _add_craft_row(index: int, recipe: Dictionary) -> void:
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	title.clip_text = true
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title.max_lines_visible = 1
 	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	title.add_theme_color_override("font_color", COLOR_READOUT)
 	title.add_theme_font_size_override("font_size", 14)
@@ -1055,15 +1076,20 @@ func _refresh_craft_queue() -> void:
 	if _craft_queue == null:
 		return
 	var slot_count := _craft_queue_slot_count()
-	if _craft_cells.size() != slot_count or _craft_queue.get_child_count() != slot_count:
+	var row := _craft_queue.get_parent()
+	if row is BoxContainer:
+		(row as BoxContainer).alignment = BoxContainer.ALIGNMENT_CENTER
+	_craft_queue.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_craft_queue.columns = mini(maxi(slot_count, 1), 8)
+	_craft_queue.add_theme_constant_override("h_separation", 4)
+	_craft_queue.add_theme_constant_override("v_separation", 0)
+	var stale := _craft_cells.is_empty() or _craft_cells[0].custom_minimum_size.x != float(QUEUE_CELL)
+	if _craft_cells.size() != slot_count or _craft_queue.get_child_count() != slot_count or stale:
 		var old := _craft_queue.get_children()
 		for child in old:
 			_craft_queue.remove_child(child)
 			child.free()
 		_craft_cells.clear()
-		_craft_queue.columns = mini(maxi(slot_count, 1), 8)
-		_craft_queue.add_theme_constant_override("h_separation", 3)
-		_craft_queue.add_theme_constant_override("v_separation", 0)
 		for _i in slot_count:
 			var cell := _make_square(false, QUEUE_CELL)
 			_craft_queue.add_child(cell)
@@ -1110,20 +1136,8 @@ func _show_crafter_unavailable() -> void:
 
 func _fit_craft_status(status: String) -> void:
 	_craft_status.text = status
-	var font := _craft_status.get_theme_font("font")
-	if font == null:
-		return
-	var font_size := _craft_status.get_theme_font_size("font_size")
-	var text_w := font.get_string_size(status, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + 2.0
-	var width := text_w
-	var row := _craft_status.get_parent() as Control
-	if row != null and row.size.x > 32.0 and _craft_queue != null:
-		var queue_w := _craft_queue.get_combined_minimum_size().x
-		var sep := float(row.get_theme_constant("separation", "HBoxContainer"))
-		var room := row.size.x - queue_w - sep - 4.0
-		if room > 24.0:
-			width = minf(width, room)
-	_craft_status.custom_minimum_size = Vector2(maxf(width, 0.0), 0.0)
+	# Full width of the card, clipped. A long title must not grow the panel.
+	_craft_status.custom_minimum_size = Vector2.ZERO
 
 
 func _style_like_page_button(button: Button) -> void:
@@ -1245,40 +1259,34 @@ func _refresh_inventory_list() -> void:
 		_detail_id = 0
 	_mark_selected_cell()
 	_sync_detail_panel()
+	_lock_inventory_card()
 	call_deferred(&"_resync_hovered_inventory_row")
-	if _inventory_scroll != null and _inventory_scroll.size.y < 200.0 and not _grid_layout_waiting:
-		_grid_layout_waiting = true
-		call_deferred(&"_refresh_inventory_after_layout")
 
 
-func _refresh_inventory_after_layout() -> void:
-	if not is_inside_tree() or not _inventory_open or _crafting_page:
-		_grid_layout_waiting = false
+func _lock_inventory_card() -> void:
+	if _inventory_panel == null:
 		return
-	# Flag stays set so this pass cannot schedule another one.
-	_refresh_inventory_list()
-	_grid_layout_waiting = false
+	_inventory_panel.clip_contents = true
+	_inventory_panel.custom_minimum_size = INVENTORY_CARD_SIZE
+	_inventory_panel.offset_left = -INVENTORY_CARD_SIZE.x * 0.5
+	_inventory_panel.offset_right = INVENTORY_CARD_SIZE.x * 0.5
+	_inventory_panel.offset_top = INVENTORY_CARD_TOP
+	_inventory_panel.offset_bottom = INVENTORY_CARD_TOP + INVENTORY_CARD_SIZE.y
 
 
 func _backpack_cell_px() -> int:
-	var area := Vector2.ZERO
-	if _inventory_scroll != null:
-		area = _inventory_scroll.size
-	var fallback_w := 472.0
-	var fallback_h := 390.0
-	if _inventory_panel != null:
-		fallback_w = maxf(_inventory_panel.size.x - 24.0, fallback_w)
-		fallback_h = maxf(_inventory_panel.size.y - 176.0, fallback_h)
-	if area.x < 200.0:
-		area.x = fallback_w
-	if area.y < 200.0:
-		area.y = fallback_h
+	if _inventory_cell_px > 0:
+		return _inventory_cell_px
+	# Inner area of the locked card. Style margins are 12 and 12; the old height reserve was 176.
+	var inner_w := INVENTORY_CARD_SIZE.x - 24.0
+	var inner_h := INVENTORY_CARD_SIZE.y - 176.0
 	var sep := 4.0
-	var from_w := int((area.x - sep * float(GRID_COLUMNS - 1)) / float(GRID_COLUMNS))
+	var from_w := int((inner_w - sep * float(GRID_COLUMNS - 1)) / float(GRID_COLUMNS))
 	# One equipment row, its caption, the gap, and four backpack rows.
 	var chrome := 16.0 + 8.0 + sep * 3.0
-	var from_h := int((area.y - chrome) / 5.0)
-	return clampi(mini(from_w, from_h), 56, 84)
+	var from_h := int((inner_h - chrome) / 5.0)
+	_inventory_cell_px = clampi(mini(from_w, from_h), 56, 84)
+	return _inventory_cell_px
 
 
 func _make_equipment_row(cell_px: int) -> HBoxContainer:
@@ -1794,6 +1802,9 @@ func _on_player_died() -> void:
 	_sync_detail_panel()
 	_crosshair.visible = false
 	_hotbar.z_index = 0
+	_dev_open = false
+	if _dev_panel != null:
+		_dev_panel.visible = false
 	if _paused:
 		_paused = false
 		_pause_overlay.visible = false
@@ -1821,11 +1832,9 @@ func _set_paused(pause_on: bool) -> void:
 		_resume_button.grab_focus()
 		return
 	_inventory_panel.visible = _inventory_open
-	_crosshair.visible = not _inventory_open
 	_hotbar.z_index = 2 if _inventory_open else 0
 	_sync_detail_panel()
-	_set_player_input_locked(_inventory_open)
-	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if _inventory_open else Input.MOUSE_MODE_CAPTURED
+	_apply_look_lock()
 
 
 func _on_resume_pressed() -> void:
@@ -1871,3 +1880,131 @@ func _is_restart_key(event: InputEvent) -> bool:
 			return false
 		return key.keycode == KEY_R or key.physical_keycode == KEY_R
 	return false
+
+
+func _is_dev_key(event: InputEvent) -> bool:
+	if event is InputEventKey:
+		var key := event as InputEventKey
+		if not key.pressed or key.echo:
+			return false
+		return key.keycode == KEY_F1 or key.physical_keycode == KEY_F1
+	return false
+
+
+func _respawn_player() -> void:
+	var tree := get_tree()
+	if tree == null:
+		return
+	if _stats != null and _stats.has_method(&"restore_for_respawn"):
+		_stats.call(&"restore_for_respawn")
+	var player := tree.get_first_node_in_group(&"player")
+	if player == null or not player.has_method(&"respawn_at_world_spawn"):
+		return
+	player.call(&"respawn_at_world_spawn")
+	_dead = false
+	_paused = false
+	if _pause_overlay != null:
+		_pause_overlay.visible = false
+	tree.paused = false
+	_dev_open = false
+	if _dev_panel != null:
+		_dev_panel.visible = false
+	_death_overlay.visible = false
+	_inventory_open = false
+	if _inventory_panel != null:
+		_inventory_panel.visible = false
+	_hotbar.z_index = 0
+	_apply_look_lock()
+
+
+func _apply_look_lock() -> void:
+	if _dead or _paused:
+		return
+	var locked := _inventory_open or _dev_open
+	_crosshair.visible = not locked
+	_set_player_input_locked(locked)
+
+
+func _set_dev_open(open: bool) -> void:
+	_dev_open = open
+	if _dev_panel != null:
+		_dev_panel.visible = open
+	if open:
+		_sync_dev_checks()
+	if _paused or _dead:
+		return
+	_apply_look_lock()
+
+
+func _sync_dev_checks() -> void:
+	if _dev_instant != null:
+		_dev_instant.set_pressed_no_signal(DevFlagsScript.instant_mine)
+	if _dev_freeze != null:
+		_dev_freeze.set_pressed_no_signal(DevFlagsScript.freeze_stats)
+	if _dev_fly != null:
+		_dev_fly.set_pressed_no_signal(DevFlagsScript.fly)
+
+
+func _on_dev_instant_toggled(on: bool) -> void:
+	DevFlagsScript.instant_mine = on
+
+
+func _on_dev_freeze_toggled(on: bool) -> void:
+	DevFlagsScript.freeze_stats = on
+
+
+func _on_dev_fly_toggled(on: bool) -> void:
+	DevFlagsScript.fly = on
+
+
+func _build_dev_panel() -> void:
+	_dev_panel = PanelContainer.new()
+	_dev_panel.name = "DevPanel"
+	_dev_panel.visible = false
+	_dev_panel.z_index = 40
+	_dev_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_dev_panel.position = Vector2(16, 16)
+	var panel := StyleBoxFlat.new()
+	panel.bg_color = Color(0.05, 0.058, 0.068, 0.94)
+	panel.border_color = Color(0.42, 0.4, 0.34, 0.75)
+	panel.set_border_width_all(1)
+	panel.set_corner_radius_all(2)
+	panel.content_margin_left = 10.0
+	panel.content_margin_top = 8.0
+	panel.content_margin_right = 10.0
+	panel.content_margin_bottom = 8.0
+	_dev_panel.add_theme_stylebox_override("panel", panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 2)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_dev_panel.add_child(box)
+	var title := Label.new()
+	title.text = "Dev"
+	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_color_override("font_color", Color(0.9, 0.86, 0.74, 1))
+	title.add_theme_font_size_override("font_size", 16)
+	box.add_child(title)
+	_dev_instant = _make_dev_check("Instant mine")
+	_dev_freeze = _make_dev_check("Freeze stats")
+	_dev_fly = _make_dev_check("Fly")
+	box.add_child(_dev_instant)
+	box.add_child(_dev_freeze)
+	box.add_child(_dev_fly)
+	_dev_instant.toggled.connect(_on_dev_instant_toggled)
+	_dev_freeze.toggled.connect(_on_dev_freeze_toggled)
+	_dev_fly.toggled.connect(_on_dev_fly_toggled)
+	add_child(_dev_panel)
+
+
+func _make_dev_check(label: String) -> CheckButton:
+	var box := CheckButton.new()
+	box.text = label
+	box.focus_mode = Control.FOCUS_NONE
+	box.mouse_filter = Control.MOUSE_FILTER_STOP
+	box.add_theme_color_override("font_color", COLOR_READOUT)
+	box.add_theme_color_override("font_hover_color", COLOR_READOUT)
+	box.add_theme_color_override("font_pressed_color", COLOR_READOUT)
+	box.add_theme_color_override("font_hover_pressed_color", COLOR_READOUT)
+	box.add_theme_font_size_override("font_size", 14)
+	return box

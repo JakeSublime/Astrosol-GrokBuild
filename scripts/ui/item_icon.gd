@@ -3,6 +3,7 @@ extends RefCounted
 
 const SIZE := 32
 const RATION_FALLBACK := Color(0.64, 0.42, 0.26, 1)
+const _TerrainSetup := preload("res://scripts/world/terrain_setup.gd")
 
 static var _cache: Dictionary = {}
 static var _pictures: Dictionary = {}
@@ -33,6 +34,12 @@ static func texture_for(id: int) -> Texture2D:
 		_draw_converter(image)
 	elif _is_emergency_ration(id):
 		_draw_ration(image, _ration_color(id))
+	elif _is_world_block(id):
+		var src := _world_face_image(id)
+		if src == null:
+			_draw_cube(image, _ink(MaterialDB.color_of(id), Color(0.48, 0.5, 0.48, 1)))
+			return ImageTexture.create_from_image(image)
+		_draw_albedo_cube(image, src)
 	else:
 		_draw_cube(image, _ink(MaterialDB.color_of(id), Color(0.48, 0.5, 0.48, 1)))
 	var texture := ImageTexture.create_from_image(image)
@@ -125,6 +132,61 @@ static func _hline(image: Image, x0: int, x1: int, y: int, color: Color) -> void
 	var right := maxi(x0, x1)
 	for x in range(left, right + 1):
 		_px(image, x, y, color)
+
+
+static func _is_world_block(id: int) -> bool:
+	# Voxel models stop at bedrock. Later ids are carried items with their own pictures.
+	return id > MaterialDB.ID_AIR and id < MaterialDB.model_count()
+
+
+static func _world_face_image(id: int) -> Image:
+	var face: Texture2D = _TerrainSetup.face_texture(id)
+	if face == null:
+		return null
+	var src := face.get_image()
+	if src == null or src.is_empty():
+		return null
+	return src
+
+
+static func _albedo_texel(src: Image, u: float, v: float) -> Color:
+	var width := src.get_width()
+	var height := src.get_height()
+	if width <= 0 or height <= 0:
+		return Color(0.48, 0.5, 0.48, 1)
+	var x := clampi(int(round(clampf(u, 0.0, 1.0) * float(width - 1))), 0, width - 1)
+	var y := clampi(int(round(clampf(v, 0.0, 1.0) * float(height - 1))), 0, height - 1)
+	var color := src.get_pixel(x, y)
+	return Color(color.r, color.g, color.b, 1.0)
+
+
+static func _draw_albedo_cube(image: Image, src: Image) -> void:
+	var x0 := 6
+	var y0 := 12
+	var w := 14
+	var h := 14
+	var depth := 5
+	for z in range(1, depth + 1):
+		for x in w:
+			var texel := _albedo_texel(src, float(x) / float(w - 1), float(z) / float(depth))
+			var face := _mul(texel, 1.22)
+			if x == 0 or x == w - 1:
+				face = _mul(texel, 0.28)
+			_px(image, x0 + x + z, y0 - z, face)
+	for z in range(1, depth + 1):
+		for y in range(1, h):
+			var texel := _albedo_texel(src, float(z) / float(depth), float(y) / float(h - 1))
+			var face := _mul(texel, 0.5)
+			if y == h - 1:
+				face = _mul(texel, 0.28)
+			_px(image, x0 + w - 1 + z, y0 + y - z, face)
+	for y in h:
+		for x in w:
+			var texel := _albedo_texel(src, float(x) / float(w - 1), float(y) / float(h - 1))
+			var face := _mul(texel, 0.8)
+			if x == 0 or y == 0 or x == w - 1 or y == h - 1:
+				face = _mul(texel, 0.28)
+			_px(image, x0 + x, y0 + y, face)
 
 
 static func _draw_cube(image: Image, base: Color) -> void:
