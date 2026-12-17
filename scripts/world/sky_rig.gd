@@ -58,14 +58,26 @@ func _ready() -> void:
 	_was_day = is_day()
 
 func _process(delta: float) -> void:
-	_elapsed = fposmod(_elapsed + delta, _clock_cycle)
-	_apply_bodies(delta)
+	# World time stays at the start pose until the load gate opens. No catch-up.
+	var step := delta if _world_clock_running() else 0.0
+	if step > 0.0:
+		_elapsed = fposmod(_elapsed + step, _clock_cycle)
+	_apply_bodies(step)
 	_update_ambient_from_shelter()
+	if step <= 0.0:
+		return
 	var day_now := is_day()
 	if day_now == _was_day:
 		return
 	_was_day = day_now
 	_emit_day_night(day_now)
+
+
+func _world_clock_running() -> bool:
+	var player := _player_node()
+	if player == null or not player.has_method(&"is_world_ready"):
+		return false
+	return bool(player.call(&"is_world_ready"))
 
 func sun_elevation_degrees() -> float:
 	return _elevation_degrees(_sun_dir)

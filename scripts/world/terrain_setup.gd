@@ -20,11 +20,27 @@ var _terrain: VoxelTerrain
 var _viewer: VoxelViewer
 var _player: Node
 var _lod: Node
+var _spawn_xz := Vector2.ZERO
 var _full_view := 0
 var _spawn_unlocked := false
 var _load_gate_open := false
 var _autosave_wait := 0.0
 var _autosave_writing := false
+## Block origins in the start disk. Rebuilt when the viewer moves. Probes are cached.
+var _live_blocks: Array[Vector3i] = []
+var _live_meshed := {}
+var _live_probe := 0
+var _live_key := ""
+var _live_probes_left := 0
+var _live_probe_frame := -1
+## Spawn-ring block origins. Probed a few per frame until every one is meshed.
+var _ring_blocks: Array[Vector3i] = []
+var _ring_meshed := {}
+var _ring_probe := 0
+var _ring_key := ""
+## A few is_area_meshed calls per frame. The full box used to run on one frame.
+const _LIVE_PROBES_PER_FRAME := 8
+const _RING_PROBES_PER_FRAME := 4
 
 static var _face_textures: Dictionary = {}
 
@@ -34,7 +50,8 @@ const _LodTerrain := preload("res://scripts/world/lod_terrain.gd")
 const _SessionCache := preload("res://scripts/world/session_cache.gd")
 const _BLOCK_FACE_SHADER := preload("res://scripts/world/block_face.gdshader")
 
-## Spawn ring is meshed and the preload surface mesh is attached.
+## The 12-chunk start disk is on screen. Live blocks in that disk and in the
+## live reach are meshed, and the LOD cells in that disk are attached.
 signal load_gate_ready
 
 func _ready() -> void:
@@ -133,8 +150,8 @@ func _pace_autosave(delta: float) -> void:
 		_autosave_writing = false
 
 
-## Hold input until the spawn ring is meshed and the preload surface is attached,
-## then grow view_distance toward the play radius.
+## Grow view_distance toward the play radius after the spawn ring is meshed.
+## The load gate stays shut until the 12-chunk start disk is rendered.
 func _pace_spawn_view() -> void:
 	if _viewer == null:
 		return
@@ -151,23 +168,162 @@ func is_load_gate_ready() -> bool:
 	return _load_gate_open
 
 
+## Share of the 12-chunk start disk that is already on screen.
+## 0 before any of it is ready, 1 when that disk is rendered and the gate can open.
+func load_progress() -> float:
+	if _load_gate_open:
+		return 1.0
+	if _viewer == null or _terrain == null:
+		return 0.0
+	var done := 0
+	var total := 0
+	var live := _count_start_live()
+	done += live.x
+	total += live.y
+	var lod_counts := _lod_start_counts()
+	done += lod_counts.x
+	total += lod_counts.y
+	if total <= 0:
+		return 0.0
+	if done >= total:
+		return 1.0
+	return float(done) / float(total)
+
+
 func _try_open_load_gate() -> void:
 	if _load_gate_open or not _spawn_unlocked:
 		return
-	if not _lod_preload_ready():
+	if load_progress() < 1.0:
 		return
 	_load_gate_open = true
+	if _lod != null and is_instance_valid(_lod) and _lod.has_method(&"set_gate_open"):
+		_lod.call(&"set_gate_open")
 	if _player != null and is_instance_valid(_player) and _player.has_method(&"set_world_ready"):
 		_player.call(&"set_world_ready", true)
 	load_gate_ready.emit()
 
 
-func _lod_preload_ready() -> bool:
-	if _lod == null or not is_instance_valid(_lod):
-		return true
-	if _lod.has_method(&"is_preload_ready"):
-		return bool(_lod.call(&"is_preload_ready"))
-	return true
+func _start_disk_chunks() -> int:
+	if "lod_preload_chunks" in Balance:
+		return maxi(int(Balance.lod_preload_chunks), 0)
+	return 12
+
+
+## Live 16 m blocks whose centers sit in the start disk and in the full live reach.
+## x is how many of those are meshed. y is how many belong in the set.
+## The set is remembered. One frame asks is_area_meshed for a handful of blocks
+## that are already inside the viewer, and never while a LOD sample is running.
+func _count_start_live() -> Vector2i:
+	if _terrain == null or _viewer == null:
+		return Vector2i(0, 0)
+	if not _terrain.has_method(&"is_area_meshed"):
+		return Vector2i(0, 0)
+	_rebuild_live_blocks()
+	_probe_live_blocks()
+	var done := 0
+	for origin in _live_blocks:
+		if _live_meshed.has(origin):
+			done += 1
+	return Vector2i(done, _live_blocks.size())
+
+
+func _lod_is_sampling() -> bool:
+	if _lod == null or not is_instance_valid(_lod) or not _lod.is_inside_tree():
+		return false
+	if not _lod.has_method(&"is_sampling"):
+		return false
+	return bool(_lod.call(&"is_sampling"))
+
+
+func _rebuild_live_blocks() -> void:
+	var reach := float(_full_view)
+	if reach <= 0.0:
+		_live_blocks = []
+		_live_meshed = {}
+		_live_key = ""
+		return
+	var local := _terrain.to_local(_viewer.global_position)
+	var key := "%d,%d,%d,%d" % [
+		_voxel_to_block(floori(local.x)),
+		_voxel_to_block(floori(local.y)),
+		_voxel_to_block(floori(local.z)),
+		_full_view,
+	]
+	if key == _live_key:
+		return
+	var vertical := reach * float(_viewer.view_distance_vertical_ratio)
+	var disk := float(_start_disk_chunks() * MESH_BLOCK_SIZE)
+	var disk2 := disk * disk
+	var reach2 := reach * reach
+	var min_voxel := Vector3i(floori(local.x - reach), floori(local.y - vertical), floori(local.z - reach))
+	var max_voxel := Vector3i(floori(local.x + reach), floori(local.y + vertical), floori(local.z + reach))
+	var block_min := Vector3i(_voxel_to_block(min_voxel.x), _voxel_to_block(min_voxel.y), _voxel_to_block(min_voxel.z))
+	var block_max := Vector3i(_voxel_to_block(max_voxel.x), _voxel_to_block(max_voxel.y), _voxel_to_block(max_voxel.z))
+	var next: Array[Vector3i] = []
+	if block_max.x > block_min.x and block_max.y > block_min.y and block_max.z > block_min.z:
+		var half := float(MESH_BLOCK_SIZE) * 0.5
+		for bz in range(block_min.z, block_max.z):
+			for by in range(block_min.y, block_max.y):
+				for bx in range(block_min.x, block_max.x):
+					var origin := Vector3i(bx, by, bz) * MESH_BLOCK_SIZE
+					var mid := Vector3(origin) + Vector3(half, half, half)
+					var sx := mid.x - _spawn_xz.x
+					var sz := mid.z - _spawn_xz.y
+					if sx * sx + sz * sz > disk2:
+						continue
+					var lx := mid.x - local.x
+					var ly := mid.y - local.y
+					var lz := mid.z - local.z
+					if lx * lx + lz * lz > reach2:
+						continue
+					if absf(ly) > vertical:
+						continue
+					next.append(origin)
+	var keep := {}
+	for origin in next:
+		if _live_meshed.has(origin):
+			keep[origin] = true
+	_live_blocks = next
+	_live_meshed = keep
+	_live_probe = 0
+	_live_key = key
+
+
+func _probe_live_blocks() -> void:
+	var frame := Engine.get_process_frames()
+	if frame != _live_probe_frame:
+		_live_probe_frame = frame
+		_live_probes_left = _LIVE_PROBES_PER_FRAME
+	if _live_probes_left <= 0 or _live_blocks.is_empty():
+		return
+	if _lod_is_sampling():
+		return
+	var extent := Vector3(MESH_BLOCK_SIZE, MESH_BLOCK_SIZE, MESH_BLOCK_SIZE) - Vector3.ONE
+	var n := _live_blocks.size()
+	var attempts := 0
+	while _live_probes_left > 0 and attempts < n:
+		attempts += 1
+		var origin: Vector3i = _live_blocks[_live_probe % n]
+		_live_probe = (_live_probe + 1) % n
+		if _live_meshed.has(origin):
+			continue
+		if not _MoonGenerator.block_in_view_sphere(origin, MESH_BLOCK_SIZE):
+			continue
+		_live_probes_left -= 1
+		var area := AABB(Vector3(origin), extent)
+		if bool(_terrain.call(&"is_area_meshed", area)):
+			_live_meshed[origin] = true
+
+
+func _lod_start_counts() -> Vector2i:
+	if _lod == null or not is_instance_valid(_lod) or not _lod.is_inside_tree():
+		return Vector2i(0, 1)
+	if not _lod.has_method(&"start_disk_counts"):
+		return Vector2i(0, 1)
+	var counts: Variant = _lod.call(&"start_disk_counts")
+	if counts is Vector2i:
+		return counts
+	return Vector2i(0, 1)
 
 
 func _attach_lod(terrain: VoxelTerrain, generator: Object) -> void:
@@ -178,9 +334,10 @@ func _attach_lod(terrain: VoxelTerrain, generator: Object) -> void:
 	lod.name = &"LodTerrain"
 	var spawn := Vector2.ZERO
 	if _player is Node3D:
-		var at := (_player as Node3D).global_position
-		spawn = Vector2(at.x, at.z)
-	lod.configure(generator, spawn)
+		var local := terrain.to_local((_player as Node3D).global_position)
+		spawn = Vector2(local.x, local.z)
+	_spawn_xz = spawn
+	lod.configure(generator, spawn, terrain)
 	_lod = lod
 	# World is still entering the tree here, so a direct add_child is rejected.
 	world.add_child.call_deferred(lod)
@@ -188,8 +345,13 @@ func _attach_lod(terrain: VoxelTerrain, generator: Object) -> void:
 
 ## Blocks of the viewer box whose centers pass the play test (horizontal radius and vertical band).
 ## is_area_meshed does not generate. Diagonal corners and blocks outside that band are left out.
+## A few blocks per frame. The whole box used to wait on one frame.
 func _spawn_ring_ready() -> bool:
 	if _terrain == null or _viewer == null:
+		return false
+	# The 1 m sample holds the generator. is_area_meshed waits on that same
+	# terrain lock, so the frame never returns. Ask again once the sample is done.
+	if _lod_is_sampling():
 		return false
 	if _player == null or not is_instance_valid(_player):
 		return false
@@ -197,29 +359,69 @@ func _spawn_ring_ready() -> bool:
 		return false
 	if not _terrain.has_method(&"is_area_meshed"):
 		return false
+	_rebuild_ring_blocks()
+	_probe_ring_blocks()
+	if _ring_blocks.is_empty():
+		return false
+	for origin in _ring_blocks:
+		if not _ring_meshed.has(origin):
+			return false
+	return true
+
+
+func _rebuild_ring_blocks() -> void:
 	var local := _terrain.to_local(_viewer.global_position)
 	var reach := float(_viewer.view_distance)
 	var vertical := reach * float(_viewer.view_distance_vertical_ratio)
+	var key := "%d,%d,%d,%d" % [
+		_voxel_to_block(floori(local.x)),
+		_voxel_to_block(floori(local.y)),
+		_voxel_to_block(floori(local.z)),
+		int(reach),
+	]
+	if key == _ring_key:
+		return
 	var min_voxel := Vector3i(floori(local.x - reach), floori(local.y - vertical), floori(local.z - reach))
 	var max_voxel := Vector3i(floori(local.x + reach), floori(local.y + vertical), floori(local.z + reach))
 	var block_min := Vector3i(_voxel_to_block(min_voxel.x), _voxel_to_block(min_voxel.y), _voxel_to_block(min_voxel.z))
 	var block_max := Vector3i(_voxel_to_block(max_voxel.x), _voxel_to_block(max_voxel.y), _voxel_to_block(max_voxel.z))
-	if block_max.x <= block_min.x or block_max.y <= block_min.y or block_max.z <= block_min.z:
-		return false
+	var next: Array[Vector3i] = []
+	if block_max.x > block_min.x and block_max.y > block_min.y and block_max.z > block_min.z:
+		for bz in range(block_min.z, block_max.z):
+			for by in range(block_min.y, block_max.y):
+				for bx in range(block_min.x, block_max.x):
+					var origin := Vector3i(bx, by, bz) * MESH_BLOCK_SIZE
+					if not _MoonGenerator.block_in_view_sphere(origin, MESH_BLOCK_SIZE):
+						continue
+					next.append(origin)
+	var keep := {}
+	for origin in next:
+		if _ring_meshed.has(origin):
+			keep[origin] = true
+	_ring_blocks = next
+	_ring_meshed = keep
+	_ring_probe = 0
+	_ring_key = key
+
+
+func _probe_ring_blocks() -> void:
+	if _ring_blocks.is_empty():
+		return
 	# One voxel short of the next block, so the test does not require a neighbor that stays unloaded.
-	var block_extent := Vector3(MESH_BLOCK_SIZE, MESH_BLOCK_SIZE, MESH_BLOCK_SIZE) - Vector3.ONE
-	var inside := false
-	for bz in range(block_min.z, block_max.z):
-		for by in range(block_min.y, block_max.y):
-			for bx in range(block_min.x, block_max.x):
-				var origin := Vector3i(bx, by, bz) * MESH_BLOCK_SIZE
-				if not _MoonGenerator.block_in_view_sphere(origin, MESH_BLOCK_SIZE):
-					continue
-				inside = true
-				var area := AABB(Vector3(origin), block_extent)
-				if not bool(_terrain.call(&"is_area_meshed", area)):
-					return false
-	return inside
+	var extent := Vector3(MESH_BLOCK_SIZE, MESH_BLOCK_SIZE, MESH_BLOCK_SIZE) - Vector3.ONE
+	var n := _ring_blocks.size()
+	var probes := _RING_PROBES_PER_FRAME
+	var attempts := 0
+	while probes > 0 and attempts < n:
+		attempts += 1
+		var origin: Vector3i = _ring_blocks[_ring_probe % n]
+		_ring_probe = (_ring_probe + 1) % n
+		if _ring_meshed.has(origin):
+			continue
+		probes -= 1
+		var area := AABB(Vector3(origin), extent)
+		if bool(_terrain.call(&"is_area_meshed", area)):
+			_ring_meshed[origin] = true
 
 
 func _voxel_to_block(voxel: int) -> int:

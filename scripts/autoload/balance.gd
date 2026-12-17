@@ -70,10 +70,10 @@ var cave_cavern_height_min := 3
 var cave_cavern_height_max := 12
 var cave_cavern_open_chance := 0.25
 var chunk_sphere_radius := 192
-var lod_preload_chunks := 48
-var lod_generate_chunks := 32
-var lod_shadow_chunks := 32
-var lod_max_chunks := 96
+var lod_preload_chunks := 12
+var lod_generate_chunks := 48
+var lod_shadow_chunks := 24
+var lod_max_chunks := 48
 ## Each entry is {id, min_depth, max_depth, points:PackedVector2Array}. points.x is depth, points.y is percent.
 var ore_curves: Array = []
 

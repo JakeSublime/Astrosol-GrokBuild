@@ -165,6 +165,8 @@ var _sky_has_clock := false
 var _player: Node
 var _interactor: Node
 var _loading_overlay: Control
+var _load_bar: ProgressBar
+var _load_setup: Node
 
 
 func _ready() -> void:
@@ -458,6 +460,7 @@ func _sync_already_dead() -> void:
 
 
 func _process(_delta: float) -> void:
+	_refresh_load_bar()
 	var fps_text := str(Engine.get_frames_per_second())
 	if _fps_label.text != fps_text:
 		_fps_label.text = fps_text
@@ -2119,39 +2122,91 @@ func _build_loading_overlay() -> void:
 		return
 	var dim := ColorRect.new()
 	dim.name = "LoadingWorld"
-	dim.color = Color(0.02, 0.022, 0.028, 0.72)
+	# Opaque so the world stays hidden. This control does not pause the tree.
+	dim.color = Color(0.02, 0.022, 0.028, 1.0)
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	dim.focus_mode = Control.FOCUS_NONE
 	dim.z_index = 80
+	var column := VBoxContainer.new()
+	column.name = "LoadingColumn"
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.focus_mode = Control.FOCUS_NONE
+	column.set_anchors_preset(Control.PRESET_CENTER)
+	column.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	column.grow_vertical = Control.GROW_DIRECTION_BOTH
+	column.alignment = BoxContainer.ALIGNMENT_CENTER
+	column.add_theme_constant_override("separation", 10)
+	column.custom_minimum_size = Vector2(280, 0)
+	column.offset_left = -140.0
+	column.offset_top = -28.0
+	column.offset_right = 140.0
+	column.offset_bottom = 28.0
 	var label := Label.new()
 	label.text = "Loading world"
-	label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.focus_mode = Control.FOCUS_NONE
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	label.add_theme_color_override("font_color", COLOR_READOUT)
-	label.add_theme_font_size_override("font_size", 28)
-	dim.add_child(label)
+	label.add_theme_font_size_override("font_size", 18)
+	column.add_child(label)
+	var bar := ProgressBar.new()
+	bar.name = "LoadBar"
+	bar.min_value = 0.0
+	bar.max_value = 1.0
+	bar.value = 0.0
+	bar.show_percentage = false
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bar.focus_mode = Control.FOCUS_NONE
+	bar.custom_minimum_size = Vector2(280, 12)
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color(0.12, 0.13, 0.15, 1.0)
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = COLOR_READOUT
+	bar.add_theme_stylebox_override("background", track)
+	bar.add_theme_stylebox_override("fill", fill)
+	column.add_child(bar)
+	_load_bar = bar
+	dim.add_child(column)
 	_loading_overlay = dim
 	add_child(dim)
 
 
 func _connect_load_gate() -> void:
-	var tree := get_tree()
-	if tree == null:
-		return
-	var terrain := tree.get_first_node_in_group(&"voxel_terrain")
-	if terrain == null:
-		return
-	var setup := terrain.get_node_or_null(^"TerrainSetup")
+	var setup := _terrain_setup()
 	if setup == null or not setup.has_signal(&"load_gate_ready"):
 		return
 	if not setup.is_connected(&"load_gate_ready", _on_load_gate_ready):
 		setup.connect(&"load_gate_ready", _on_load_gate_ready)
 	if setup.has_method(&"is_load_gate_ready") and bool(setup.call(&"is_load_gate_ready")):
 		_on_load_gate_ready()
+
+
+func _terrain_setup() -> Node:
+	if is_instance_valid(_load_setup):
+		return _load_setup
+	_load_setup = null
+	var tree := get_tree()
+	if tree == null:
+		return null
+	var terrain := tree.get_first_node_in_group(&"voxel_terrain")
+	if terrain == null:
+		return null
+	_load_setup = terrain.get_node_or_null(^"TerrainSetup")
+	return _load_setup
+
+
+func _refresh_load_bar() -> void:
+	if _loading_overlay == null or not _loading_overlay.visible:
+		return
+	# Keep trying until TerrainSetup exists. Nothing here waits, so --quit-after still counts frames.
+	_connect_load_gate()
+	if _load_bar == null:
+		return
+	var setup := _terrain_setup()
+	if setup == null or not setup.has_method(&"load_progress"):
+		return
+	_load_bar.value = clampf(float(setup.call(&"load_progress")), 0.0, 1.0)
 
 
 func _on_load_gate_ready() -> void:

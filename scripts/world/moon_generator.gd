@@ -52,6 +52,12 @@ static var _outstanding := 0
 ## Workers never touch SQLite. The set is the in-memory map, not the scene tree.
 static var _column_mutex := Mutex.new()
 static var _generated_columns := {}
+## Ids of threads inside a voxel fill. A LOD sample inlined onto one of those
+## threads must not take the cache lock or this column lock.
+static var _reenter_mutex := Mutex.new()
+static var _reenter_depth := {}
+static var _main_thread_id := 0
+static var _have_main_thread := false
 const _COLUMN_BLOCK := 16
 
 const _TAKE_SKIP := 0
@@ -126,12 +132,14 @@ var _cave_cavern_open_chance := 0.25
 
 
 func _init() -> void:
+	_remember_main_thread()
 	_copy_balance()
 
 
 ## Terrain setup passes the seed after Balance.world_seed is resolved. Workers only read it.
 ## The cache opens here, on the main thread, before this generator is attached to the terrain.
 func set_world_seed(world_seed: int) -> void:
+	_remember_main_thread()
 	shutting_down = false
 	_clear_view_state()
 	_world_seed = world_seed
@@ -147,6 +155,14 @@ func _get_used_channels_mask() -> int:
 
 
 func _generate_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> void:
+	if shutting_down:
+		return
+	_enter_fill()
+	_generate_block_work(out_buffer, origin_in_voxels, lod)
+	_leave_fill()
+
+
+func _generate_block_work(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> void:
 	if shutting_down:
 		return
 	if _restore_cached(out_buffer, origin_in_voxels, lod):
@@ -241,7 +257,16 @@ static func schedule_entered_blocks(terrain: VoxelTerrain, max_count: int) -> vo
 ## Pool thread. Same fill as a voxel request. Does not paste, does not touch the terrain node,
 ## and does not wait on the frame. The frame later pastes the copied bytes.
 func _fill_skipped_on_worker(origin: Vector3i, lod: int, block_size: int, key: Vector4i, epoch: int) -> void:
+	# add_task runs this on the gameplay thread when the pool is busy. A full
+	# block fill must not happen there, and this thread must not wait on LOD.
+	if _runs_on_main_thread():
+		if epoch == _epoch_now() and not shutting_down:
+			_restore_skipped({"key": key, "block_size": block_size})
+		_note_fill_done()
+		return
+	_enter_fill()
 	_run_skipped_fill(origin, lod, block_size, key, epoch)
+	_leave_fill()
 	_note_fill_done()
 
 
@@ -632,6 +657,10 @@ func sample_surface_column(x: int, z: int, cave_cache: Variant = null) -> int:
 	var cache: Dictionary = cave_cache if cave_cache is Dictionary else {}
 	var surface := surface_height(x, z)
 	surface = _lower_open_surface(x, z, surface, cache)
+	# A fill on this same thread already owns the cache and column locks.
+	# Skipping the dug walk leaves the seed surface and does not wait on that fill.
+	if _inside_fill():
+		return surface
 	return _lower_dug_shaft(x, z, surface, cache)
 
 
@@ -744,7 +773,8 @@ func _generated_voxel(x: int, y: int, z: int, origin: Vector3i, scratch: Diction
 	if buffer == null:
 		buffer = VoxelBuffer.new()
 		buffer.create(_COLUMN_BLOCK, _COLUMN_BLOCK, _COLUMN_BLOCK)
-		if _cache == null or not _cache.try_restore(buffer, origin, 0):
+		# Non-blocking. The voxel fill uses the blocking restore on this same cache.
+		if _cache == null or not _cache.has_method(&"try_restore_nowait") or not _cache.try_restore_nowait(buffer, origin, 0):
 			return -1
 		scratch[key] = buffer
 	return buffer.get_voxel(x - origin.x, y - origin.y, z - origin.z, VoxelBuffer.CHANNEL_TYPE)
@@ -765,10 +795,56 @@ static func _remember_generated_block(origin: Vector3i) -> void:
 
 
 static func _has_generated_block(origin: Vector3i) -> bool:
-	_column_mutex.lock()
+	# The fill takes this same lock when it remembers a column. Do not wait on it.
+	if not _column_mutex.try_lock():
+		return false
 	var found: bool = _generated_columns.has(origin)
 	_column_mutex.unlock()
 	return found
+
+
+static func _remember_main_thread() -> void:
+	_main_thread_id = int(OS.get_thread_caller_id())
+	_have_main_thread = true
+
+
+static func _runs_on_main_thread() -> bool:
+	var here := int(OS.get_thread_caller_id())
+	if _have_main_thread:
+		return here == _main_thread_id
+	return here == int(OS.get_main_thread_id())
+
+
+static func _enter_fill() -> void:
+	var id := int(OS.get_thread_caller_id())
+	_reenter_mutex.lock()
+	_reenter_depth[id] = int(_reenter_depth.get(id, 0)) + 1
+	_reenter_mutex.unlock()
+
+
+static func _leave_fill() -> void:
+	var id := int(OS.get_thread_caller_id())
+	_reenter_mutex.lock()
+	var depth := int(_reenter_depth.get(id, 1)) - 1
+	if depth <= 0:
+		_reenter_depth.erase(id)
+	else:
+		_reenter_depth[id] = depth
+	_reenter_mutex.unlock()
+
+
+static func _inside_fill() -> bool:
+	var id := int(OS.get_thread_caller_id())
+	_reenter_mutex.lock()
+	var depth := int(_reenter_depth.get(id, 0))
+	_reenter_mutex.unlock()
+	return depth > 0
+
+
+## True when building a LOD cell on this thread would sit inside the gameplay
+## frame, or inside a voxel fill that holds the generator locks.
+static func sample_blocks_this_thread() -> bool:
+	return _runs_on_main_thread() or _inside_fill()
 
 
 static func _clear_generated_columns() -> void:

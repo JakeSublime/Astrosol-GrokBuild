@@ -60,11 +60,9 @@ Far terrain is a separate visual mesh. It is a sphere. It does not collide and i
 
 LOD shows the surface, including a crater or a cave only where that opening breaks the surface. Sealed underground is not meshed.
 
-Distances live in `balance.cfg`. A preload of 48 chunks is built once around spawn while a loading screen says "Loading world". After that, a 32-chunk sphere moves with the player and generates any missing surface from the seed. Already built LOD is drawn out to 96 chunks. Past that it is hidden, not regenerated. A chunk is 16 m.
+Distances stay in `balance.cfg`. A chunk is 16 m. The start gate is 12 chunks. Until it opens, the screen is blank except a loading bar, the mouse cannot look, world time does not change, and survival stats do not tick.
 
-Detail steps down with distance. Inside the live sphere the LOD mesh is hidden.
-
-LOD inside the 32-chunk sphere casts directional shadows. LOD outside that sphere does not. The directional light's shadow splits, bias, pancake, and map size stay on the engine defaults.
+LOD is drawn out to 48 chunks and no farther. From the live edge out to 24 chunks it is 1 m cubes and it casts directional shadows. From 24 to 48 chunks it samples every 2 m and does not cast shadows. A LOD cell stays up until the live mesh under it is actually meshed, so the ground does not open a hole. The directional light's shadow splits, bias, pancake, and map size stay on the engine defaults.
 
 The dictionary keeps every generated chunk for the run, so walking back does not run noise again. The viewer still unloads meshes and collisions that leave the box. Digging down moves the box, so the far horizon unloads. The whole 150-block column is not kept loaded. A chunk generated once this run is never generated again from noise.
 
