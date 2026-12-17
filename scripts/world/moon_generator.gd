@@ -30,7 +30,8 @@ static var shutting_down := false
 ## is remembered here and left as air.
 ## A pool task fills it once the center enters. Several fills may run at once. The frame
 ## pastes one finished buffer when a task has left one ready, and does not wait on the others.
-## A later LOD pass replaces this with VoxelLodTerrain's octree. This is not that pass.
+## The far ground is a separate surface mesh from sample_surface_column. It is not
+## VoxelLodTerrain's octree, and it does not change this live reach.
 static var _view_mutex := Mutex.new()
 static var _view_center := Vector3.ZERO
 static var _view_radius := 0.0
@@ -47,6 +48,11 @@ static var _epoch := 0
 ## The frame may paste one buffer while these are still running.
 static var _task_mutex := Mutex.new()
 static var _outstanding := 0
+## Lod-0 block origins stored this run. The surface sample reads these columns only.
+## Workers never touch SQLite. The set is the in-memory map, not the scene tree.
+static var _column_mutex := Mutex.new()
+static var _generated_columns := {}
+const _COLUMN_BLOCK := 16
 
 const _TAKE_SKIP := 0
 const _TAKE_FILL := 1
@@ -164,8 +170,7 @@ func _generate_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: i
 	if shutting_down:
 		_release_inflight(key)
 		return
-	if _cache != null:
-		_cache.store_type_channel(origin_in_voxels, lod, out_buffer)
+	_keep_block(origin_in_voxels, lod, out_buffer)
 	_release_inflight(key)
 
 
@@ -182,7 +187,7 @@ static func set_view_sphere(center: Vector3, radius: float) -> void:
 ## horizontal view radius and within that same radius above or below the viewer.
 ## Until set_view_sphere has been called at least once, returns true so setup requests are not left as air.
 static func block_in_view_sphere(origin: Vector3i, block_size: int) -> bool:
-	# One play test. A later LOD octree can replace this box-and-reject path.
+	# One play test for the live sphere. The far surface mesh does not use this path.
 	_view_mutex.lock()
 	var ready := _view_sphere_set
 	var center := _view_center
@@ -264,8 +269,7 @@ func _run_skipped_fill(origin: Vector3i, lod: int, block_size: int, key: Vector4
 		if not block_in_view_sphere(origin, block_size):
 			_restore_skipped({"key": key, "block_size": block_size})
 			return
-		if _cache != null:
-			_cache.store_type_channel(origin, lod, buffer)
+		_keep_block(origin, lod, buffer)
 	if shutting_down or epoch != _epoch_now():
 		if epoch == _epoch_now():
 			_release_inflight(key)
@@ -527,6 +531,7 @@ static func _clear_view_state() -> void:
 	_inflight.clear()
 	_view_mutex.unlock()
 	_drop_pending_pastes(false)
+	_clear_generated_columns()
 
 
 static func _block_key(origin: Vector3i, lod: int) -> Vector4i:
@@ -614,6 +619,162 @@ static func _release_inflight(key: Vector4i) -> void:
 ## Y of the first empty voxel above the solid column. Spawn on this Y.
 func surface_height(x: int, z: int) -> int:
 	return _surface_from_hill(x, z, _hills(x, z))
+
+
+## Far-ground height. Hills, craters, and rims, then lower where an open mouth, ravine,
+## or cavern breaks the surface. A roofed cave stays at the solid surface.
+## A dug shaft counts only when this run already stored that column and the air reaches
+## the surface. No ore, no voxel fill, no session write, no scene tree, no SQLite.
+## cave_cache is the caller's dictionary for one mesh. Null starts a fresh one.
+func sample_surface_column(x: int, z: int, cave_cache: Variant = null) -> int:
+	if shutting_down:
+		return _column_depth
+	var cache: Dictionary = cave_cache if cave_cache is Dictionary else {}
+	var surface := surface_height(x, z)
+	surface = _lower_open_surface(x, z, surface, cache)
+	return _lower_dug_shaft(x, z, surface, cache)
+
+
+func _lower_open_surface(x: int, z: int, surface: int, cache: Dictionary) -> int:
+	var top := surface - 1
+	if top < _bedrock_thickness:
+		return surface
+	var features := _caves_near(x, z, surface, cache)
+	if features.is_empty():
+		return surface
+	var floor_y := surface
+	for raw in features:
+		if raw is not Dictionary:
+			continue
+		var feature := raw as Dictionary
+		var kind := int(feature.get("kind", -1))
+		var next := surface
+		if kind == _CAVE_RAVINE:
+			next = _ravine_open_floor(feature, top, surface)
+		elif kind == _CAVE_CAVERN:
+			next = _cavern_open_floor(feature, x, z, top, surface)
+		elif kind == _CAVE_TUNNEL:
+			next = _tunnel_open_floor(feature, x, z, surface)
+		if next < floor_y:
+			floor_y = next
+	if floor_y < _bedrock_thickness:
+		return _bedrock_thickness
+	return floor_y
+
+
+func _ravine_open_floor(feature: Dictionary, top: int, surface: int) -> int:
+	var y1 := int(feature["y1"])
+	var y0 := int(feature["y0"])
+	# A closed ravine stops under the roof, so its top is below the surface voxel.
+	if y1 < top or y0 > top:
+		return surface
+	return y0
+
+
+func _cavern_open_floor(feature: Dictionary, x: int, z: int, top: int, surface: int) -> int:
+	var y1 := int(feature["y1"])
+	var y0 := int(feature["y0"])
+	if y1 < top or y0 > top:
+		return surface
+	if not _cavern_hits(feature, x, top, z):
+		return surface
+	return y0
+
+
+## Mouth tubes are not a solid vertical span. Walk only the air that touches this surface.
+func _tunnel_open_floor(feature: Dictionary, x: int, z: int, surface: int) -> int:
+	if int(feature.get("mouth_segment", -1)) < 0:
+		return surface
+	var top := surface - 1
+	if top < int(feature["y0"]) or top > int(feature["y1"]):
+		return surface
+	if not _tunnel_hits(feature, x, top, z):
+		return surface
+	var y := top
+	var limit := maxi(int(feature["y0"]), _bedrock_thickness)
+	var guard := _column_depth
+	while y > limit and guard > 0 and _tunnel_hits(feature, x, y - 1, z):
+		y -= 1
+		guard -= 1
+	return y
+
+
+## Generated bytes only. Misses stay at the seed height. The walk stops at the first solid.
+func _lower_dug_shaft(x: int, z: int, surface: int, scratch: Dictionary) -> int:
+	if _cache == null:
+		return surface
+	var y := surface - 1
+	if y < _bedrock_thickness:
+		return surface
+	var origin := _column_block_origin(x, y, z)
+	if not _has_generated_block(origin):
+		return surface
+	if _generated_voxel(x, y, z, origin, scratch) != AIR:
+		return surface
+	var floor_y := y
+	var guard := _column_depth
+	while y > _bedrock_thickness and guard > 0:
+		guard -= 1
+		var below := y - 1
+		var below_origin := origin
+		if below < origin.y:
+			below_origin = _column_block_origin(x, below, z)
+			if not _has_generated_block(below_origin):
+				break
+		var id := _generated_voxel(x, below, z, below_origin, scratch)
+		if id != AIR:
+			break
+		y = below
+		floor_y = y
+		origin = below_origin
+	return floor_y
+
+
+func _column_block_origin(x: int, y: int, z: int) -> Vector3i:
+	return Vector3i(
+		_floor_div(x, _COLUMN_BLOCK) * _COLUMN_BLOCK,
+		_floor_div(y, _COLUMN_BLOCK) * _COLUMN_BLOCK,
+		_floor_div(z, _COLUMN_BLOCK) * _COLUMN_BLOCK
+	)
+
+
+func _generated_voxel(x: int, y: int, z: int, origin: Vector3i, scratch: Dictionary) -> int:
+	var key := "b:%d,%d,%d" % [origin.x, origin.y, origin.z]
+	var buffer: VoxelBuffer = scratch.get(key) as VoxelBuffer
+	if buffer == null:
+		buffer = VoxelBuffer.new()
+		buffer.create(_COLUMN_BLOCK, _COLUMN_BLOCK, _COLUMN_BLOCK)
+		if _cache == null or not _cache.try_restore(buffer, origin, 0):
+			return -1
+		scratch[key] = buffer
+	return buffer.get_voxel(x - origin.x, y - origin.y, z - origin.z, VoxelBuffer.CHANNEL_TYPE)
+
+
+func _keep_block(origin: Vector3i, lod: int, buffer: VoxelBuffer) -> void:
+	if _cache == null:
+		return
+	_cache.store_type_channel(origin, lod, buffer)
+	if lod == 0:
+		_remember_generated_block(origin)
+
+
+static func _remember_generated_block(origin: Vector3i) -> void:
+	_column_mutex.lock()
+	_generated_columns[origin] = true
+	_column_mutex.unlock()
+
+
+static func _has_generated_block(origin: Vector3i) -> bool:
+	_column_mutex.lock()
+	var found: bool = _generated_columns.has(origin)
+	_column_mutex.unlock()
+	return found
+
+
+static func _clear_generated_columns() -> void:
+	_column_mutex.lock()
+	_generated_columns.clear()
+	_column_mutex.unlock()
 
 
 func _surface_from_hill(x: int, z: int, hill: float) -> int:

@@ -19,8 +19,10 @@ const _PERIOD := 63
 var _terrain: VoxelTerrain
 var _viewer: VoxelViewer
 var _player: Node
+var _lod: Node
 var _full_view := 0
 var _spawn_unlocked := false
+var _load_gate_open := false
 var _autosave_wait := 0.0
 var _autosave_writing := false
 
@@ -28,8 +30,12 @@ static var _face_textures: Dictionary = {}
 
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 const _LightShell := preload("res://scripts/world/light_shell.gd")
+const _LodTerrain := preload("res://scripts/world/lod_terrain.gd")
 const _SessionCache := preload("res://scripts/world/session_cache.gd")
 const _BLOCK_FACE_SHADER := preload("res://scripts/world/block_face.gdshader")
+
+## Spawn ring is meshed and the preload surface mesh is attached.
+signal load_gate_ready
 
 func _ready() -> void:
 	var terrain := get_parent() as VoxelTerrain
@@ -71,6 +77,7 @@ func _ready() -> void:
 	_player = _player_node()
 	if _player != null and _player.has_method(&"set_world_ready"):
 		_player.call(&"set_world_ready", false)
+	_attach_lod(terrain, generator)
 
 	var camera := _player_camera()
 	if camera == null:
@@ -126,7 +133,8 @@ func _pace_autosave(delta: float) -> void:
 		_autosave_writing = false
 
 
-## Hold input until the spawn ring is meshed, then grow view_distance toward the play radius.
+## Hold input until the spawn ring is meshed and the preload surface is attached,
+## then grow view_distance toward the play radius.
 func _pace_spawn_view() -> void:
 	if _viewer == null:
 		return
@@ -134,11 +142,48 @@ func _pace_spawn_view() -> void:
 		if not _spawn_ring_ready():
 			return
 		_spawn_unlocked = true
-		if _player != null and is_instance_valid(_player) and _player.has_method(&"set_world_ready"):
-			_player.call(&"set_world_ready", true)
-	if _viewer.view_distance >= _full_view:
+	if _viewer.view_distance < _full_view:
+		_viewer.view_distance = mini(_viewer.view_distance + _VIEW_GROW_VOXELS, _full_view)
+	_try_open_load_gate()
+
+
+func is_load_gate_ready() -> bool:
+	return _load_gate_open
+
+
+func _try_open_load_gate() -> void:
+	if _load_gate_open or not _spawn_unlocked:
 		return
-	_viewer.view_distance = mini(_viewer.view_distance + _VIEW_GROW_VOXELS, _full_view)
+	if not _lod_preload_ready():
+		return
+	_load_gate_open = true
+	if _player != null and is_instance_valid(_player) and _player.has_method(&"set_world_ready"):
+		_player.call(&"set_world_ready", true)
+	load_gate_ready.emit()
+
+
+func _lod_preload_ready() -> bool:
+	if _lod == null or not is_instance_valid(_lod):
+		return true
+	if _lod.has_method(&"is_preload_ready"):
+		return bool(_lod.call(&"is_preload_ready"))
+	return true
+
+
+func _attach_lod(terrain: VoxelTerrain, generator: Object) -> void:
+	var world := terrain.get_parent()
+	if world == null:
+		return
+	var lod := _LodTerrain.new()
+	lod.name = &"LodTerrain"
+	var spawn := Vector2.ZERO
+	if _player is Node3D:
+		var at := (_player as Node3D).global_position
+		spawn = Vector2(at.x, at.z)
+	lod.configure(generator, spawn)
+	_lod = lod
+	# World is still entering the tree here, so a direct add_child is rejected.
+	world.add_child.call_deferred(lod)
 
 
 ## Blocks of the viewer box whose centers pass the play test (horizontal radius and vertical band).

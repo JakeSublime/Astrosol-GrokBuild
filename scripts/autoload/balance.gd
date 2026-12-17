@@ -70,6 +70,10 @@ var cave_cavern_height_min := 3
 var cave_cavern_height_max := 12
 var cave_cavern_open_chance := 0.25
 var chunk_sphere_radius := 192
+var lod_preload_chunks := 48
+var lod_generate_chunks := 32
+var lod_shadow_chunks := 32
+var lod_max_chunks := 96
 ## Each entry is {id, min_depth, max_depth, points:PackedVector2Array}. points.x is depth, points.y is percent.
 var ore_curves: Array = []
 
@@ -243,6 +247,10 @@ func _ready() -> void:
 	cave_cavern_height_max = _i(cfg, "world", "cave_cavern_height_max", cave_cavern_height_max)
 	cave_cavern_open_chance = _f(cfg, "world", "cave_cavern_open_chance", cave_cavern_open_chance)
 	chunk_sphere_radius = _i(cfg, "world", "chunk_sphere_radius", chunk_sphere_radius)
+	lod_preload_chunks = _i(cfg, "world", "lod_preload_chunks", lod_preload_chunks)
+	lod_generate_chunks = _i(cfg, "world", "lod_generate_chunks", lod_generate_chunks)
+	lod_shadow_chunks = _i(cfg, "world", "lod_shadow_chunks", lod_shadow_chunks)
+	lod_max_chunks = _i(cfg, "world", "lod_max_chunks", lod_max_chunks)
 	ore_curves = _load_ore_curves(cfg)
 
 	day_length = _f(cfg, "time", "day_length", day_length)

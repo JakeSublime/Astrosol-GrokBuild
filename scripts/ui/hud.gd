@@ -164,12 +164,15 @@ var _sky: Node
 var _sky_has_clock := false
 var _player: Node
 var _interactor: Node
+var _loading_overlay: Control
 
 
 func _ready() -> void:
 	add_to_group(&"game_hud")
 	# Escape is read here while the tree is running and while it is paused.
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	_build_loading_overlay()
+	_connect_load_gate()
 	_pause_overlay.process_mode = Node.PROCESS_MODE_WHEN_PAUSED
 	_cache_slots()
 	_prepare_slot_styles()
@@ -202,6 +205,7 @@ func _ready() -> void:
 		waits += 1
 	_connect_death()
 	_sync_already_dead()
+	_connect_load_gate()
 
 
 func _input(event: InputEvent) -> void:
@@ -2108,6 +2112,51 @@ func _on_dev_instant_craft_toggled(on: bool) -> void:
 
 func _on_dev_fly_toggled(on: bool) -> void:
 	DevFlagsScript.fly = on
+
+
+func _build_loading_overlay() -> void:
+	if _loading_overlay != null:
+		return
+	var dim := ColorRect.new()
+	dim.name = "LoadingWorld"
+	dim.color = Color(0.02, 0.022, 0.028, 0.72)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	dim.focus_mode = Control.FOCUS_NONE
+	dim.z_index = 80
+	var label := Label.new()
+	label.text = "Loading world"
+	label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.focus_mode = Control.FOCUS_NONE
+	label.add_theme_color_override("font_color", COLOR_READOUT)
+	label.add_theme_font_size_override("font_size", 28)
+	dim.add_child(label)
+	_loading_overlay = dim
+	add_child(dim)
+
+
+func _connect_load_gate() -> void:
+	var tree := get_tree()
+	if tree == null:
+		return
+	var terrain := tree.get_first_node_in_group(&"voxel_terrain")
+	if terrain == null:
+		return
+	var setup := terrain.get_node_or_null(^"TerrainSetup")
+	if setup == null or not setup.has_signal(&"load_gate_ready"):
+		return
+	if not setup.is_connected(&"load_gate_ready", _on_load_gate_ready):
+		setup.connect(&"load_gate_ready", _on_load_gate_ready)
+	if setup.has_method(&"is_load_gate_ready") and bool(setup.call(&"is_load_gate_ready")):
+		_on_load_gate_ready()
+
+
+func _on_load_gate_ready() -> void:
+	if _loading_overlay != null:
+		_loading_overlay.visible = false
 
 
 func _build_clock_label() -> void:

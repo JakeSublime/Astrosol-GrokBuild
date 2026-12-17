@@ -56,7 +56,15 @@ Play starts with the viewer at 16 voxels. Input stays locked until the player ha
 
 A 16 m block is generated when its center is inside the horizontal view distance and within that same distance vertically. At full view that is about 96 m out, 96 m up, and 96 m down. Spawn still starts at 16 m in every direction and grows together. Corner blocks outside the horizontal circle stay ungenerated. A block outside the reach is still not saved as air. Blocks farther above or below are not generated until the player moves into range. When a skipped block's center later enters that reach, it is generated for real and then saved. Until `set_view_sphere` has run once, requests are filled, so setup does not leave the spawn as air.
 
-Level of detail comes next, and the play radius comes down after that. LOD is not in the game yet. When it is added, it is the octree on `VoxelLodTerrain`. The reach test stays in one function for that pass.
+Far terrain is a separate visual mesh. It is a sphere. It does not collide and it does not replace live blocks. Full voxels stay inside the current 96 m reach.
+
+LOD shows the surface, including a crater or a cave only where that opening breaks the surface. Sealed underground is not meshed.
+
+Distances live in `balance.cfg`. A preload of 48 chunks is built once around spawn while a loading screen says "Loading world". After that, a 32-chunk sphere moves with the player and generates any missing surface from the seed. Already built LOD is drawn out to 96 chunks. Past that it is hidden, not regenerated. A chunk is 16 m.
+
+Detail steps down with distance. Inside the live sphere the LOD mesh is hidden.
+
+LOD inside the 32-chunk sphere casts directional shadows. LOD outside that sphere does not. The directional light's shadow splits, bias, pancake, and map size stay on the engine defaults.
 
 The dictionary keeps every generated chunk for the run, so walking back does not run noise again. The viewer still unloads meshes and collisions that leave the box. Digging down moves the box, so the far horizon unloads. The whole 150-block column is not kept loaded. A chunk generated once this run is never generated again from noise.
 

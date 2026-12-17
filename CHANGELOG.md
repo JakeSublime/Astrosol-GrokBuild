@@ -1,5 +1,13 @@
 # Astrosol changelog
 
+## Surface LOD
+
+A loading screen says "Loading world" while a preload of 48 chunks is built once around spawn. After that, a 32-chunk sphere moves with the player and generates any missing surface from the seed. LOD inside those 32 chunks casts directional shadows. LOD outside that sphere does not. Already built LOD is drawn out to 96 chunks. Detail steps down across three sample bands: 4 m, 16 m, and 32 m. The directional light's shadow splits, bias, pancake, and map size stay on the engine defaults.
+
+A window must confirm the loading line, a far horizon, coarser ground farther out, no underground rooms in the far mesh, shadows on the near LOD, and no directional shadows past 32 chunks.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited **0**.
+
 ## Vertical reach, ice sheets, and caves
 
 A 16 m block is generated when its center is inside the horizontal view distance and within that same distance vertically. At full view that is about 96 m out, 96 m up, and 96 m down. Spawn still starts at 16 m in every direction and grows together. Corner blocks outside the horizontal circle stay ungenerated. A block outside the reach is not saved as air.
