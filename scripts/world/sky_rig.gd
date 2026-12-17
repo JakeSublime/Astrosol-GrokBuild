@@ -2,6 +2,7 @@ extends Node3D
 ## Sun, gas giant, and starfield. Keep this node at the world origin.
 ## Directions are in world space. The rig is not parented to the camera.
 ## Day length, periods, and light energies live in balance.cfg.
+## This node joins the sky_rig group. Call clock_text() for HH:MM.
 
 ## Discs sit on the orbital ray, 2500 m from the camera, so they share its horizon.
 const BODY_DRAW_DISTANCE := 2500.0
@@ -73,6 +74,16 @@ func gas_giant_direction() -> Vector3:
 
 func is_day() -> bool:
 	return sun_elevation_degrees() > 0.0
+
+## HH:MM. One day is Balance.day_length. 06:00 is sunrise, when sun elevation
+## crosses up through 0. 18:00 is sunset, half a day later.
+func clock_text() -> String:
+	var day_length := maxf(Balance.day_length, 0.001)
+	var sun_angle := deg_to_rad(Balance.sun_start_elevation) + TAU * (_elapsed / day_length)
+	var day_phase := fposmod(sun_angle, TAU) / TAU
+	var minute_of_day := int(floor(fposmod(6.0 + day_phase * 24.0, 24.0) * 60.0 + 0.0001))
+	minute_of_day = posmod(minute_of_day, 24 * 60)
+	return "%02d:%02d" % [minute_of_day / 60, minute_of_day % 60]
 
 func _build_sun() -> void:
 	var sun := DirectionalLight3D.new()
@@ -208,9 +219,8 @@ func _surface_elevation_degrees(disc_global: Vector3) -> float:
 
 
 ## Rise: hold at 0 until horizon_rise_margin_deg, then ease toward 1 over horizon_light_fade_sec.
-## Dropping back below that margin before full energy eases toward 0.
-## Set: once full, the last (angular speed * fade seconds) degrees before the surface line map onto 1..0.
-## At or below that line the fraction is 0. A reversal eases back along the same curve.
+## Set: the last (angular speed * fade seconds) degrees before that same margin map onto 1..0.
+## At or below the margin the fraction is already 0. A reversal eases back along the same curve.
 func _fade_lamp(index: int, elev: float, delta: float) -> float:
 	var fade_sec := maxf(_balance_float(&"horizon_light_fade_sec", 2.0), 0.001)
 	var rise_margin := _balance_float(&"horizon_rise_margin_deg", 2.0)
@@ -242,18 +252,15 @@ func _fade_lamp(index: int, elev: float, delta: float) -> float:
 
 
 func _step_lamp(index: int, fraction: float, elev: float, rising: bool, window: float, rise_margin: float, step: float) -> float:
-	if elev <= 0.0:
+	# Below the rise margin the lamp is already dark, going up or coming down.
+	if elev <= rise_margin:
 		_lamp_full[index] = false
 		return 0.0
+	if not rising and (_lamp_full[index] or elev < rise_margin + window):
+		return _follow_set(fraction, elev, window, rise_margin, step)
 	if _lamp_full[index]:
-		if not rising:
-			return _follow_set(fraction, elev, window, step)
-		if elev >= rise_margin:
-			return move_toward(fraction, 1.0, step)
-		return move_toward(fraction, _mapped_set_fraction(elev, window), step)
-	# Still on the way up. Below the rise margin the lamp stays dark, or eases back if it reversed.
-	if elev < rise_margin or (not rising and elev < window):
-		return move_toward(fraction, 0.0, step)
+		return move_toward(fraction, 1.0, step)
+	# Still on the way up, above the margin.
 	fraction = move_toward(fraction, 1.0, step)
 	if fraction >= 1.0 - 0.0001:
 		_lamp_full[index] = true
@@ -261,20 +268,20 @@ func _step_lamp(index: int, fraction: float, elev: float, rising: bool, window: 
 	return fraction
 
 
-func _follow_set(fraction: float, elev: float, window: float, step: float) -> float:
-	var mapped := _mapped_set_fraction(elev, window)
+func _follow_set(fraction: float, elev: float, window: float, rise_margin: float, step: float) -> float:
+	var mapped := _mapped_set_fraction(elev, window, rise_margin)
 	# A steady set moves this map by about one fade step per frame. Ease anything larger so a reversal cannot pop.
 	if absf(mapped - fraction) <= maxf(step, 0.0001) * 1.5:
 		return mapped
 	return move_toward(fraction, mapped, step)
 
 
-func _mapped_set_fraction(elev: float, window: float) -> float:
-	if elev <= 0.0:
+func _mapped_set_fraction(elev: float, window: float, rise_margin: float) -> float:
+	if elev <= rise_margin:
 		return 0.0
 	if window <= 0.000001:
 		return 1.0
-	return clampf(elev / window, 0.0, 1.0)
+	return clampf((elev - rise_margin) / window, 0.0, 1.0)
 
 func _drive_light(light: DirectionalLight3D, direction: Vector3, full_energy: float, gain: float) -> void:
 	_orient_light(light, direction)

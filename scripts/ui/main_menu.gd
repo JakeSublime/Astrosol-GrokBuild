@@ -7,7 +7,6 @@ extends Control
 func _ready() -> void:
 	_new_game.pressed.connect(_on_new_game_pressed)
 	_exit.pressed.connect(_on_exit_pressed)
-	_new_game.grab_focus()
 
 
 func _on_new_game_pressed() -> void:

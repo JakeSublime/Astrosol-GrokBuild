@@ -16,7 +16,8 @@ const MISS_RIBBON_DISTANCE := 2.0
 const _NO_CELL := Vector3i(2147483647, 2147483647, 2147483647)
 # Icon colors from item_icon._draw_converter. +X right, -Y down, -Z forward (muzzle).
 # Far enough down and right that the body only clips the bottom-right of a 75° view.
-const _HAND_POS := Vector3(0.18, -0.08, -0.13)
+const _HAND_POS := Vector3(0.16, -0.07, -0.13)
+const _INSTANT_MINE_GAP := 0.1
 const _FACE_PROUD := 0.02
 const _FACE_LINE := 0.02
 const _FACE_COLOR := Color(0.95, 0.98, 1.0, 1.0)
@@ -25,6 +26,7 @@ const _COLOR_BODY := Color(0.22, 0.24, 0.27, 1)
 const _COLOR_PLASMA := Color(0.4, 0.86, 1.0, 1)
 
 var _place_wait: float = 0.0
+var _instant_mine_wait: float = 0.0
 var _discovered: Dictionary[int, bool] = {}
 var _item_use_latched: bool = false
 var _mine_cell: Vector3i = _NO_CELL
@@ -44,6 +46,8 @@ var _converter_loop_on := false
 func _physics_process(delta: float) -> void:
 	if _place_wait > 0.0:
 		_place_wait = maxf(0.0, _place_wait - delta)
+	if _instant_mine_wait > 0.0:
+		_instant_mine_wait = maxf(0.0, _instant_mine_wait - delta)
 	var now := float(Time.get_ticks_msec()) / 1000.0
 	var mining := Input.is_action_pressed(&"mine")
 	if not mining:
@@ -139,7 +143,10 @@ func _advance_mine(tool: VoxelTool, hit: VoxelRaycastResult, delta: float, multi
 		_clear_mine_progress()
 		return false
 	# Instant mine still spends energy and still refuses a full backpack.
+	# After a successful break, the next break waits a short gap.
 	if DevFlagsScript.instant_mine:
+		if _instant_mine_wait > 0.0:
+			return false
 		_mine_progress = need
 	else:
 		_mine_progress += delta
@@ -147,6 +154,8 @@ func _advance_mine(tool: VoxelTool, hit: VoxelRaycastResult, delta: float, multi
 		_mine_progress = need
 		if _finish_mine(tool, hit, id):
 			_clear_mine_progress()
+			if DevFlagsScript.instant_mine:
+				_instant_mine_wait = _INSTANT_MINE_GAP
 			return false
 	return true
 

@@ -21,6 +21,8 @@ const STARVE_DAMAGE := 1.0
 const OXYGEN_DAMAGE := 4.0
 const START_HEALTH := 100.0
 const START_OXYGEN := 100.0
+const DEV_TEMP_MIN := -50.0
+const DEV_TEMP_MAX := 80.0
 const CAUSES: PackedStringArray = ["Cold", "Heat", "Radiation", "Fall", "Hunger", "Thirst", "Oxygen"]
 
 var health: float = START_HEALTH
@@ -47,10 +49,7 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	if _dead:
 		return
-	# Freeze skips the need tick entirely, including a catch-up burst when it turns off.
-	if DevFlagsScript.freeze_stats:
-		_accum = 0.0
-		return
+	# The tick always runs. Each paused stat skips only its own change.
 	_accum = minf(_accum + delta, MAX_CATCHUP)
 	while _accum >= TICK_SEC:
 		_accum -= TICK_SEC
@@ -62,8 +61,8 @@ func _process(delta: float) -> void:
 func drain_suit_energy(amount: float) -> void:
 	if amount <= 0.0:
 		return
-	# Crafting drains between ticks. Freeze holds the charge.
-	if DevFlagsScript.freeze_stats:
+	# Crafting drains between ticks. Paused energy stays put and the craft still counts as paid.
+	if _stat_paused("suit_energy"):
 		return
 	var before := suit_energy
 	suit_energy = maxf(0.0, suit_energy - amount)
@@ -111,7 +110,8 @@ func restore_for_respawn() -> void:
 func try_spend_energy(amount: float) -> bool:
 	if amount <= 0.0:
 		return true
-	if DevFlagsScript.freeze_stats:
+	# Paused energy lets the edit through and does not change the charge.
+	if _stat_paused("suit_energy"):
 		return true
 	if suit_energy < amount:
 		return false
@@ -138,40 +138,96 @@ func snapshot() -> Dictionary:
 		"damage_sources": _cause_names(),
 	}
 
+func dev_set_stat(stat_name: String, value: float) -> void:
+	match stat_name:
+		"health":
+			health = clampf(value, 0.0, 100.0)
+		"hunger":
+			hunger = clampf(value, 0.0, 100.0)
+		"thirst":
+			thirst = clampf(value, 0.0, 100.0)
+		"oxygen":
+			oxygen = clampf(value, 0.0, 100.0)
+		"suit_energy":
+			suit_energy = clampf(value, 0.0, 100.0)
+			if suit_energy <= 0.0:
+				_force_flashlight_off()
+		"suit_integrity":
+			suit_integrity = clampf(value, 0.0, 100.0)
+		"temperature":
+			core_c = clampf(value, DEV_TEMP_MIN, DEV_TEMP_MAX)
+		"radiation":
+			radiation = clampf(value, 0.0, 100.0)
+		_:
+			return
+	_sync_watches()
+	_commit_death()
+	_emit_snapshot()
+
+
+func dev_refill_stat(stat_name: String) -> void:
+	match stat_name:
+		"temperature":
+			dev_set_stat(stat_name, Balance.core_neutral)
+		"radiation":
+			dev_set_stat(stat_name, 0.0)
+		"health", "hunger", "thirst", "oxygen", "suit_energy", "suit_integrity":
+			dev_set_stat(stat_name, 100.0)
+
+
+func dev_empty_stat(stat_name: String) -> void:
+	if stat_name == "temperature":
+		return
+	if stat_name == "radiation":
+		dev_set_stat(stat_name, 100.0)
+		return
+	if stat_name == "health" or stat_name == "hunger" or stat_name == "thirst" or stat_name == "oxygen" or stat_name == "suit_energy" or stat_name == "suit_integrity":
+		dev_set_stat(stat_name, 0.0)
+
+
+func _stat_paused(stat_name: String) -> bool:
+	return DevFlagsScript.stat_is_paused(stat_name)
+
+
 func _tick() -> void:
 	_causes.clear()
-	hunger -= Balance.hunger_drain * TICK_SEC
-	thirst -= Balance.thirst_drain * TICK_SEC
-	oxygen -= Balance.oxygen_drain * TICK_SEC
-	if suit_integrity < SUIT_LEAK_BELOW:
-		oxygen -= OXYGEN_SUIT_DRAIN * TICK_SEC
+	if not _stat_paused("hunger"):
+		hunger -= Balance.hunger_drain * TICK_SEC
+	if not _stat_paused("thirst"):
+		thirst -= Balance.thirst_drain * TICK_SEC
+	if not _stat_paused("oxygen"):
+		oxygen -= Balance.oxygen_drain * TICK_SEC
+		if suit_integrity < SUIT_LEAK_BELOW:
+			oxygen -= OXYGEN_SUIT_DRAIN * TICK_SEC
 	var lamp_on := _flashlight_on()
-	if lamp_on:
+	if lamp_on and not _stat_paused("suit_energy"):
 		suit_energy -= Balance.helmet_energy_drain * TICK_SEC
 
 	var rate := _env_float(&"rads_per_sec", 0.0)
 	var resist := clampf(Balance.suit_radiation_resistance, 0.0, 1.0)
-	radiation += rate * Balance.dose_gain_per_rad * (1.0 - resist) * TICK_SEC
-	radiation -= Balance.dose_recover_per_sec * TICK_SEC
-	if rate > 0.0:
+	if not _stat_paused("radiation"):
+		radiation += rate * Balance.dose_gain_per_rad * (1.0 - resist) * TICK_SEC
+		radiation -= Balance.dose_recover_per_sec * TICK_SEC
+	if rate > 0.0 and not _stat_paused("suit_integrity"):
 		suit_integrity -= Balance.suit_integrity_loss_rate * TICK_SEC
 
-	var exposure := _env_float(&"exposure_celsius", core_c)
-	var insulation := clampf(Balance.suit_thermal_insulation, 0.0, 1.0)
-	var neutral := Balance.core_neutral
-	var follow := Balance.core_follow_rate
-	var gap := exposure - core_c
-	var toward_neutral := (core_c < neutral and gap > 0.0) or (core_c > neutral and gap < 0.0)
-	if toward_neutral:
-		follow *= Balance.core_recover_multiplier
-	var step := gap * follow * (1.0 - insulation) * TICK_SEC
-	var next := core_c + step
-	if core_c < neutral and next >= neutral:
-		core_c = neutral
-	elif core_c > neutral and next <= neutral:
-		core_c = neutral
-	else:
-		core_c = next
+	if not _stat_paused("temperature"):
+		var exposure := _env_float(&"exposure_celsius", core_c)
+		var insulation := clampf(Balance.suit_thermal_insulation, 0.0, 1.0)
+		var neutral := Balance.core_neutral
+		var follow := Balance.core_follow_rate
+		var gap := exposure - core_c
+		var toward_neutral := (core_c < neutral and gap > 0.0) or (core_c > neutral and gap < 0.0)
+		if toward_neutral:
+			follow *= Balance.core_recover_multiplier
+		var step := gap * follow * (1.0 - insulation) * TICK_SEC
+		var next := core_c + step
+		if core_c < neutral and next >= neutral:
+			core_c = neutral
+		elif core_c > neutral and next <= neutral:
+			core_c = neutral
+		else:
+			core_c = next
 
 	hunger = clampf(hunger, 0.0, 100.0)
 	thirst = clampf(thirst, 0.0, 100.0)
@@ -179,12 +235,16 @@ func _tick() -> void:
 	radiation = clampf(radiation, 0.0, 100.0)
 	suit_integrity = clampf(suit_integrity, 0.0, 100.0)
 	suit_energy = clampf(suit_energy, 0.0, 100.0)
-	if lamp_on and suit_energy <= 0.0:
+	if lamp_on and suit_energy <= 0.0 and not _stat_paused("suit_energy"):
 		_force_flashlight_off()
 
-	_hurt_if(hunger <= 0.0, STARVE_DAMAGE, "Hunger")
-	_hurt_if(thirst <= 0.0, STARVE_DAMAGE, "Thirst")
-	_hurt_if(oxygen <= 0.0, OXYGEN_DAMAGE, "Oxygen")
+	# A paused need does not drain and does not kill from sitting empty.
+	if not _stat_paused("hunger"):
+		_hurt_if(hunger <= 0.0, STARVE_DAMAGE, "Hunger")
+	if not _stat_paused("thirst"):
+		_hurt_if(thirst <= 0.0, STARVE_DAMAGE, "Thirst")
+	if not _stat_paused("oxygen"):
+		_hurt_if(oxygen <= 0.0, OXYGEN_DAMAGE, "Oxygen")
 	_hurt(_tier_damage(radiation, radiation < Balance.dose_light_at, radiation <= Balance.dose_heavy_at, Balance.dose_light_dps, Balance.dose_heavy_dps), "Radiation")
 	var thermal := _tier_damage(
 		core_c,
@@ -213,8 +273,14 @@ func _hurt_if(active: bool, amount: float, cause: String) -> void:
 func _hurt(amount: float, cause: String) -> void:
 	if _dead or amount <= 0.0:
 		return
-	health -= amount
-	if not SUIT_HIT_EXEMPT.has(cause):
+	var health_paused := _stat_paused("health")
+	var suit_paused := _stat_paused("suit_integrity")
+	var suit_hit := not SUIT_HIT_EXEMPT.has(cause)
+	if health_paused and (suit_paused or not suit_hit):
+		return
+	if not health_paused:
+		health -= amount
+	if suit_hit and not suit_paused:
 		suit_integrity = clampf(suit_integrity - amount * Balance.suit_integrity_damage_fraction, 0.0, 100.0)
 		# Falls and other non-DOT hits. Hunger, thirst, oxygen, heat, cold, and radiation stay quiet.
 		SoundBoard.play_damage()
@@ -243,6 +309,15 @@ func _commit_death() -> void:
 	_dead = true
 	_emit_player_died()
 	_lock_player_input()
+
+func _sync_watches() -> void:
+	_watch_need("hunger", hunger)
+	_watch_need("thirst", thirst)
+	_watch_need("oxygen", oxygen)
+	_watch_need("health", health)
+	_watch_need("suit_integrity", suit_integrity)
+	_watch_radiation()
+
 
 func _watch_need(stat_name: String, value: float) -> void:
 	var latched := bool(_need_below.get(stat_name, false))

@@ -20,6 +20,15 @@ const GABBRO := 13 # MaterialDB.ID_GABBRO
 const PERIDOTITE := 14 # MaterialDB.ID_PERIDOTITE
 const BEDROCK := 15 # MaterialDB.ID_BEDROCK
 
+## VoxelShutdown sets this on quit and quit-to-menu. Workers return immediately.
+## set_world_seed clears it so the next world generates again.
+static var shutting_down := false
+
+# One site is a 10-block cell. A separate salt keeps each ore's cells from matching.
+const _ORE_SITE := 10
+const _POCKET_PERIOD := 3
+const _POCKET_THRESHOLD := 0.82
+
 # Copied from Balance on the main thread in _init. Workers only read these.
 const _SessionCache := preload("res://scripts/world/session_cache.gd")
 
@@ -35,10 +44,6 @@ var _hill_amplitude := 3.0
 var _world_seed := 0
 var _tiers: Array[Dictionary] = []
 var _ore_curves: Array = []
-# Main thread writes these. Workers only read them. Not guarded by the cache mutex.
-var _view_ready := false
-var _view_center := Vector3.ZERO
-var _view_half := 0
 
 
 func _init() -> void:
@@ -48,6 +53,7 @@ func _init() -> void:
 ## Terrain setup passes the seed after Balance.world_seed is resolved. Workers only read it.
 ## The cache opens here, on the main thread, before this generator is attached to the terrain.
 func set_world_seed(world_seed: int) -> void:
+	shutting_down = false
 	_world_seed = world_seed
 	var cache := _SessionCache.new()
 	if cache.open_session(world_seed):
@@ -61,9 +67,9 @@ func _get_used_channels_mask() -> int:
 
 
 func _generate_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> void:
+	if shutting_down:
+		return
 	if _cache != null and _cache.try_restore(out_buffer, origin_in_voxels, lod):
-		# Restored rock still fills mesher padding. Cap outside the loaded box, and do not store the air.
-		_cap_outside_view(out_buffer, origin_in_voxels, lod)
 		return
 	var step := 1 << lod
 	var size := out_buffer.get_size()
@@ -87,46 +93,6 @@ func _generate_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: i
 				out_buffer.set_voxel(id, x, y, z, channel)
 	if _cache != null:
 		_cache.store_type_channel(origin_in_voxels, lod, out_buffer)
-	# Store the real column first. Air outside the loaded box is only for this mesher pass.
-	_cap_outside_view(out_buffer, origin_in_voxels, lod)
-
-
-## Viewer world position and the loaded box half-extent, in voxels. Main thread only.
-func set_loaded_view(center: Vector3, half_extent: int) -> void:
-	_view_center = center
-	_view_half = half_extent
-	_view_ready = true
-
-
-# The outer layer of the buffer, past the loaded view box, becomes air so the
-# outer face is not deleted when the neighbor chunk is unloaded. The core of the
-# block stays as generated. Outside means abs(world - viewer) > half on x, y, or z.
-func _cap_outside_view(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> void:
-	if not _view_ready:
-		return
-	var center := _view_center
-	var half := float(_view_half)
-	var step := 1 << lod
-	var size := out_buffer.get_size()
-	var channel := VoxelBuffer.CHANNEL_TYPE
-	var last_x := size.x - 1
-	var last_y := size.y - 1
-	var last_z := size.z - 1
-	for z in size.z:
-		var edge_z := z == 0 or z == last_z
-		var wz := origin_in_voxels.z + z * step
-		var outside_z := absf(float(wz) - center.z) > half
-		for x in size.x:
-			var edge_xz := edge_z or x == 0 or x == last_x
-			var wx := origin_in_voxels.x + x * step
-			var outside_xz := outside_z or absf(float(wx) - center.x) > half
-			for y in size.y:
-				# Only the buffer's outer layer. The core of a loaded block stays solid.
-				if not edge_xz and y != 0 and y != last_y:
-					continue
-				var wy := origin_in_voxels.y + y * step
-				if outside_xz or absf(float(wy) - center.y) > half:
-					out_buffer.set_voxel(AIR, x, y, z, channel)
 
 
 ## Y of the first empty voxel above the solid column. Spawn on this Y.
@@ -287,9 +253,8 @@ func _solid_id(x: int, y: int, z: int, surface: int, ice_top: bool) -> int:
 		if depth == 1 and ice_top:
 			return ICE
 		return REGOLITH
-	# Veins stay world-space so neighboring blocks sample the same noise and borders match.
-	# The curve percent is how much of that vein is allowed. Host rock fills the rest.
-	var vein := _vein(x, y, z)
+	# Each ore keeps its own cells. Depth min/max and a positive curve still gate it.
+	# The curve percent does not fill a shared blob.
 	var passed: Array[int] = []
 	for curve in _ore_curves:
 		if not (curve is Dictionary):
@@ -303,7 +268,7 @@ func _solid_id(x: int, y: int, z: int, surface: int, ice_top: bool) -> int:
 		var percent := _curve_percent(entry.get("points", PackedVector2Array()), depth)
 		if percent <= 0.0:
 			continue
-		if vein > 1.0 - percent / 100.0:
+		if _ore_pocket(x, y, z, ore_id):
 			passed.append(ore_id)
 	if passed.is_empty():
 		return _host_id(depth)
@@ -400,8 +365,48 @@ func _ore_curve(id: int, min_depth: int, max_depth: int, points: Array) -> Dicti
 	}
 
 
-func _vein(x: int, y: int, z: int) -> float:
-	return _noise3(x, y, z, 6) * 0.65 + _noise3(x + 11, y + 5, z + 19, 3) * 0.35
+func _ore_pocket(x: int, y: int, z: int, ore_id: int) -> bool:
+	var salt := _ore_salt(ore_id)
+	var cx := _floor_div(x, _ORE_SITE)
+	var cy := _floor_div(y, _ORE_SITE)
+	var cz := _floor_div(z, _ORE_SITE)
+	var host := _hash3(cx + salt, cy - salt, cz + salt * 3)
+	if posmod(host, _ore_host_span(ore_id)) != 0:
+		return false
+	return _noise3(x + salt, y - salt, z + salt, _POCKET_PERIOD) >= _POCKET_THRESHOLD
+
+
+func _ore_salt(ore_id: int) -> int:
+	match ore_id:
+		IRON:
+			return 1103
+		COPPER:
+			return 2207
+		SILICA:
+			return 3313
+		BAUXITE:
+			return 4421
+		NICKEL:
+			return 5531
+		ILMENITE:
+			return 6643
+		GOLD:
+			return 7757
+		URANINITE:
+			return 8861
+		CRYSTAL:
+			return 9973
+		_:
+			return 10007 + ore_id * 97
+
+
+# Copper about 1 cell in 4, silica about 1 in 6, iron and the deeper ores about 1 in 7.
+func _ore_host_span(ore_id: int) -> int:
+	if ore_id == COPPER:
+		return 4
+	if ore_id == SILICA:
+		return 6
+	return 7
 
 
 func _value_noise2(x: int, z: int, period: int) -> float:

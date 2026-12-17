@@ -125,6 +125,8 @@ var _crafting_page := false
 var _crafter: Node
 ## recipe index -> last SpinBox count, kept across row rebuilds.
 var _craft_batch: Dictionary = {}
+## recipe index -> max_queueable at the previous row build. Used to bump 0 -> 1 only when crafting becomes possible.
+var _craft_last_max: Dictionary = {}
 var _craft_rebuild_queued := false
 var _rebuilding_craft := false
 var _spin_field: StyleBoxFlat
@@ -144,6 +146,7 @@ var _detail_id := 0
 var _cell_dragged := false
 var _tooltip_timer: Timer
 var _tooltip_id := 0
+var _tooltip_recipe := ""
 var _tooltip_cell: Control
 var _use_popup: PanelContainer
 var _use_button: Button
@@ -151,9 +154,12 @@ var _use_item_id := 0
 var _inventory_cell_px := 0
 var _dev_panel: PanelContainer
 var _dev_instant: CheckButton
-var _dev_freeze: CheckButton
+var _dev_instant_craft: CheckButton
 var _dev_fly: CheckButton
 var _dev_open := false
+var _dev_stat_fields: Dictionary = {}
+var _dev_stat_pauses: Dictionary = {}
+var _clock_label: Label
 
 
 func _ready() -> void:
@@ -180,6 +186,7 @@ func _ready() -> void:
 	_prepare_craft_controls()
 	_prepare_use_popup()
 	_lock_inventory_card()
+	_build_clock_label()
 	_build_dev_panel()
 	_connect_runtime()
 	var waits := 0
@@ -443,9 +450,11 @@ func _sync_already_dead() -> void:
 
 func _process(_delta: float) -> void:
 	_fps_label.text = str(Engine.get_frames_per_second())
+	_refresh_clock()
 	# Job timer only. Rebuilding rows here would reset the count boxes.
 	if _inventory_open and _crafting_page:
 		_refresh_craft_status()
+		_sync_recipe_hover()
 	if _snapshot_has_altitude:
 		return
 	_write_altimeter_from_sim()
@@ -484,6 +493,7 @@ func _apply_snapshot(snapshot: Dictionary) -> void:
 	_apply_altitude(snapshot)
 	_apply_damage_line(snapshot)
 	_apply_suit_line(float(snapshot.get("suit_integrity", 0.0)))
+	_sync_dev_stat_fields_from(snapshot)
 	# Non-trend fields can always refresh; trend keys advance inside arrow helpers.
 	for key in snapshot.keys():
 		if _is_trend_key(str(key)):
@@ -913,6 +923,12 @@ func _rebuild_craft_rows() -> void:
 	_rebuilding_craft = true
 	_clear_inventory_rows()
 	var recipes := _suit_recipes()
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 8)
+	grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var any := false
 	for i in recipes.size():
 		var raw: Variant = recipes[i]
@@ -923,8 +939,11 @@ func _rebuild_craft_rows() -> void:
 		if station != "suit":
 			continue
 		any = true
-		_add_craft_row(i, recipe)
-	if not any:
+		_add_craft_row(grid, i, recipe)
+	if any:
+		_inventory_list.add_child(grid)
+	else:
+		grid.free()
 		var empty := Label.new()
 		empty.text = "No suit recipes"
 		empty.add_theme_color_override("font_color", COLOR_MUTED)
@@ -938,39 +957,38 @@ func _rebuild_craft_rows() -> void:
 func _capture_craft_counts() -> void:
 	if _inventory_list == null:
 		return
-	for child in _inventory_list.get_children():
-		if not (child is Node) or not (child as Node).has_meta(&"recipe_index"):
-			continue
-		var index := int((child as Node).get_meta(&"recipe_index"))
-		var spin := (child as Node).find_child("CraftCount", true, false) as SpinBox
-		if spin == null:
-			continue
-		_craft_batch[index] = int(round(spin.value))
+	_capture_craft_counts_under(_inventory_list)
 
 
-func _add_craft_row(index: int, recipe: Dictionary) -> void:
-	var wrap := HBoxContainer.new()
-	wrap.add_theme_constant_override("separation", 8)
-	wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+func _capture_craft_counts_under(node: Node) -> void:
+	for child in node.get_children():
+		if child.has_meta(&"recipe_index"):
+			var index := int(child.get_meta(&"recipe_index"))
+			var spin := child.find_child("CraftCount", true, false) as SpinBox
+			if spin != null:
+				_craft_batch[index] = int(round(spin.value))
+		_capture_craft_counts_under(child)
+
+
+func _add_craft_row(grid: GridContainer, index: int, recipe: Dictionary) -> void:
+	var wrap := VBoxContainer.new()
+	wrap.add_theme_constant_override("separation", 4)
+	wrap.mouse_filter = Control.MOUSE_FILTER_PASS
 	wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	wrap.set_meta(&"recipe_index", index)
+	wrap.set_meta(&"recipe_tip", _recipe_line(recipe))
+
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 6)
+	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var picture := TextureRect.new()
-	picture.custom_minimum_size = Vector2(40, 40)
+	picture.custom_minimum_size = Vector2(32, 32)
 	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	picture.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	picture.texture = ItemIcon.texture_for_recipe(recipe)
-	wrap.add_child(picture)
-
-	var row := VBoxContainer.new()
-	row.add_theme_constant_override("separation", 2)
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-
-	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 8)
-	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	header.add_child(picture)
 	var title := Label.new()
 	title.text = str(recipe.get("title", "Recipe"))
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -979,31 +997,24 @@ func _add_craft_row(index: int, recipe: Dictionary) -> void:
 	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	title.max_lines_visible = 1
 	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	title.add_theme_color_override("font_color", COLOR_READOUT)
 	title.add_theme_font_size_override("font_size", 14)
 	header.add_child(title)
 
-	var line := RichTextLabel.new()
-	line.bbcode_enabled = true
-	line.fit_content = true
-	line.scroll_active = false
-	line.selection_enabled = false
-	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	line.add_theme_color_override("default_color", COLOR_MUTED)
-	line.add_theme_font_size_override("normal_font_size", 13)
-	if _arrow_font != null:
-		line.add_theme_font_override("normal_font", _arrow_font)
-	line.text = _recipe_line(recipe)
-
-	var controls := HBoxContainer.new()
-	controls.add_theme_constant_override("separation", 8)
-	controls.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var max_count := _max_queueable(index)
 	var stored := int(_craft_batch.get(index, 1))
+	# Only when crafting was impossible and now is not. A chosen 0 stays 0 while ingredients remain.
+	if stored <= 0 and int(_craft_last_max.get(index, -1)) == 0 and max_count >= 1:
+		stored = 1
 	var clamped := clampi(stored, 0, max_count)
 	_craft_batch[index] = clamped
+	_craft_last_max[index] = max_count
+
+	var controls := HBoxContainer.new()
+	controls.add_theme_constant_override("separation", 4)
+	controls.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var min_button := _make_craft_limit_button("Min")
 	var spin := SpinBox.new()
 	spin.name = "CraftCount"
 	spin.min_value = 0.0
@@ -1013,39 +1024,76 @@ func _add_craft_row(index: int, recipe: Dictionary) -> void:
 	spin.allow_greater = false
 	spin.allow_lesser = false
 	spin.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	spin.custom_minimum_size = Vector2(70, 28)
+	spin.custom_minimum_size = Vector2(54, 26)
 	spin.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	spin.mouse_filter = Control.MOUSE_FILTER_STOP
 	spin.value = float(clamped)
 	_style_spin(spin)
 	spin.value_changed.connect(_on_craft_count_changed.bind(index))
-	var craft := Button.new()
-	craft.text = "Craft"
-	craft.custom_minimum_size = Vector2(112, 28)
-	craft.mouse_filter = Control.MOUSE_FILTER_STOP
-	_style_like_page_button(craft)
+	var max_button := _make_craft_limit_button("Max")
+	var craft := _make_craft_limit_button("Craft")
+	craft.custom_minimum_size = Vector2(52, 26)
+	craft.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	min_button.pressed.connect(_on_craft_min_pressed.bind(spin))
+	max_button.pressed.connect(_on_craft_max_pressed.bind(index, spin))
 	craft.pressed.connect(_on_craft_pressed.bind(index, spin))
+	controls.add_child(min_button)
 	controls.add_child(spin)
+	controls.add_child(max_button)
 	controls.add_child(craft)
 
-	row.add_child(header)
-	row.add_child(line)
-	row.add_child(controls)
-	wrap.add_child(row)
-	_inventory_list.add_child(wrap)
+	wrap.add_child(header)
+	wrap.add_child(controls)
+	grid.add_child(wrap)
+
+
+func _make_craft_limit_button(label: String) -> Button:
+	var button := Button.new()
+	button.text = label
+	button.custom_minimum_size = Vector2(36, 26)
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_style_like_page_button(button)
+	_tighten_button(button)
+	button.add_theme_font_size_override("font_size", 12)
+	return button
+
+
+func _tighten_button(button: Button) -> void:
+	for state_name in ["normal", "hover", "pressed", "focus"]:
+		var style := button.get_theme_stylebox(state_name)
+		if style is StyleBoxFlat:
+			var box := (style as StyleBoxFlat).duplicate() as StyleBoxFlat
+			box.content_margin_left = 4.0
+			box.content_margin_right = 4.0
+			box.content_margin_top = 2.0
+			box.content_margin_bottom = 2.0
+			button.add_theme_stylebox_override(state_name, box)
+
+
+func _on_craft_min_pressed(spin: SpinBox) -> void:
+	if is_instance_valid(spin):
+		spin.value = 0.0
+
+
+func _on_craft_max_pressed(index: int, spin: SpinBox) -> void:
+	if not is_instance_valid(spin):
+		return
+	var cap := _max_queueable(index)
+	spin.max_value = float(cap)
+	spin.value = float(cap)
 
 
 func _recipe_line(recipe: Dictionary) -> String:
-	var inputs := _stack_bbcode(recipe.get("inputs", {}))
-	var outputs := _stack_bbcode(recipe.get("outputs", {}))
+	var inputs := _stack_plain(recipe.get("inputs", {}))
+	var outputs := _stack_plain(recipe.get("outputs", {}))
 	if inputs.is_empty():
 		inputs = "—"
 	if outputs.is_empty():
 		outputs = "—"
-	return "%s   [color=#85908a]%s[/color]   %s" % [inputs, ARROW_RIGHT, outputs]
+	return "%s  %s  %s" % [inputs, ARROW_RIGHT, outputs]
 
 
-func _stack_bbcode(raw: Variant) -> String:
+func _stack_plain(raw: Variant) -> String:
 	if typeof(raw) != TYPE_DICTIONARY:
 		return ""
 	var stacks: Dictionary = raw
@@ -1053,14 +1101,10 @@ func _stack_bbcode(raw: Variant) -> String:
 	for key in stacks.keys():
 		var id := int(key)
 		var amount := int(stacks[key])
-		var color := MaterialDB.color_of(id)
-		var name := _bbcode_escape(MaterialDB.display_name(id))
-		parts.append("[color=#%s]%d %s[/color]" % [color.to_html(false), amount, name])
+		if amount <= 0:
+			continue
+		parts.append("%d %s" % [amount, MaterialDB.display_name(id)])
 	return ", ".join(parts)
-
-
-func _bbcode_escape(text: String) -> String:
-	return text.replace("[", "[lb]")
 
 
 func _on_craft_count_changed(value: float, index: int) -> void:
@@ -1566,6 +1610,7 @@ func _on_cell_unhover(id: int, cell: Control) -> void:
 
 func _arm_tooltip(id: int, cell: Control) -> void:
 	_tooltip_id = id
+	_tooltip_recipe = ""
 	_tooltip_cell = cell
 	if _tooltip != null:
 		_tooltip.visible = false
@@ -1573,8 +1618,48 @@ func _arm_tooltip(id: int, cell: Control) -> void:
 		_tooltip_timer.start()
 
 
+func _arm_recipe_tooltip(text: String, row: Control) -> void:
+	if text.is_empty():
+		_hide_tooltip()
+		return
+	_tooltip_id = 0
+	_tooltip_recipe = text
+	_tooltip_cell = row
+	if _tooltip != null:
+		_tooltip.visible = false
+	if _tooltip_timer != null:
+		_tooltip_timer.start()
+
+
+func _sync_recipe_hover() -> void:
+	var row := _recipe_row_at_pointer()
+	if row == null:
+		if _tooltip_cell != null and _tooltip_cell.has_meta(&"recipe_tip"):
+			_hide_tooltip()
+		return
+	var text := str(row.get_meta(&"recipe_tip", ""))
+	if _tooltip_cell == row and _tooltip_recipe == text:
+		return
+	_arm_recipe_tooltip(text, row)
+
+
+func _recipe_row_at_pointer() -> Control:
+	var viewport := get_viewport()
+	if viewport == null:
+		return null
+	var node: Node = viewport.gui_get_hovered_control()
+	while node != null:
+		if node is Control and (node as Control).has_meta(&"recipe_tip"):
+			return node as Control
+		if node == _inventory_list:
+			return null
+		node = node.get_parent()
+	return null
+
+
 func _hide_tooltip() -> void:
 	_tooltip_id = 0
+	_tooltip_recipe = ""
 	_tooltip_cell = null
 	if _tooltip_timer != null:
 		_tooltip_timer.stop()
@@ -1583,11 +1668,16 @@ func _hide_tooltip() -> void:
 
 
 func _on_tooltip_timeout() -> void:
-	if _tooltip_id <= 0 or _tooltip == null or _tooltip_label == null:
+	if _tooltip == null or _tooltip_label == null:
 		return
 	if not is_instance_valid(_tooltip_cell):
 		return
-	_tooltip_label.text = MaterialDB.display_name(_tooltip_id)
+	var text := _tooltip_recipe
+	if text.is_empty():
+		if _tooltip_id <= 0:
+			return
+		text = MaterialDB.display_name(_tooltip_id)
+	_tooltip_label.text = text
 	_tooltip.visible = true
 	_tooltip.reset_size()
 	var rect := _tooltip_cell.get_global_rect()
@@ -1960,6 +2050,8 @@ func _apply_look_lock() -> void:
 
 
 func _set_dev_open(open: bool) -> void:
+	if not open:
+		_release_dev_stat_focus()
 	_dev_open = open
 	if _dev_panel != null:
 		_dev_panel.visible = open
@@ -1973,22 +2065,61 @@ func _set_dev_open(open: bool) -> void:
 func _sync_dev_checks() -> void:
 	if _dev_instant != null:
 		_dev_instant.set_pressed_no_signal(DevFlagsScript.instant_mine)
-	if _dev_freeze != null:
-		_dev_freeze.set_pressed_no_signal(DevFlagsScript.freeze_stats)
+	if _dev_instant_craft != null:
+		_dev_instant_craft.set_pressed_no_signal(DevFlagsScript.instant_craft)
 	if _dev_fly != null:
 		_dev_fly.set_pressed_no_signal(DevFlagsScript.fly)
+	for key in _dev_stat_pauses.keys():
+		var pause := _dev_stat_pauses[key] as CheckBox
+		if pause != null:
+			pause.set_pressed_no_signal(DevFlagsScript.stat_is_paused(str(key)))
+	_sync_dev_stat_fields()
 
 
 func _on_dev_instant_toggled(on: bool) -> void:
 	DevFlagsScript.instant_mine = on
 
 
-func _on_dev_freeze_toggled(on: bool) -> void:
-	DevFlagsScript.freeze_stats = on
+func _on_dev_instant_craft_toggled(on: bool) -> void:
+	DevFlagsScript.instant_craft = on
 
 
 func _on_dev_fly_toggled(on: bool) -> void:
 	DevFlagsScript.fly = on
+
+
+func _build_clock_label() -> void:
+	_clock_label = Label.new()
+	_clock_label.name = "ClockLabel"
+	_clock_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_clock_label.anchor_left = 1.0
+	_clock_label.anchor_top = 0.0
+	_clock_label.anchor_right = 1.0
+	_clock_label.anchor_bottom = 0.0
+	_clock_label.offset_left = -120.0
+	_clock_label.offset_top = 12.0
+	_clock_label.offset_right = -16.0
+	_clock_label.offset_bottom = 34.0
+	_clock_label.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_clock_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_clock_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_clock_label.add_theme_color_override("font_color", COLOR_READOUT)
+	_clock_label.add_theme_font_size_override("font_size", 14)
+	_clock_label.visible = false
+	add_child(_clock_label)
+
+
+func _refresh_clock() -> void:
+	if _clock_label == null:
+		return
+	var text := ""
+	var tree := get_tree()
+	if tree != null:
+		var sky := tree.get_first_node_in_group(&"sky_rig")
+		if is_instance_valid(sky) and sky.has_method(&"clock_text"):
+			text = str(sky.call(&"clock_text")).strip_edges()
+	_clock_label.text = text
+	_clock_label.visible = not text.is_empty()
 
 
 func _build_dev_panel() -> void:
@@ -2009,7 +2140,7 @@ func _build_dev_panel() -> void:
 	panel.content_margin_bottom = 8.0
 	_dev_panel.add_theme_stylebox_override("panel", panel)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 2)
+	box.add_theme_constant_override("separation", 4)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_dev_panel.add_child(box)
 	var title := Label.new()
@@ -2019,16 +2150,181 @@ func _build_dev_panel() -> void:
 	title.add_theme_color_override("font_color", Color(0.9, 0.86, 0.74, 1))
 	title.add_theme_font_size_override("font_size", 16)
 	box.add_child(title)
+	var toggles := HBoxContainer.new()
+	toggles.add_theme_constant_override("separation", 8)
+	toggles.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_dev_instant = _make_dev_check("Instant mine")
-	_dev_freeze = _make_dev_check("Freeze stats")
+	_dev_instant_craft = _make_dev_check("Instant craft")
 	_dev_fly = _make_dev_check("Fly")
-	box.add_child(_dev_instant)
-	box.add_child(_dev_freeze)
-	box.add_child(_dev_fly)
+	toggles.add_child(_dev_instant)
+	toggles.add_child(_dev_instant_craft)
+	toggles.add_child(_dev_fly)
+	box.add_child(toggles)
 	_dev_instant.toggled.connect(_on_dev_instant_toggled)
-	_dev_freeze.toggled.connect(_on_dev_freeze_toggled)
+	_dev_instant_craft.toggled.connect(_on_dev_instant_craft_toggled)
 	_dev_fly.toggled.connect(_on_dev_fly_toggled)
+	var stats_title := Label.new()
+	stats_title.text = "Stats"
+	stats_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stats_title.add_theme_color_override("font_color", COLOR_MUTED)
+	stats_title.add_theme_font_size_override("font_size", 13)
+	box.add_child(stats_title)
+	_add_dev_stat_row(box, "health", "Health", true)
+	_add_dev_stat_row(box, "hunger", "Hunger", true)
+	_add_dev_stat_row(box, "thirst", "Thirst", true)
+	_add_dev_stat_row(box, "oxygen", "Oxygen", true)
+	_add_dev_stat_row(box, "suit_energy", "Suit energy", true)
+	_add_dev_stat_row(box, "suit_integrity", "Suit integrity", true)
+	_add_dev_stat_row(box, "temperature", "Temperature", false)
+	_add_dev_stat_row(box, "radiation", "Radiation", true)
 	add_child(_dev_panel)
+
+
+func _add_dev_stat_row(box: VBoxContainer, key: String, label_text: String, with_empty: bool) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var name := Label.new()
+	name.text = label_text
+	name.custom_minimum_size = Vector2(108, 0)
+	name.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	name.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	name.add_theme_color_override("font_color", COLOR_READOUT)
+	name.add_theme_font_size_override("font_size", 13)
+	row.add_child(name)
+	var edit := LineEdit.new()
+	edit.name = "DevStat_" + key
+	edit.custom_minimum_size = Vector2(72, 26)
+	edit.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	edit.mouse_filter = Control.MOUSE_FILTER_STOP
+	edit.focus_mode = Control.FOCUS_CLICK
+	edit.text = "0"
+	_style_dev_edit(edit)
+	edit.text_submitted.connect(_on_dev_stat_submitted.bind(key))
+	edit.focus_exited.connect(_on_dev_stat_focus_exited.bind(key, edit))
+	row.add_child(edit)
+	_dev_stat_fields[key] = edit
+	var pause := CheckBox.new()
+	pause.text = "Pause"
+	pause.focus_mode = Control.FOCUS_NONE
+	pause.mouse_filter = Control.MOUSE_FILTER_STOP
+	pause.add_theme_color_override("font_color", COLOR_READOUT)
+	pause.add_theme_color_override("font_hover_color", COLOR_READOUT)
+	pause.add_theme_color_override("font_pressed_color", COLOR_READOUT)
+	pause.add_theme_font_size_override("font_size", 13)
+	pause.toggled.connect(_on_dev_stat_pause_toggled.bind(key))
+	row.add_child(pause)
+	_dev_stat_pauses[key] = pause
+	var refill := _make_dev_button("Refill")
+	refill.pressed.connect(_on_dev_stat_refill.bind(key))
+	row.add_child(refill)
+	if with_empty:
+		var empty := _make_dev_button("Empty")
+		empty.pressed.connect(_on_dev_stat_empty.bind(key))
+		row.add_child(empty)
+	box.add_child(row)
+
+
+func _style_dev_edit(edit: LineEdit) -> void:
+	_ensure_spin_styles()
+	edit.add_theme_color_override("font_color", COLOR_READOUT)
+	edit.add_theme_font_size_override("font_size", 14)
+	edit.add_theme_color_override("caret_color", Color(0.9, 0.86, 0.74, 1))
+	if _spin_field != null:
+		edit.add_theme_stylebox_override("normal", _spin_field)
+	if _spin_field_focus != null:
+		edit.add_theme_stylebox_override("focus", _spin_field_focus)
+
+
+func _make_dev_button(label: String) -> Button:
+	var button := Button.new()
+	button.text = label
+	button.custom_minimum_size = Vector2(58, 26)
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_style_like_page_button(button)
+	_tighten_button(button)
+	button.add_theme_font_size_override("font_size", 12)
+	return button
+
+
+func _on_dev_stat_submitted(text: String, key: String) -> void:
+	_apply_dev_stat_text(key, text)
+
+
+func _on_dev_stat_focus_exited(key: String, edit: LineEdit) -> void:
+	if is_instance_valid(edit):
+		_apply_dev_stat_text(key, edit.text)
+
+
+func _apply_dev_stat_text(key: String, text: String) -> void:
+	if not is_inside_tree():
+		return
+	var cleaned := text.strip_edges()
+	if not cleaned.is_valid_float():
+		_sync_dev_stat_fields()
+		return
+	if _stats == null or not is_instance_valid(_stats) or not _stats.has_method(&"dev_set_stat"):
+		return
+	_stats.call(&"dev_set_stat", key, float(cleaned))
+
+
+func _on_dev_stat_pause_toggled(on: bool, key: String) -> void:
+	DevFlagsScript.set_stat_paused(key, on)
+
+
+func _on_dev_stat_refill(key: String) -> void:
+	if _stats != null and is_instance_valid(_stats) and _stats.has_method(&"dev_refill_stat"):
+		_stats.call(&"dev_refill_stat", key)
+
+
+func _on_dev_stat_empty(key: String) -> void:
+	if _stats != null and is_instance_valid(_stats) and _stats.has_method(&"dev_empty_stat"):
+		_stats.call(&"dev_empty_stat", key)
+
+
+func _release_dev_stat_focus() -> void:
+	var viewport := get_viewport()
+	if viewport == null:
+		return
+	var focused := viewport.gui_get_focus_owner()
+	if focused == null:
+		return
+	for key in _dev_stat_fields.keys():
+		var edit := _dev_stat_fields[key] as LineEdit
+		if edit != null and focused == edit:
+			edit.release_focus()
+			return
+
+
+func _sync_dev_stat_fields() -> void:
+	if _stats == null or not is_instance_valid(_stats) or not _stats.has_method(&"snapshot"):
+		return
+	var snap: Variant = _stats.call(&"snapshot")
+	if snap is Dictionary:
+		_sync_dev_stat_fields_from(snap)
+
+
+func _sync_dev_stat_fields_from(snapshot: Dictionary) -> void:
+	for key in _dev_stat_fields.keys():
+		var edit := _dev_stat_fields[key] as LineEdit
+		if edit == null or edit.has_focus():
+			continue
+		var shown := _format_dev_stat(_dev_stat_live(snapshot, str(key)))
+		if edit.text != shown:
+			edit.text = shown
+
+
+func _dev_stat_live(snapshot: Dictionary, key: String) -> float:
+	if key == "temperature":
+		return float(snapshot.get("core_c", 0.0))
+	return float(snapshot.get(key, 0.0))
+
+
+func _format_dev_stat(value: float) -> String:
+	if absf(value - roundf(value)) < 0.05:
+		return str(int(round(value)))
+	return "%.1f" % value
 
 
 func _make_dev_check(label: String) -> CheckButton:

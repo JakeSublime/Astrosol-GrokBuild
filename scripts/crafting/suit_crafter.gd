@@ -5,6 +5,7 @@ extends Node
 signal changed
 
 const _Recipes := preload("res://scripts/crafting/recipes.gd")
+const DevFlagsScript := preload("res://scripts/dev/dev_flags.gd")
 
 var _queue: Array[int] = []
 var _active: bool = false
@@ -22,12 +23,20 @@ func _process(delta: float) -> void:
 		return
 	if _queue.is_empty():
 		return
+	var started_now := false
 	if not _active:
 		var before := _queue.size()
 		var started := _kick()
+		started_now = started
 		if started or _queue.size() != before:
 			changed.emit()
 		if not _active:
+			return
+	# Duration 0: the job that just started finishes on the following tick.
+	# A job already running finishes on this tick. The backpack hold above still waits.
+	if DevFlagsScript.instant_craft:
+		_seconds_left = 0.0
+		if started_now:
 			return
 	var spent := delta
 	if _seconds_left < spent:
@@ -159,7 +168,7 @@ func _start_front() -> bool:
 		return false
 	_active = true
 	_holding = false
-	_seconds_left = float(recipe.get("seconds", 0.0))
+	_seconds_left = 0.0 if DevFlagsScript.instant_craft else float(recipe.get("seconds", 0.0))
 	return true
 
 

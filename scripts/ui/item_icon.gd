@@ -22,8 +22,10 @@ static func texture_for(id: int) -> Texture2D:
 		_draw_bottle(image, Color(0.78, 0.86, 0.9, 1), Color(0.22, 0.48, 0.88, 1), 20)
 	elif id == MaterialDB.ID_ELECTROLYTE:
 		_draw_flask(image, _ink(MaterialDB.color_of(id), Color(0.46, 0.74, 0.28, 1)))
-	elif id == MaterialDB.ID_REGOLITH_SAND or id == MaterialDB.ID_BASALT_SAND:
-		_draw_pile(image, _ink(MaterialDB.color_of(id), Color(0.62, 0.56, 0.46, 1)))
+	elif id == MaterialDB.ID_REGOLITH_SAND:
+		_draw_regolith_sand(image, _ink(MaterialDB.color_of(id), Color(0.68, 0.62, 0.52, 1)))
+	elif id == MaterialDB.ID_BASALT_SAND:
+		_draw_basalt_sand(image, _ink(MaterialDB.color_of(id), Color(0.38, 0.38, 0.42, 1)))
 	elif id == MaterialDB.ID_COPPER_INGOT or id == MaterialDB.ID_IRON_INGOT or id == MaterialDB.ID_ALUMINUM_INGOT:
 		_draw_bar(image, _ink(MaterialDB.color_of(id), Color(0.72, 0.74, 0.76, 1)))
 	elif id == MaterialDB.ID_BASIC_SUIT_RECHARGER:
@@ -264,43 +266,104 @@ static func _draw_flask(image: Image, juice: Color) -> void:
 	_rect(image, 14, 16, 1, 6, _mul(glass, 1.2))
 
 
-static func _draw_pile(image: Image, sand: Color) -> void:
-	var base_y := 27
-	var height := 14
-	var max_half := 11
-	for y in range(base_y - height, base_y + 1):
-		var dy := float(base_y - y) / float(height)
-		var half := int(round(float(max_half) * sqrt(maxf(0.0, 1.0 - dy * dy))))
+static func _hash01(x: int, y: int) -> float:
+	var n := (x * 53 + y * 97 + 11) * 13
+	return float(absi(n % 100)) / 99.0
+
+
+static func _sand_grain(x: int, y: int, dark: Color, mid: Color, light: Color, fleck: Color, rocky: bool) -> Color:
+	var n := _hash01(x, y)
+	if rocky:
+		if n > 0.9:
+			return fleck
+		if n > 0.74:
+			return light
+		if n > 0.42:
+			return dark
+		return mid
+	if n > 0.88:
+		return fleck
+	if n > 0.62:
+		return light
+	if n > 0.36:
+		return dark
+	return mid
+
+
+## Wide low dune. Specks stay near the tan material color.
+static func _draw_regolith_sand(image: Image, sand: Color) -> void:
+	var dark := _mul(sand, 0.74)
+	var light := _mul(sand, 1.18)
+	var fleck := _mul(sand, 1.36)
+	_hline(image, 3, 29, 29, _mul(sand, 0.42))
+	for y in range(20, 29):
+		var t := float(28 - y) / 8.0
+		var half := int(round(12.0 * sqrt(maxf(0.0, 1.0 - t * t))))
 		for x in range(16 - half, 17 + half):
-			var grain := _grain(x, y)
-			var scale := 0.72 + grain * 0.5
-			if y > base_y - 3:
-				scale *= 0.78
-			_px(image, x, y, _mul(sand, scale))
-	_hline(image, 6, 26, 28, _mul(sand, 0.45))
+			_px(image, x, y, _sand_grain(x, y, dark, sand, light, fleck, false))
+	for y in range(16, 24):
+		var t := float(23 - y) / 7.0
+		var half := int(round(5.0 * sqrt(maxf(0.0, 1.0 - t * t))))
+		for x in range(11 - half, 12 + half):
+			_px(image, x, y, _sand_grain(x, y, dark, sand, light, fleck, false))
 
 
-static func _grain(x: int, y: int) -> float:
-	var n := (x * 17 + y * 31) * 13
-	return float(absi(n % 7)) / 6.0
+## Steep jagged heap. Dark grains and a few pale chips, not a tinted copy of the dune.
+static func _draw_basalt_sand(image: Image, sand: Color) -> void:
+	var dark := _mul(sand, 0.42)
+	var chip := _mul(sand, 1.45)
+	var pale := Color(
+		clampf(sand.r + 0.34, 0.0, 1.0),
+		clampf(sand.g + 0.34, 0.0, 1.0),
+		clampf(sand.b + 0.36, 0.0, 1.0),
+		1.0
+	)
+	_hline(image, 7, 27, 29, _mul(sand, 0.32))
+	var cx := 18
+	for y in range(11, 29):
+		var t := float(y - 11) / 17.0
+		var half := int(round(lerpf(1.0, 7.0, t)))
+		for x in range(cx - half, cx + half + 1):
+			if absi(x - cx) == half and _hash01(x, y) > 0.55:
+				continue
+			_px(image, x, y, _sand_grain(x, y, dark, sand, chip, pale, true))
+	for y in range(22, 29):
+		var t := float(y - 22) / 6.0
+		var half := int(round(lerpf(1.0, 4.0, t)))
+		for x in range(9 - half, 10 + half):
+			_px(image, x, y, _sand_grain(x + 4, y, dark, sand, chip, pale, true))
 
 
 static func _draw_bar(image: Image, metal: Color) -> void:
-	var edge := _mul(metal, 0.35)
-	var shine := _mul(metal, 1.35)
-	var shade := _mul(metal, 0.62)
-	for y in range(14, 19):
-		var shift := y - 14
-		_hline(image, 7 + shift, 22 + shift, y, edge)
-		_hline(image, 8 + shift, 21 + shift, y, shine if y <= 15 else _mul(metal, 1.05))
-	for y in range(19, 26):
-		_hline(image, 7, 22, y, edge)
-		var face := metal if y < 24 else shade
-		_hline(image, 8, 21, y, face)
-	for y in range(19, 26):
-		var shift := y - 19
-		_px(image, 23 + mini(shift, 4), y - mini(shift, 4), shade)
-		_px(image, 24 + mini(shift, 4), y - mini(shift, 4), edge)
+	var outline := _mul(metal, 0.28)
+	var shade := _mul(metal, 0.46)
+	var side := _mul(metal, 0.64)
+	var bevel := _mul(metal, 1.16)
+	var hi := metal.lerp(Color(1, 1, 1, 1), 0.58)
+	for y in range(14, 25):
+		var inset := 0
+		if y == 14:
+			inset = 2
+		elif y == 15:
+			inset = 1
+		for x in range(5 + inset, 27 - inset):
+			var color := metal
+			if y == 14:
+				color = hi
+			elif y == 15:
+				color = bevel
+			elif x >= 24:
+				color = side
+			elif x <= 7:
+				color = bevel
+			elif y >= 23:
+				color = shade
+			if x == 5 + inset or x == 26 - inset or y == 24:
+				color = outline
+			_px(image, x, y, color)
+	for y in range(16, 24):
+		_px(image, 26, y, shade)
+		_px(image, 27, y, outline)
 
 
 static func _draw_battery(image: Image, tint: Color) -> void:
@@ -312,22 +375,51 @@ static func _draw_battery(image: Image, tint: Color) -> void:
 	_rect(image, 9, 8, 14, 19, _mul(body, 1.4))
 	_rect(image, 10, 9, 12, 17, body)
 	_rect(image, 12, 12, 8, 9, charge)
-	_draw_bolt(image, Color(0.98, 0.94, 0.62, 1))
 	_rect(image, 11, 23, 10, 2, _mul(charge, 0.7))
+	_draw_bolt(image, Color(1.0, 0.97, 0.72, 1))
 
 
 static func _draw_bolt(image: Image, bolt: Color) -> void:
-	var shade := _mul(bolt, 0.72)
-	# Jagged diagonal. A cross would read as a plus.
-	_hline(image, 17, 19, 11, bolt)
-	_hline(image, 16, 18, 12, bolt)
-	_hline(image, 15, 17, 13, shade)
-	_hline(image, 13, 18, 14, bolt)
-	_hline(image, 13, 16, 15, bolt)
-	_hline(image, 14, 16, 16, shade)
-	_hline(image, 15, 17, 17, bolt)
-	_hline(image, 16, 18, 18, bolt)
-	_hline(image, 17, 18, 19, shade)
+	var core := bolt.lerp(Color(1, 1, 1, 1), 0.78)
+	# Four segments: down-left, back right, down-left, down-right.
+	var pts: Array[Vector2i] = [
+		Vector2i(18, 12),
+		Vector2i(13, 15),
+		Vector2i(18, 16),
+		Vector2i(13, 19),
+		Vector2i(17, 21),
+	]
+	for i in range(pts.size() - 1):
+		_thick_segment(image, pts[i], pts[i + 1], bolt, core)
+
+
+static func _thick_segment(image: Image, a: Vector2i, b: Vector2i, edge: Color, core: Color) -> void:
+	var x0 := a.x
+	var y0 := a.y
+	var x1 := b.x
+	var y1 := b.y
+	var dx := absi(x1 - x0)
+	var dy := -absi(y1 - y0)
+	var sx := 1 if x0 < x1 else -1
+	var sy := 1 if y0 < y1 else -1
+	var err := dx + dy
+	var guard := 0
+	while guard < 40:
+		guard += 1
+		for oy in range(-1, 2):
+			for ox in range(-1, 2):
+				if absi(ox) + absi(oy) <= 1:
+					_px(image, x0 + ox, y0 + oy, edge)
+		_px(image, x0, y0, core)
+		if x0 == x1 and y0 == y1:
+			break
+		var e2 := 2 * err
+		if e2 >= dy:
+			err += dy
+			x0 += sx
+		if e2 <= dx:
+			err += dx
+			y0 += sy
 
 
 static func _draw_suit(image: Image) -> void:

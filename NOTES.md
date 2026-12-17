@@ -1,5 +1,11 @@
 # Astrosol slice notes
 
+## Quit, light floor, and ore pockets
+
+Quit and quit-to-menu set a generator shutdown flag and leave after a few frames. They do not set viewer distance to 0, so Exit does not wait for chunks to finish. The view-edge air cap is gone, so bedrock stays solid. Directional light stays off until the body is 8 degrees up, then fades in over 4 seconds, and is already off again once it drops below 8. Ores are separate pockets: copper about 1 site in 4, silica 1 in 6, iron and the deeper ores about 1 in 7, and only a handful of blocks inside each site. The hand converter is at `(0.16, -0.07, -0.13)`. Helmet energy is 0.92. Instant mine waits 0.1 seconds between breaks.
+
+The crafting page is two columns. Ingredient text shows on hover. The count has Min and Max, and a 0 becomes 1 only when a recipe first becomes affordable. F1 has Instant craft and a row for each stat: pause, type a value, refill, and empty. Freeze stats is gone. The clock is `HH:MM`, 06:00 at sunrise. Sand, ingot, and recharger icons were redrawn. Main-menu highlight follows the pointer.
+
 ## Light shell, ores, and mining cost
 
 The hand converter sits closer to the corner at `(0.18, -0.08, -0.13)`. Sunrise lamps stay dark until 3 degrees above the local surface, then ease in over 4 seconds. The outer layer of a mesh block that lies outside the loaded view becomes air for meshing only, so the view edge has a face and a low sun does not shine into mined rooms through an unloaded neighbor. That air is not written to the session cache. Ore curve shoulders are 12 and peaks are 40. `mine_energy_scale` is 0.1. Freeze stats keeps suit energy where it is, including mining and crafting. The crafting page shows a 22px status line above the 52px queue.
