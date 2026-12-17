@@ -84,11 +84,26 @@ func _ready() -> void:
 	viewer.requires_collisions = true
 	camera.add_child(viewer)
 	_viewer = viewer
+	_publish_view_sphere()
 
 
 func _process(delta: float) -> void:
+	# Paste before scheduling. A new fill must not start while this frame is pasting.
+	if _terrain != null:
+		_MoonGenerator.hand_off_ready_block(_terrain)
+	_publish_view_sphere()
 	_pace_autosave(delta)
 	_pace_spawn_view()
+
+
+## Current viewer position and view_distance. Entered blocks are queued to a worker.
+## This does not fill noise and does not paste.
+func _publish_view_sphere() -> void:
+	if _viewer == null:
+		return
+	_MoonGenerator.set_view_sphere(_viewer.global_position, float(_viewer.view_distance))
+	if _terrain != null:
+		_MoonGenerator.schedule_entered_blocks(_terrain, 2)
 
 
 ## Every 300 seconds, write chunks that are not on disk yet. A handful per frame, then stop.
@@ -126,8 +141,8 @@ func _pace_spawn_view() -> void:
 	_viewer.view_distance = mini(_viewer.view_distance + _VIEW_GROW_VOXELS, _full_view)
 
 
-## Blocks inside the spawn view radius. is_area_meshed does not generate.
-## A 48 m cube around the camera block includes neighbors this radius never loads.
+## Blocks of the viewer box whose centers lie in the view sphere.
+## is_area_meshed does not generate. Diagonal corners of that box are left out.
 func _spawn_ring_ready() -> bool:
 	if _terrain == null or _viewer == null:
 		return false
@@ -146,11 +161,20 @@ func _spawn_ring_ready() -> bool:
 	var block_max := Vector3i(_voxel_to_block(max_voxel.x), _voxel_to_block(max_voxel.y), _voxel_to_block(max_voxel.z))
 	if block_max.x <= block_min.x or block_max.y <= block_min.y or block_max.z <= block_min.z:
 		return false
-	var origin := Vector3(block_min) * float(MESH_BLOCK_SIZE)
-	var size := Vector3(block_max - block_min) * float(MESH_BLOCK_SIZE)
 	# One voxel short of the next block, so the test does not require a neighbor that stays unloaded.
-	var area := AABB(origin, size - Vector3.ONE)
-	return bool(_terrain.call(&"is_area_meshed", area))
+	var block_extent := Vector3(MESH_BLOCK_SIZE, MESH_BLOCK_SIZE, MESH_BLOCK_SIZE) - Vector3.ONE
+	var inside := false
+	for bz in range(block_min.z, block_max.z):
+		for by in range(block_min.y, block_max.y):
+			for bx in range(block_min.x, block_max.x):
+				var origin := Vector3i(bx, by, bz) * MESH_BLOCK_SIZE
+				if not _MoonGenerator.block_in_view_sphere(origin, MESH_BLOCK_SIZE):
+					continue
+				inside = true
+				var area := AABB(Vector3(origin), block_extent)
+				if not bool(_terrain.call(&"is_area_meshed", area)):
+					return false
+	return inside
 
 
 func _voxel_to_block(voxel: int) -> int:

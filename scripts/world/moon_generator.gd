@@ -24,6 +24,33 @@ const BEDROCK := 15 # MaterialDB.ID_BEDROCK
 ## set_world_seed clears it so the next world generates again.
 static var shutting_down := false
 
+## View sphere and skipped blocks. Workers read this copy. They do not touch the scene tree.
+## VoxelTerrain only requests a box. There is no API to cancel that request, so a block
+## outside the sphere is remembered here and left as air. A pool task fills it once the
+## center enters. The frame pastes one finished buffer when a task has left one ready.
+## A later LOD pass replaces this with VoxelLodTerrain's octree. This is not that pass.
+static var _view_mutex := Mutex.new()
+static var _view_center := Vector3.ZERO
+static var _view_radius := 0.0
+static var _view_sphere_set := false
+## Key is Vector4i(origin.x, origin.y, origin.z, lod). Value is the block size on X.
+## One entry per key. _inflight is a key whose noise fill is already running.
+static var _skipped := {}
+static var _inflight := {}
+## Buffers a pool task has finished. The frame pastes one when one is already waiting.
+static var _paste_mutex := Mutex.new()
+static var _pending_pastes: Array = []
+static var _epoch := 0
+## Pool fills in flight. The frame does not paste while one of these is running,
+## and a fill is not started while the frame is pasting.
+static var _task_mutex := Mutex.new()
+static var _outstanding := 0
+static var _pasting := false
+
+const _TAKE_SKIP := 0
+const _TAKE_FILL := 1
+const _TAKE_WAIT := 2
+
 # One site is a 10-block cell. A separate salt keeps each ore's cells from matching.
 const _ORE_SITE := 10
 const _POCKET_PERIOD := 3
@@ -54,6 +81,7 @@ func _init() -> void:
 ## The cache opens here, on the main thread, before this generator is attached to the terrain.
 func set_world_seed(world_seed: int) -> void:
 	shutting_down = false
+	_clear_view_state()
 	_world_seed = world_seed
 	var cache := _SessionCache.new()
 	if cache.open_session(world_seed):
@@ -69,8 +97,307 @@ func _get_used_channels_mask() -> int:
 func _generate_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> void:
 	if shutting_down:
 		return
-	if _cache != null and _cache.try_restore(out_buffer, origin_in_voxels, lod):
+	if _restore_cached(out_buffer, origin_in_voxels, lod):
 		return
+	var block_size := out_buffer.get_size().x
+	var key := _block_key(origin_in_voxels, lod)
+	var take := _take_block(origin_in_voxels, lod, block_size)
+	if take == _TAKE_SKIP:
+		# Buffer stays at the air the engine handed us. No mesh, no collision,
+		# and that air is not written into the session map.
+		return
+	if take == _TAKE_WAIT:
+		# Another task already owns this key. Copy the cache if it landed.
+		# Otherwise leave the air. Do not block this voxel thread.
+		_restore_cached(out_buffer, origin_in_voxels, lod)
+		return
+	if shutting_down:
+		_release_inflight(key)
+		return
+	_fill_block(out_buffer, origin_in_voxels, lod)
+	if shutting_down:
+		_release_inflight(key)
+		return
+	if _cache != null:
+		_cache.store_type_channel(origin_in_voxels, lod, out_buffer)
+	_release_inflight(key)
+
+
+## Stores the viewer copy workers read. Does not touch the scene tree.
+static func set_view_sphere(center: Vector3, radius: float) -> void:
+	_view_mutex.lock()
+	_view_center = center
+	_view_radius = radius
+	_view_sphere_set = true
+	_view_mutex.unlock()
+
+
+## True when the block center (origin + half the block size on each axis) is within radius of the stored center.
+## Until set_view_sphere has been called at least once, returns true so setup requests are not left as air.
+static func block_in_view_sphere(origin: Vector3i, block_size: int) -> bool:
+	# One sphere test. A later LOD octree can replace this box-and-reject path.
+	_view_mutex.lock()
+	var ready := _view_sphere_set
+	var center := _view_center
+	var radius := _view_radius
+	_view_mutex.unlock()
+	if not ready:
+		return true
+	return _block_within(origin, block_size, center, radius)
+
+
+## Main thread. Queues up to max_count skipped blocks whose centers are now inside the sphere.
+## Each block is filled on WorkerThreadPool. This does not run noise and does not paste.
+static func schedule_entered_blocks(terrain: VoxelTerrain, max_count: int) -> void:
+	if shutting_down or max_count <= 0 or terrain == null or not is_instance_valid(terrain):
+		return
+	if not _has_skipped():
+		return
+	if not terrain.has_method(&"get_generator"):
+		return
+	var generator: Variant = terrain.call(&"get_generator")
+	if not (generator is Object):
+		return
+	var moon := generator as Object
+	if not moon.has_method(&"_fill_skipped_on_worker"):
+		return
+	if _fills_busy() or _paste_in_progress():
+		return
+	var epoch := _epoch_now()
+	var claimed := _claim_entered(max_count)
+	for entry in claimed:
+		if shutting_down or epoch != _epoch_now() or not block_in_view_sphere(entry["origin"], int(entry["block_size"])):
+			if epoch == _epoch_now() and not shutting_down:
+				_restore_skipped(entry)
+			continue
+		_note_fill_started()
+		WorkerThreadPool.add_task(
+			Callable(moon, &"_fill_skipped_on_worker").bind(
+				entry["origin"],
+				int(entry["lod"]),
+				int(entry["block_size"]),
+				entry["key"],
+				epoch
+			),
+			false,
+			"Moon block fill"
+		)
+
+
+## Pool thread. Same fill as a voxel request. Does not paste, does not touch the terrain node,
+## and does not wait on the frame. The frame later pastes the copied bytes.
+func _fill_skipped_on_worker(origin: Vector3i, lod: int, block_size: int, key: Vector4i, epoch: int) -> void:
+	if _paste_in_progress():
+		if epoch == _epoch_now():
+			_restore_skipped({"key": key, "block_size": block_size})
+		_note_fill_done()
+		return
+	_run_skipped_fill(origin, lod, block_size, key, epoch)
+	_note_fill_done()
+
+
+func _run_skipped_fill(origin: Vector3i, lod: int, block_size: int, key: Vector4i, epoch: int) -> void:
+	if epoch != _epoch_now():
+		return
+	if shutting_down or block_size <= 0:
+		_release_inflight(key)
+		return
+	if not block_in_view_sphere(origin, block_size):
+		_restore_skipped({"key": key, "block_size": block_size})
+		return
+	var buffer := VoxelBuffer.new()
+	buffer.create(block_size, block_size, block_size)
+	if not _restore_cached(buffer, origin, lod):
+		if shutting_down or epoch != _epoch_now():
+			if epoch == _epoch_now():
+				_release_inflight(key)
+			return
+		_fill_block(buffer, origin, lod)
+		if shutting_down or epoch != _epoch_now():
+			if epoch == _epoch_now():
+				_release_inflight(key)
+			return
+		if not block_in_view_sphere(origin, block_size):
+			_restore_skipped({"key": key, "block_size": block_size})
+			return
+		if _cache != null:
+			_cache.store_type_channel(origin, lod, buffer)
+	if shutting_down or epoch != _epoch_now():
+		if epoch == _epoch_now():
+			_release_inflight(key)
+		return
+	var bytes := buffer.get_channel_as_byte_array(VoxelBuffer.CHANNEL_TYPE)
+	_enqueue_paste(origin, block_size, key, bytes, epoch)
+
+
+func _enqueue_paste(origin: Vector3i, block_size: int, key: Vector4i, bytes: PackedByteArray, epoch: int) -> void:
+	if epoch != _epoch_now() or shutting_down:
+		if epoch == _epoch_now():
+			_release_inflight(key)
+		return
+	_paste_mutex.lock()
+	_pending_pastes.append({
+		"origin": origin,
+		"block_size": block_size,
+		"key": key,
+		"bytes": bytes,
+		"epoch": epoch,
+	})
+	_paste_mutex.unlock()
+
+
+## Main thread. Pastes one buffer a worker already finished. Returns immediately when none is waiting.
+## Does not generate terrain and does not wait on a worker.
+static func hand_off_ready_block(terrain: VoxelTerrain) -> void:
+	if shutting_down:
+		_drop_pending_pastes(true)
+		return
+	# A running fill holds script time the paste must not wait on.
+	if _fills_busy():
+		return
+	if terrain == null or not is_instance_valid(terrain):
+		return
+	_set_pasting(true)
+	var job := _pop_pending_paste()
+	if job.is_empty():
+		_set_pasting(false)
+		return
+	_commit_paste(terrain, job)
+	_set_pasting(false)
+
+
+static func _fills_busy() -> bool:
+	_task_mutex.lock()
+	var busy := _outstanding > 0
+	_task_mutex.unlock()
+	return busy
+
+
+static func _paste_in_progress() -> bool:
+	_task_mutex.lock()
+	var pasting := _pasting
+	_task_mutex.unlock()
+	return pasting
+
+
+static func _set_pasting(active: bool) -> void:
+	_task_mutex.lock()
+	_pasting = active
+	_task_mutex.unlock()
+
+
+static func _note_fill_started() -> void:
+	_task_mutex.lock()
+	_outstanding += 1
+	_task_mutex.unlock()
+
+
+static func _note_fill_done() -> void:
+	_task_mutex.lock()
+	_outstanding = maxi(_outstanding - 1, 0)
+	_task_mutex.unlock()
+
+
+static func _pop_pending_paste() -> Dictionary:
+	_paste_mutex.lock()
+	var job := {}
+	if not _pending_pastes.is_empty():
+		var next: Variant = _pending_pastes.pop_front()
+		if next is Dictionary:
+			job = next
+	_paste_mutex.unlock()
+	return job
+
+
+static func _commit_paste(terrain: VoxelTerrain, job: Dictionary) -> void:
+	var key: Vector4i = job["key"]
+	var epoch := int(job["epoch"])
+	if epoch != _epoch_now():
+		return
+	if shutting_down:
+		_release_inflight(key)
+		return
+	var origin: Vector3i = job["origin"]
+	var block_size := int(job["block_size"])
+	if not is_instance_valid(terrain):
+		_release_inflight(key)
+		return
+	if not block_in_view_sphere(origin, block_size):
+		_restore_skipped(job)
+		return
+	var raw_bytes: Variant = job["bytes"]
+	if not (raw_bytes is PackedByteArray):
+		_restore_skipped(job)
+		return
+	var buffer: Variant = _buffer_from_bytes(block_size, raw_bytes)
+	if buffer is VoxelBuffer and _paste_type_channel(terrain, origin, buffer as VoxelBuffer):
+		_release_inflight(key)
+		return
+	if shutting_down or epoch != _epoch_now():
+		if epoch == _epoch_now():
+			_release_inflight(key)
+		return
+	# The fill is already done. Try these same bytes on a later frame.
+	_paste_mutex.lock()
+	_pending_pastes.append(job)
+	_paste_mutex.unlock()
+
+
+static func _buffer_from_bytes(block_size: int, bytes: PackedByteArray) -> Variant:
+	var count := block_size * block_size * block_size
+	if block_size <= 0 or bytes.is_empty() or bytes.size() % count != 0:
+		return null
+	var depth := _depth_for_bytes(int(bytes.size() / count))
+	if depth < 0:
+		return null
+	var buffer := VoxelBuffer.new()
+	buffer.create(block_size, block_size, block_size)
+	if buffer.get_channel_depth(VoxelBuffer.CHANNEL_TYPE) != depth:
+		buffer.set_channel_depth(VoxelBuffer.CHANNEL_TYPE, depth)
+	buffer.set_channel_from_byte_array(VoxelBuffer.CHANNEL_TYPE, bytes)
+	return buffer
+
+
+static func _depth_for_bytes(bpp: int) -> int:
+	if bpp == 1:
+		return VoxelBuffer.DEPTH_8_BIT
+	if bpp == 2:
+		return VoxelBuffer.DEPTH_16_BIT
+	if bpp == 4:
+		return VoxelBuffer.DEPTH_32_BIT
+	if bpp == 8:
+		return VoxelBuffer.DEPTH_64_BIT
+	return -1
+
+
+static func _drop_pending_pastes(release_inflight: bool) -> void:
+	_paste_mutex.lock()
+	var jobs: Array = _pending_pastes.duplicate()
+	_pending_pastes.clear()
+	_paste_mutex.unlock()
+	if not release_inflight:
+		return
+	var epoch := _epoch_now()
+	for job in jobs:
+		if int(job["epoch"]) == epoch:
+			_release_inflight(job["key"])
+
+
+static func _has_skipped() -> bool:
+	_view_mutex.lock()
+	var any := not _skipped.is_empty()
+	_view_mutex.unlock()
+	return any
+
+
+static func _epoch_now() -> int:
+	_view_mutex.lock()
+	var epoch := _epoch
+	_view_mutex.unlock()
+	return epoch
+
+
+func _fill_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> void:
 	var step := 1 << lod
 	var size := out_buffer.get_size()
 	var channel := VoxelBuffer.CHANNEL_TYPE
@@ -91,8 +418,130 @@ func _generate_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: i
 				elif wy >= bedrock_top and wy < surface:
 					id = _solid_id(wx, wy, wz, surface, ice_top)
 				out_buffer.set_voxel(id, x, y, z, channel)
-	if _cache != null:
-		_cache.store_type_channel(origin_in_voxels, lod, out_buffer)
+
+
+static func _paste_type_channel(terrain: VoxelTerrain, origin: Vector3i, buffer: VoxelBuffer) -> bool:
+	if terrain == null or not is_instance_valid(terrain) or not terrain.has_method(&"get_voxel_tool"):
+		return false
+	var tool := terrain.call(&"get_voxel_tool") as VoxelTool
+	if tool == null:
+		return false
+	var size := buffer.get_size()
+	if size.x <= 0 or size.y <= 0 or size.z <= 0:
+		return false
+	# ceil(position + size) is the exclusive end, so this box is the block and not its neighbor.
+	var box := AABB(Vector3(origin), Vector3(size))
+	if tool.has_method(&"is_area_editable") and not tool.is_area_editable(box):
+		return false
+	tool.channel = VoxelBuffer.CHANNEL_TYPE
+	if tool.has_method(&"paste"):
+		var result: Variant = tool.call(&"paste", origin, buffer, VoxelBuffer.CHANNEL_TYPE_BIT)
+		return not (result is bool and not bool(result))
+	if not tool.has_method(&"set_voxel"):
+		return false
+	var channel := VoxelBuffer.CHANNEL_TYPE
+	for z in size.z:
+		for y in size.y:
+			for x in size.x:
+				tool.set_voxel(origin + Vector3i(x, y, z), buffer.get_voxel(x, y, z, channel))
+	return true
+
+
+func _restore_cached(out_buffer: VoxelBuffer, origin: Vector3i, lod: int) -> bool:
+	if _cache == null or not _cache.try_restore(out_buffer, origin, lod):
+		return false
+	# Saved bytes win over a later refill, including when the block is outside the sphere.
+	_forget_skipped(_block_key(origin, lod))
+	return true
+
+
+static func _clear_view_state() -> void:
+	_view_mutex.lock()
+	_view_center = Vector3.ZERO
+	_view_radius = 0.0
+	_view_sphere_set = false
+	_epoch += 1
+	_skipped.clear()
+	_inflight.clear()
+	_view_mutex.unlock()
+	_drop_pending_pastes(false)
+
+
+static func _block_key(origin: Vector3i, lod: int) -> Vector4i:
+	return Vector4i(origin.x, origin.y, origin.z, lod)
+
+
+static func _block_within(origin: Vector3i, block_size: int, center: Vector3, radius: float) -> bool:
+	var half := float(block_size) * 0.5
+	var block_center := Vector3(origin) + Vector3(half, half, half)
+	return block_center.distance_squared_to(center) <= radius * radius
+
+
+## Caller holds no lock. SKIP leaves the key in _skipped. FILL owns _inflight for this key.
+static func _take_block(origin: Vector3i, lod: int, block_size: int) -> int:
+	var key := _block_key(origin, lod)
+	_view_mutex.lock()
+	if _inflight.has(key):
+		_view_mutex.unlock()
+		return _TAKE_WAIT
+	if _view_sphere_set and not _block_within(origin, block_size, _view_center, _view_radius):
+		_skipped[key] = block_size
+		_view_mutex.unlock()
+		return _TAKE_SKIP
+	_skipped.erase(key)
+	_inflight[key] = true
+	_view_mutex.unlock()
+	return _TAKE_FILL
+
+
+static func _claim_entered(max_count: int) -> Array:
+	var claimed: Array = []
+	_view_mutex.lock()
+	if _view_sphere_set:
+		var center := _view_center
+		var radius := _view_radius
+		for key in _skipped.keys():
+			if claimed.size() >= max_count:
+				break
+			if _inflight.has(key):
+				continue
+			var packed: Vector4i = key
+			var origin := Vector3i(packed.x, packed.y, packed.z)
+			var block_size := int(_skipped[key])
+			if not _block_within(origin, block_size, center, radius):
+				continue
+			var lod := int(packed.w)
+			_skipped.erase(key)
+			_inflight[key] = true
+			claimed.append({
+				"key": key,
+				"origin": origin,
+				"lod": lod,
+				"block_size": block_size,
+			})
+	_view_mutex.unlock()
+	return claimed
+
+
+static func _restore_skipped(entry: Dictionary) -> void:
+	var key: Vector4i = entry["key"]
+	_view_mutex.lock()
+	_inflight.erase(key)
+	if not _skipped.has(key):
+		_skipped[key] = int(entry["block_size"])
+	_view_mutex.unlock()
+
+
+static func _forget_skipped(key: Vector4i) -> void:
+	_view_mutex.lock()
+	_skipped.erase(key)
+	_view_mutex.unlock()
+
+
+static func _release_inflight(key: Vector4i) -> void:
+	_view_mutex.lock()
+	_inflight.erase(key)
+	_view_mutex.unlock()
 
 
 ## Y of the first empty voxel above the solid column. Spawn on this Y.
