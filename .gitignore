@@ -30,8 +30,11 @@ desktop.ini
 *.tmp
 *.log
 
-# Session world cache. The game creates this folder.
+# Session world cache, cursor temp stuff. The game creates this folder.
 temp/
 
 # Draw.io / diagrams.net backup files that are unnecessary to push to the repo
 *.bkp
+
+# Cursor project rules, not related to the game files themselves. 
+.cursor/
