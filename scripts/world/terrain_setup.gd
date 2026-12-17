@@ -4,10 +4,25 @@ extends Node
 ## generator exists before the player tries to spawn.
 
 const MESH_BLOCK_SIZE := 16
+## Spawn view is 16 voxels. That radius does not load a block on every side of the camera.
+const _SPAWN_VIEW_VOXELS := MESH_BLOCK_SIZE
+## A few meters per frame after the spawn ring exists. Not a jump to the full radius.
+const _VIEW_GROW_VOXELS := 4
+## Idle gap between autosave waves. The wave itself is a handful of chunks per frame.
+const _AUTOSAVE_SEC := 300.0
+const _AUTOSAVE_BATCH := 4
 ## One picture per block face. The last row and column are copies, so the
 ## unique texels are one shorter than the image on each axis.
 const _TEX_SIZE := 64
 const _PERIOD := 63
+
+var _terrain: VoxelTerrain
+var _viewer: VoxelViewer
+var _player: Node
+var _full_view := 0
+var _spawn_unlocked := false
+var _autosave_wait := 0.0
+var _autosave_writing := false
 
 static var _face_textures: Dictionary = {}
 
@@ -46,10 +61,16 @@ func _ready() -> void:
 	# inside Balance.chunk_sphere_radius. Digging down moves the box, so far horizon chunks
 	# unload once their centers leave it. The full column is not kept loaded.
 	var axis := _box_axis_voxels(maxi(Balance.chunk_sphere_radius, MESH_BLOCK_SIZE))
+	_full_view = axis
+	_terrain = terrain
 	terrain.max_view_distance = axis
 
 	terrain.generator = generator
 	_attach_light_shell(terrain)
+
+	_player = _player_node()
+	if _player != null and _player.has_method(&"set_world_ready"):
+		_player.call(&"set_world_ready", false)
 
 	var camera := _player_camera()
 	if camera == null:
@@ -57,16 +78,83 @@ func _ready() -> void:
 		return
 	var viewer := VoxelViewer.new()
 	viewer.name = &"VoxelViewer"
-	viewer.view_distance = axis
+	viewer.view_distance = mini(_SPAWN_VIEW_VOXELS, axis)
 	viewer.view_distance_vertical_ratio = 1.0
 	viewer.requires_visuals = true
 	viewer.requires_collisions = true
 	camera.add_child(viewer)
+	_viewer = viewer
 
 
-func _process(_delta: float) -> void:
-	# Two chunks per frame. The mutex is taken only inside the cache flush.
-	_SessionCache.flush_active(2)
+func _process(delta: float) -> void:
+	_pace_autosave(delta)
+	_pace_spawn_view()
+
+
+## Every 300 seconds, write chunks that are not on disk yet. A handful per frame, then stop.
+func _pace_autosave(delta: float) -> void:
+	if _autosave_writing:
+		_SessionCache.flush_active(_AUTOSAVE_BATCH)
+		if not _SessionCache.has_pending():
+			_autosave_writing = false
+			_autosave_wait = 0.0
+		return
+	_autosave_wait += delta
+	if _autosave_wait < _AUTOSAVE_SEC:
+		return
+	_autosave_wait = 0.0
+	if not _SessionCache.has_pending():
+		return
+	_autosave_writing = true
+	_SessionCache.flush_active(_AUTOSAVE_BATCH)
+	if not _SessionCache.has_pending():
+		_autosave_writing = false
+
+
+## Hold input until the spawn ring is meshed, then grow view_distance toward the play radius.
+func _pace_spawn_view() -> void:
+	if _viewer == null:
+		return
+	if not _spawn_unlocked:
+		if not _spawn_ring_ready():
+			return
+		_spawn_unlocked = true
+		if _player != null and is_instance_valid(_player) and _player.has_method(&"set_world_ready"):
+			_player.call(&"set_world_ready", true)
+	if _viewer.view_distance >= _full_view:
+		return
+	_viewer.view_distance = mini(_viewer.view_distance + _VIEW_GROW_VOXELS, _full_view)
+
+
+## Blocks inside the spawn view radius. is_area_meshed does not generate.
+## A 48 m cube around the camera block includes neighbors this radius never loads.
+func _spawn_ring_ready() -> bool:
+	if _terrain == null or _viewer == null:
+		return false
+	if _player == null or not is_instance_valid(_player):
+		return false
+	if not ("world_spawn_ready" in _player) or not bool(_player.get(&"world_spawn_ready")):
+		return false
+	if not _terrain.has_method(&"is_area_meshed"):
+		return false
+	var local := _terrain.to_local(_viewer.global_position)
+	var reach := float(_viewer.view_distance)
+	var vertical := reach * float(_viewer.view_distance_vertical_ratio)
+	var min_voxel := Vector3i(floori(local.x - reach), floori(local.y - vertical), floori(local.z - reach))
+	var max_voxel := Vector3i(floori(local.x + reach), floori(local.y + vertical), floori(local.z + reach))
+	var block_min := Vector3i(_voxel_to_block(min_voxel.x), _voxel_to_block(min_voxel.y), _voxel_to_block(min_voxel.z))
+	var block_max := Vector3i(_voxel_to_block(max_voxel.x), _voxel_to_block(max_voxel.y), _voxel_to_block(max_voxel.z))
+	if block_max.x <= block_min.x or block_max.y <= block_min.y or block_max.z <= block_min.z:
+		return false
+	var origin := Vector3(block_min) * float(MESH_BLOCK_SIZE)
+	var size := Vector3(block_max - block_min) * float(MESH_BLOCK_SIZE)
+	# One voxel short of the next block, so the test does not require a neighbor that stays unloaded.
+	var area := AABB(origin, size - Vector3.ONE)
+	return bool(_terrain.call(&"is_area_meshed", area))
+
+
+func _voxel_to_block(voxel: int) -> int:
+	return int(floor(float(voxel) / float(MESH_BLOCK_SIZE)))
 
 
 func _attach_light_shell(terrain: VoxelTerrain) -> void:
@@ -152,11 +240,18 @@ func _make_cube(id: int) -> VoxelBlockyModelCube:
 	return cube
 
 
-func _player_camera() -> Camera3D:
-	var world := get_parent().get_parent()
+func _player_node() -> Node:
+	var terrain := get_parent()
+	if terrain == null:
+		return null
+	var world := terrain.get_parent()
 	if world == null:
 		return null
-	var player := world.get_node_or_null(^"Player")
+	return world.get_node_or_null(^"Player")
+
+
+func _player_camera() -> Camera3D:
+	var player := _player if _player != null else _player_node()
 	if player == null:
 		return null
 	# The player script's @onready camera is not assigned until the player's

@@ -36,6 +36,15 @@ var _lamp_window: Array[float] = [2.0, 2.0]
 var _lamp_have_prev: Array[bool] = [false, false]
 ## True after this ascent has reached full energy. Sunset uses the elevation map only then.
 var _lamp_full: Array[bool] = [false, false]
+const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
+var _player: Node3D
+var _terrain: Node3D
+var _generator: RefCounted
+var _sim: Node
+var _sim_has_shelter := false
+var _surface_cell := Vector2i(2147483647, 0)
+var _surface_y := 0
+var _have_surface := false
 
 func _ready() -> void:
 	add_to_group(&"sky_rig")
@@ -194,23 +203,18 @@ func _drive_visible_light(light: DirectionalLight3D, disc_global: Vector3, orbit
 ## Degrees above the horizontal plane through the terrain surface under the player.
 ## The surface point is (player.x, surface_height, player.z). NAN when that point cannot be read.
 func _surface_elevation_degrees(disc_global: Vector3) -> float:
-	var tree := get_tree()
-	if tree == null:
-		return NAN
-	var player := tree.get_first_node_in_group(&"player") as Node3D
-	if player == null:
-		return NAN
-	var terrain := tree.get_first_node_in_group(&"voxel_terrain") as Node3D
-	if terrain == null or not terrain.has_method(&"get_generator"):
-		return NAN
-	var generator: Variant = terrain.call(&"get_generator")
-	if not (generator is Object):
-		return NAN
-	var generator_object := generator as Object
-	if not generator_object.has_method(&"surface_height"):
+	var player := _player_node()
+	var terrain := _terrain_node()
+	var generator := _moon_generator()
+	if player == null or terrain == null or generator == null:
 		return NAN
 	var local := terrain.to_local(player.global_position)
-	var height := float(generator_object.call(&"surface_height", floori(local.x), floori(local.z)))
+	var cell := Vector2i(floori(local.x), floori(local.z))
+	if not _have_surface or cell != _surface_cell:
+		_surface_y = generator.surface_height(cell.x, cell.y)
+		_surface_cell = cell
+		_have_surface = true
+	var height := float(_surface_y)
 	var surface := Vector3(player.global_position.x, height, player.global_position.z)
 	var delta := disc_global - surface
 	if delta.length_squared() < 0.000001:
@@ -313,20 +317,73 @@ func _balance_color(key: StringName, fallback: Color) -> Color:
 		return value
 	return fallback
 
+func _player_node() -> Node3D:
+	if is_instance_valid(_player) and _player.is_in_group(&"player"):
+		return _player
+	_player = null
+	var tree := get_tree()
+	if tree == null:
+		return null
+	_player = tree.get_first_node_in_group(&"player") as Node3D
+	return _player
+
+
+func _terrain_node() -> Node3D:
+	if is_instance_valid(_terrain) and _terrain.is_in_group(&"voxel_terrain"):
+		return _terrain
+	_terrain = null
+	_generator = null
+	_have_surface = false
+	var tree := get_tree()
+	if tree == null:
+		return null
+	_terrain = tree.get_first_node_in_group(&"voxel_terrain") as Node3D
+	return _terrain
+
+
+func _moon_generator() -> _MoonGenerator:
+	if _generator != null and is_instance_valid(_generator):
+		return _generator as _MoonGenerator
+	_generator = null
+	_have_surface = false
+	var terrain := _terrain_node()
+	if terrain == null or not terrain.has_method(&"get_generator"):
+		return null
+	var found: Variant = terrain.call(&"get_generator")
+	if found is _MoonGenerator:
+		_generator = found
+		return _generator as _MoonGenerator
+	return null
+
+
+func _environment_sim() -> Node:
+	if is_instance_valid(_sim) and _sim.is_in_group(&"environment_sim"):
+		return _sim
+	_sim = null
+	_sim_has_shelter = false
+	var tree := get_tree()
+	if tree == null:
+		return null
+	var found := tree.get_first_node_in_group(&"environment_sim")
+	if found == null:
+		return null
+	_sim = found
+	_sim_has_shelter = found.has_method(&"shelter_amount")
+	return _sim
+
+
 func _update_ambient_from_shelter() -> void:
 	# Constant ambient washes cave corners while shadowed faces stay dark.
 	# Lerp toward a cave floor as shelter rises; open surface keeps Balance.ambient_energy.
 	if _world_env == null or _world_env.environment == null:
 		return
 	var shelter := 0.0
-	var sim := get_tree().get_first_node_in_group(&"environment_sim")
-	if sim != null and sim.has_method(&"shelter_amount"):
+	var sim := _environment_sim()
+	if sim != null and _sim_has_shelter:
 		shelter = clampf(float(sim.call(&"shelter_amount")), 0.0, 1.0)
-	_world_env.environment.ambient_light_energy = lerpf(
-		Balance.ambient_energy,
-		Balance.ambient_cave_energy,
-		shelter
-	)
+	var energy := lerpf(Balance.ambient_energy, Balance.ambient_cave_energy, shelter)
+	if not is_equal_approx(_world_env.environment.ambient_light_energy, energy):
+		_world_env.environment.ambient_light_energy = energy
 
 func _orient_light(light: DirectionalLight3D, direction_to_body: Vector3) -> void:
 	# DirectionalLight3D emits along -Z. Point +Z at the body so rays travel inward.

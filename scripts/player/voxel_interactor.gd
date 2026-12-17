@@ -35,6 +35,13 @@ var _ribbon: MeshInstance3D
 var _ribbon_mesh: ImmediateMesh
 var _ribbon_mat: StandardMaterial3D
 var _ribbon_until: float = 0.0
+var _terrain: Node
+var _tool: VoxelTool
+var _tool_terrain: Node
+var _tool_checks_area := false
+var _inventory_node: Node
+var _stats_node: Node
+var _player_node: CharacterBody3D
 var _converter: Node3D
 var _muzzle_tip: Marker3D
 var _face: MeshInstance3D
@@ -67,11 +74,22 @@ func _physics_process(delta: float) -> void:
 
 	var tool := _voxel_tool()
 	var hit: VoxelRaycastResult = null
+	var area_loaded := true
 	if tool != null:
 		var center := _viewport_center(camera)
 		var origin := camera.project_ray_origin(center)
 		var direction := camera.project_ray_normal(center)
-		hit = tool.raycast(origin, direction, REACH)
+		area_loaded = _area_loaded(tool, origin, direction)
+		# An unloaded span would make raycast/get_voxel build chunks on this thread. Skip the ray.
+		if area_loaded:
+			hit = tool.raycast(origin, direction, REACH)
+	if not area_loaded:
+		_hide_face_outline()
+		_hide_ribbon()
+		var mining_held := Input.is_action_pressed(&"mine")
+		var using_item_early := mining_held and _use_hotbar_item_instead_of_mining()
+		_set_converter_loop(mining_held and _converter_in_hand() and not using_item_early)
+		return
 	if hit == null:
 		_hide_face_outline()
 	else:
@@ -87,19 +105,19 @@ func _physics_process(delta: float) -> void:
 
 	var placing := Input.is_action_pressed(&"place")
 	if not mining and not placing:
-		_finish_ribbon(now)
+		_finish_ribbon(now, hit, true)
 		return
 
 	var multiplier := _tool_multiplier()
 	if multiplier <= 0.0 or tool == null:
 		_clear_mine_progress()
-		_finish_ribbon(now)
+		_finish_ribbon(now, hit, true)
 		return
 
 	if hit == null:
 		if mining:
 			_clear_mine_progress()
-		_draw_ribbon(camera)
+		_draw_ribbon(camera, hit, true)
 		return
 
 	if mining:
@@ -108,7 +126,7 @@ func _physics_process(delta: float) -> void:
 		_place_wait = Balance.place_cooldown
 		_ribbon_until = now + PLACE_RIBBON_SEC
 
-	_draw_ribbon(camera)
+	_draw_ribbon(camera, hit, true)
 
 
 ## Consumes one carried stack and applies the same survival effect as mining with that hotbar item selected.
@@ -228,14 +246,53 @@ func _emit_mined(id: int) -> void:
 
 
 func _voxel_tool() -> VoxelTool:
-	var terrain := get_tree().get_first_node_in_group(&"voxel_terrain")
-	if terrain == null or not terrain.has_method(&"get_voxel_tool"):
+	var terrain := _terrain_node()
+	if terrain == null:
+		_drop_tool()
+		return null
+	if _tool != null and is_instance_valid(_tool) and _tool_terrain == terrain:
+		return _tool
+	_drop_tool()
+	if not terrain.has_method(&"get_voxel_tool"):
 		return null
 	var tool: VoxelTool = terrain.call(&"get_voxel_tool")
 	if tool == null:
 		return null
 	tool.channel = VoxelBuffer.CHANNEL_TYPE
+	_tool = tool
+	_tool_terrain = terrain
+	_tool_checks_area = tool.has_method(&"is_area_editable")
 	return tool
+
+
+func _terrain_node() -> Node:
+	if is_instance_valid(_terrain) and _terrain.is_in_group(&"voxel_terrain"):
+		return _terrain
+	var previous := _terrain
+	_terrain = null
+	var tree := get_tree()
+	if tree == null:
+		_drop_tool()
+		return null
+	_terrain = tree.get_first_node_in_group(&"voxel_terrain")
+	if _terrain != previous:
+		_drop_tool()
+	return _terrain
+
+
+func _drop_tool() -> void:
+	_tool = null
+	_tool_terrain = null
+	_tool_checks_area = false
+
+
+func _area_loaded(tool: VoxelTool, origin: Vector3, direction: Vector3) -> bool:
+	if not _tool_checks_area or tool == null:
+		return true
+	var box := AABB(origin, Vector3.ZERO)
+	box = box.expand(origin + direction * REACH)
+	box = box.grow(1.0)
+	return bool(tool.call(&"is_area_editable", box))
 
 
 func _use_hotbar_item_instead_of_mining() -> bool:
@@ -274,11 +331,25 @@ func _tool_multiplier() -> float:
 
 
 func _inventory() -> Node:
-	return get_tree().get_first_node_in_group(&"inventory")
+	if is_instance_valid(_inventory_node) and _inventory_node.is_in_group(&"inventory"):
+		return _inventory_node
+	_inventory_node = null
+	var tree := get_tree()
+	if tree == null:
+		return null
+	_inventory_node = tree.get_first_node_in_group(&"inventory")
+	return _inventory_node
 
 
 func _survival_stats() -> Node:
-	return get_tree().get_first_node_in_group(&"survival_stats")
+	if is_instance_valid(_stats_node) and _stats_node.is_in_group(&"survival_stats"):
+		return _stats_node
+	_stats_node = null
+	var tree := get_tree()
+	if tree == null:
+		return null
+	_stats_node = tree.get_first_node_in_group(&"survival_stats")
+	return _stats_node
 
 
 func _has_suit_energy(cost: float) -> bool:
@@ -304,13 +375,13 @@ func _clear_mine_progress() -> void:
 	_mine_progress = 0.0
 
 
-func _finish_ribbon(now: float) -> void:
+func _finish_ribbon(now: float, known_hit: VoxelRaycastResult = null, ray_done: bool = false) -> void:
 	if now < _ribbon_until:
 		var player := _player()
 		if player != null:
 			var camera := _camera_of(player)
 			if camera != null:
-				_draw_ribbon(camera)
+				_draw_ribbon(camera, known_hit, ray_done)
 				return
 	_hide_ribbon()
 
@@ -378,7 +449,7 @@ func _ensure_ribbon(camera: Camera3D) -> void:
 	camera.add_child(_ribbon)
 
 
-func _draw_ribbon(camera: Camera3D) -> void:
+func _draw_ribbon(camera: Camera3D, known_hit: VoxelRaycastResult = null, ray_done: bool = false) -> void:
 	_ensure_ribbon(camera)
 	_ensure_converter(camera)
 	if _converter == null or not _converter.visible or _muzzle_tip == null:
@@ -394,14 +465,19 @@ func _draw_ribbon(camera: Camera3D) -> void:
 		return
 	direction = direction.normalized()
 	var end := origin + direction * MISS_RIBBON_DISTANCE
-	var tool := _voxel_tool()
-	if tool != null:
-		var hit: VoxelRaycastResult = tool.raycast(origin, direction, REACH)
-		if hit != null:
-			var t := _entry_distance(origin, direction, hit)
-			if t >= 0.0:
-				# A hair short of the face so the tip does not fight the block depth.
-				end = origin + direction * maxf(t - 0.02, 0.05)
+	var hit := known_hit
+	if not ray_done:
+		var tool := _voxel_tool()
+		if tool != null:
+			if not _area_loaded(tool, origin, direction):
+				_hide_ribbon()
+				return
+			hit = tool.raycast(origin, direction, REACH)
+	if hit != null:
+		var t := _entry_distance(origin, direction, hit)
+		if t >= 0.0:
+			# A hair short of the face so the tip does not fight the block depth.
+			end = origin + direction * maxf(t - 0.02, 0.05)
 	var local_to := camera.global_transform.affine_inverse() * end
 	var beam := local_to - local_from
 	var length := beam.length()
@@ -609,13 +685,20 @@ func _tool_box(size: Vector3, color: Color) -> MeshInstance3D:
 
 
 func _player() -> CharacterBody3D:
+	if is_instance_valid(_player_node) and _player_node.is_in_group(&"player"):
+		return _player_node
+	_player_node = null
 	var node: Node = self
 	while node != null:
 		if node.is_in_group(&"player") and node is CharacterBody3D:
-			return node as CharacterBody3D
+			_player_node = node as CharacterBody3D
+			return _player_node
 		node = node.get_parent()
-	var grouped := get_tree().get_first_node_in_group(&"player")
-	return grouped as CharacterBody3D
+	var tree := get_tree()
+	if tree == null:
+		return null
+	_player_node = tree.get_first_node_in_group(&"player") as CharacterBody3D
+	return _player_node
 
 
 func _camera_of(player: CharacterBody3D) -> Camera3D:

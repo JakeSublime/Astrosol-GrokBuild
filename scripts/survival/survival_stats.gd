@@ -41,6 +41,7 @@ var _need_below: Dictionary = {}
 var _causes: Dictionary = {}
 var _report_fall: bool = false
 var _env: Node
+var _player_node: Node
 
 func _ready() -> void:
 	add_to_group(&"survival_stats")
@@ -347,13 +348,17 @@ func _lock_player_input() -> void:
 		player.call(&"set_input_locked", true)
 
 func _player() -> Node:
+	if is_instance_valid(_player_node) and _player_node.is_in_group(&"player"):
+		return _player_node
+	_player_node = null
 	var tree := get_tree()
 	if tree == null:
 		return null
 	var player := tree.get_first_node_in_group(&"player")
 	if player == null or not player.is_in_group(&"player"):
 		return null
-	return player
+	_player_node = player
+	return _player_node
 
 func _flashlight_on() -> bool:
 	var player := _player()

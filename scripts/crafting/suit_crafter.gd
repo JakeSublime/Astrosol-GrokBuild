@@ -11,6 +11,8 @@ var _queue: Array[int] = []
 var _active: bool = false
 var _holding: bool = false
 var _seconds_left: float = 0.0
+var _inventory_node: Node
+var _stats_node: Node
 
 
 func _ready() -> void:
@@ -331,14 +333,22 @@ func _suit_recipes() -> Array:
 
 
 func _inventory() -> Node:
+	if is_instance_valid(_inventory_node) and _inventory_node.is_in_group(&"inventory"):
+		return _inventory_node
+	_inventory_node = null
 	var tree := get_tree()
 	if tree == null:
 		return null
-	return tree.get_first_node_in_group(&"inventory")
+	_inventory_node = tree.get_first_node_in_group(&"inventory")
+	return _inventory_node
 
 
 func _stats() -> Node:
+	if is_instance_valid(_stats_node) and _stats_node.is_in_group(&"survival_stats"):
+		return _stats_node
+	_stats_node = null
 	var tree := get_tree()
 	if tree == null:
 		return null
-	return tree.get_first_node_in_group(&"survival_stats")
+	_stats_node = tree.get_first_node_in_group(&"survival_stats")
+	return _stats_node

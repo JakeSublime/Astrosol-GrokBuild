@@ -13,8 +13,10 @@ extends RefCounted
 ##
 ## flush_pending runs on the main thread and holds _mutex for the whole write.
 ## A worker therefore cannot be inside try_restore or store_type_channel while
-## query_with_bindings runs. That is the only SQL path during play. The map is
-## not loaded from SQL: open_session deletes the file and starts empty.
+## query_with_bindings runs. That is the only SQL path during play. There is no
+## SELECT. The map is not loaded from SQL: open_session deletes the file and
+## starts empty. Flush writes a copy. The dictionary keeps every chunk for the
+## rest of the run so a later try_restore still skips noise.
 ##
 ## Schema version 1:
 ## schema_meta(version INTEGER)
@@ -25,7 +27,6 @@ extends RefCounted
 
 const SESSION_PATH := "res://temp/session.sqlite"
 const SCHEMA_VERSION := 1
-const _FLUSH_ALL := 1073741824
 
 static var _session = null
 
@@ -99,8 +100,8 @@ func store_type_channel(origin_in_voxels: Vector3i, lod: int, out_buffer: VoxelB
 	_mutex.unlock()
 
 
-## Main thread. Writes up to max_count pending chunks, then drops those keys.
-## No-op when the database is missing or already broken.
+## Main thread. Writes up to max_count pending chunks and retires those keys.
+## The bytes stay in _chunks. No-op when the database is missing or already broken.
 func flush_pending(max_count: int) -> void:
 	if max_count <= 0:
 		return
@@ -137,15 +138,30 @@ static func flush_active(max_count: int) -> void:
 	session.flush_pending(max_count)
 
 
+## Main thread. True when a later flush_active would still write a chunk.
+## False when the database is missing or already broken, so a paced wave can stop.
+static func has_pending() -> bool:
+	var session = _session
+	if session == null:
+		return false
+	return session._has_pending()
+
+
 ## Closes the connection and deletes the database. Safe after voxel tasks have drained.
-## Writes every pending chunk first so a quit mid-walk leaves a complete file.
+## Quit throws the file away, so this does not flush the pending map first.
 static func discard_session() -> void:
 	var session = _session
 	_session = null
 	if session != null:
-		session.flush_pending(_FLUSH_ALL)
 		session.close()
 	_delete_database_files()
+
+
+func _has_pending() -> bool:
+	_mutex.lock()
+	var pending := _db != null and not _broken and _pending_head < _pending_order.size()
+	_mutex.unlock()
+	return pending
 
 
 func close() -> void:

@@ -1,5 +1,13 @@
 # Astrosol progress
 
+## Memory, five-minute saves, and the spawn ring
+
+Chunk bytes stay in memory for the run. Voxel workers never call SQLite, and the main thread does not flush the map every frame. Every 300 seconds it writes pending chunks, about 4 a frame, then stops. Quit closes and deletes `temp/session.sqlite` without flushing the whole map first. Death leaves the file.
+
+The viewer starts at 16 voxels, one ring. Input stays locked until the surface snap and the mesh blocks inside that distance are meshed. Then view distance grows by about 4 voxels a frame. Environment scans skip when the player has not moved a voxel, skip unloaded areas, and spread the uraninite cube at about 96 cells a frame. Group and node lookups are cached. The aim ray runs once a frame, and mining or placing skips when that span is not loaded.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited **0**.
+
 ## Terrain hitch and a 5 degree fade
 
 The shadow shell samples one column about every 8 m and uses the highest surface in that cell, so moving no longer rebuilds thousands of boxes on the main thread. Chunk bytes live in memory. Voxel workers never call SQLite. The main thread writes two pending chunks a frame, and quit flushes the rest before the file is deleted. The sun and the gas giant fade in and out at 5 degrees. The block shader uses the same cutoff.

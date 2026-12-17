@@ -160,6 +160,10 @@ var _dev_open := false
 var _dev_stat_fields: Dictionary = {}
 var _dev_stat_pauses: Dictionary = {}
 var _clock_label: Label
+var _sky: Node
+var _sky_has_clock := false
+var _player: Node
+var _interactor: Node
 
 
 func _ready() -> void:
@@ -441,15 +445,18 @@ func _first_in_group(group_name: String) -> Node:
 func _sync_already_dead() -> void:
 	if _dead:
 		return
-	for node in get_tree().get_nodes_in_group("player"):
-		var alive: Variant = node.get("alive")
-		if alive is bool and not bool(alive):
-			_on_player_died()
-			return
+	var player := _player_node()
+	if player == null:
+		return
+	var alive: Variant = player.get("alive")
+	if alive is bool and not bool(alive):
+		_on_player_died()
 
 
 func _process(_delta: float) -> void:
-	_fps_label.text = str(Engine.get_frames_per_second())
+	var fps_text := str(Engine.get_frames_per_second())
+	if _fps_label.text != fps_text:
+		_fps_label.text = fps_text
 	_refresh_clock()
 	# Job timer only. Rebuilding rows here would reset the count boxes.
 	if _inventory_open and _crafting_page:
@@ -1201,6 +1208,8 @@ func _show_crafter_unavailable() -> void:
 
 
 func _fit_craft_status(status: String) -> void:
+	if _craft_status.text == status and is_equal_approx(_craft_status.custom_minimum_size.y, CRAFT_STATUS_LINE):
+		return
 	_craft_status.text = status
 	# Full width of the card, one line tall. A long title must not grow the panel.
 	_craft_status.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -1310,6 +1319,8 @@ func _chevron_texture(point_up: bool) -> Texture2D:
 
 
 func _refresh_inventory_list() -> void:
+	if not _inventory_open:
+		return
 	_hide_use_popup()
 	_clear_inventory_rows()
 	var cell_px := _backpack_cell_px()
@@ -1841,15 +1852,26 @@ func _use_stack(id: int) -> void:
 		_stats.call(&"apply_item_use", kind)
 
 
-func _voxel_interactor() -> Node:
+func _player_node() -> Node:
+	if is_instance_valid(_player) and _player.is_in_group(&"player"):
+		return _player
+	_player = null
+	_interactor = null
 	var tree := get_tree()
 	if tree == null:
 		return null
-	for player in tree.get_nodes_in_group(&"player"):
-		var found := player.find_child("VoxelInteractor", true, false)
-		if found != null:
-			return found
-	return null
+	_player = tree.get_first_node_in_group(&"player")
+	return _player
+
+
+func _voxel_interactor() -> Node:
+	if is_instance_valid(_interactor):
+		return _interactor
+	var player := _player_node()
+	if player == null:
+		return null
+	_interactor = player.find_child("VoxelInteractor", true, false)
+	return _interactor
 
 
 func _paint_recipe_square(cell: PanelContainer, recipe: Dictionary, amount: int) -> void:
@@ -1890,9 +1912,9 @@ func _refresh_seed_label() -> void:
 func _set_player_input_locked(locked: bool) -> void:
 	if _dead:
 		return
-	for node in get_tree().get_nodes_in_group("player"):
-		if node.has_method("set_input_locked"):
-			node.call("set_input_locked", locked)
+	var player := _player_node()
+	if player != null and player.has_method("set_input_locked"):
+		player.call("set_input_locked", locked)
 
 
 func _on_grox_spoke(_text: String) -> void:
@@ -2021,7 +2043,7 @@ func _respawn_player() -> void:
 		return
 	if _stats != null and _stats.has_method(&"restore_for_respawn"):
 		_stats.call(&"restore_for_respawn")
-	var player := tree.get_first_node_in_group(&"player")
+	var player := _player_node()
 	if player == null or not player.has_method(&"respawn_at_world_spawn"):
 		return
 	player.call(&"respawn_at_world_spawn")
@@ -2109,17 +2131,34 @@ func _build_clock_label() -> void:
 	add_child(_clock_label)
 
 
+func _sky_rig() -> Node:
+	if is_instance_valid(_sky) and _sky.is_in_group(&"sky_rig"):
+		return _sky
+	_sky = null
+	_sky_has_clock = false
+	var tree := get_tree()
+	if tree == null:
+		return null
+	var found := tree.get_first_node_in_group(&"sky_rig")
+	if found == null:
+		return null
+	_sky = found
+	_sky_has_clock = found.has_method(&"clock_text")
+	return _sky
+
+
 func _refresh_clock() -> void:
 	if _clock_label == null:
 		return
 	var text := ""
-	var tree := get_tree()
-	if tree != null:
-		var sky := tree.get_first_node_in_group(&"sky_rig")
-		if is_instance_valid(sky) and sky.has_method(&"clock_text"):
-			text = str(sky.call(&"clock_text")).strip_edges()
-	_clock_label.text = text
-	_clock_label.visible = not text.is_empty()
+	var sky := _sky_rig()
+	if sky != null and _sky_has_clock:
+		text = str(sky.call(&"clock_text")).strip_edges()
+	var show := not text.is_empty()
+	if _clock_label.text != text:
+		_clock_label.text = text
+	if _clock_label.visible != show:
+		_clock_label.visible = show
 
 
 func _build_dev_panel() -> void:

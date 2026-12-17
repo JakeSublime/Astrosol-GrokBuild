@@ -25,6 +25,9 @@ var world_spawn_ready: bool = false
 var _lamp_on: bool = false
 
 var _input_locked: bool = false
+## Terrain setup turns this on once the spawn ring of mesh blocks exists.
+## Menus still use _input_locked, so look-lock keeps working after the world is ready.
+var _world_ready: bool = false
 var _spawn_snapped: bool = false
 var _spawn_attempts: int = 0
 var _spawn_hold: Vector3 = Vector3.ZERO
@@ -95,11 +98,20 @@ func _physics_process(delta: float) -> void:
 			return
 		_ground_ready = true
 
+	if not _world_ready:
+		# The spawn ring is still streaming. Hold the snap point so gravity cannot
+		# walk the body off it before input is allowed.
+		global_position = _spawn_hold
+		velocity = Vector3.ZERO
+		_clear_fall_tracking()
+		_update_leg_stride(delta)
+		return
+
 	var flying := DevFlagsScript.fly and alive
 	if not flying and not is_on_floor():
 		velocity += Vector3(0.0, -Balance.gravity, 0.0) * delta
 
-	var can_control := alive and not _input_locked
+	var can_control := alive and _world_ready and not _input_locked
 	if can_control and not flying and Input.is_action_just_pressed(&"jump") and is_on_floor():
 		velocity.y = Balance.jump_speed
 		SoundBoard.play_jump()
@@ -148,6 +160,14 @@ func _physics_process(delta: float) -> void:
 	_update_leg_stride(delta)
 
 
+func set_world_ready(ready: bool) -> void:
+	_world_ready = ready
+
+
+func is_world_ready() -> bool:
+	return _world_ready
+
+
 func set_input_locked(locked: bool) -> void:
 	if not alive:
 		_input_locked = true
@@ -158,7 +178,7 @@ func set_input_locked(locked: bool) -> void:
 
 
 func is_input_locked() -> bool:
-	return _input_locked
+	return _input_locked or not _world_ready
 
 
 func get_camera() -> Camera3D:
@@ -346,23 +366,10 @@ func _try_snap_to_surface() -> void:
 
 
 func _read_surface_height(generator: Object) -> Variant:
-	# Static or instance. Godot 4 resolves static funcs through has_method/call on the scripted generator.
+	# Godot 4 resolves this func through has_method/call on the scripted generator.
 	if generator.has_method(&"surface_height"):
 		return generator.call(&"surface_height", 0, 0)
-	var script: Script = generator.get_script() as Script
-	if script == null or not _script_declares(script, &"surface_height"):
-		return null
-	# Declared static func that has_method did not bind: invoke it on the script resource.
-	if script.has_method(&"surface_height"):
-		return script.call(&"surface_height", 0, 0)
 	return null
-
-
-func _script_declares(script: Script, method_name: StringName) -> bool:
-	for info in script.get_script_method_list():
-		if StringName(info[&"name"]) == method_name:
-			return true
-	return false
 
 
 func _origin_y_for_feet(feet_y: float) -> float:

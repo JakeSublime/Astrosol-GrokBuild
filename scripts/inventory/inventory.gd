@@ -20,6 +20,7 @@ var _slots: Array = []
 var _equip: Array = []
 var _hotbar: Array[int] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
 var _selected_slot: int = 0
+var _hud: Node
 
 
 func _ready() -> void:
@@ -388,13 +389,21 @@ func _blank_hotbar_slots(id: int) -> bool:
 
 
 func _menu_blocks_hotbar() -> bool:
+	var hud := _game_hud()
+	if hud == null or not hud.has_method(&"menu_blocks_hotbar"):
+		return false
+	return bool(hud.call(&"menu_blocks_hotbar"))
+
+
+func _game_hud() -> Node:
+	if is_instance_valid(_hud) and _hud.is_in_group(&"game_hud"):
+		return _hud
+	_hud = null
 	var tree := get_tree()
 	if tree == null:
-		return false
-	for node in tree.get_nodes_in_group(&"game_hud"):
-		if node.has_method(&"menu_blocks_hotbar") and bool(node.call(&"menu_blocks_hotbar")):
-			return true
-	return false
+		return null
+	_hud = tree.get_first_node_in_group(&"game_hud")
+	return _hud
 
 
 func _mark_input_handled() -> void:

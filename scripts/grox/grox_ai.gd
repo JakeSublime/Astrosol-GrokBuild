@@ -46,6 +46,10 @@ var _said_sun: bool = false
 var _damage_latched: Dictionary = {}
 var _approach_latched: Dictionary = {}
 var _shelter_wait: float = 1.0
+var _env: Node
+var _env_can_shelter := false
+var _player: Node
+var _stats: Node
 
 
 func _ready() -> void:
@@ -68,8 +72,8 @@ func _process(delta: float) -> void:
 	_shelter_wait = 0.5
 	if not _operator_is_alive():
 		return
-	var env := get_tree().get_first_node_in_group(&"environment_sim")
-	if env == null or not env.has_method(&"is_sheltered"):
+	var env := _environment()
+	if env == null or not _env_can_shelter:
 		return
 	if bool(env.call(&"is_sheltered")):
 		_said_shelter = true
@@ -98,7 +102,7 @@ func _connect_game_events() -> void:
 
 
 func _bind_stats() -> void:
-	var stats := get_tree().get_first_node_in_group(&"survival_stats")
+	var stats := _stats_node()
 	if stats == null or not stats.has_signal(&"stats_changed"):
 		return
 	if not stats.is_connected(&"stats_changed", _on_stats):
@@ -289,10 +293,47 @@ func _on_status_timeout() -> void:
 
 
 func _operator_is_alive() -> bool:
-	var player := get_tree().get_first_node_in_group("player")
+	var player := _player_node()
 	if player == null or not ("alive" in player):
 		return true
 	return bool(player.get("alive"))
+
+
+func _environment() -> Node:
+	if is_instance_valid(_env) and _env.is_in_group(&"environment_sim"):
+		return _env
+	_env = null
+	_env_can_shelter = false
+	var tree := get_tree()
+	if tree == null:
+		return null
+	var found := tree.get_first_node_in_group(&"environment_sim")
+	if found == null:
+		return null
+	_env = found
+	_env_can_shelter = found.has_method(&"is_sheltered")
+	return _env
+
+
+func _player_node() -> Node:
+	if is_instance_valid(_player) and _player.is_in_group(&"player"):
+		return _player
+	_player = null
+	var tree := get_tree()
+	if tree == null:
+		return null
+	_player = tree.get_first_node_in_group(&"player")
+	return _player
+
+
+func _stats_node() -> Node:
+	var tree := get_tree()
+	if tree == null:
+		return null
+	if is_instance_valid(_stats) and _stats.is_in_group(&"survival_stats"):
+		return _stats
+	_stats = tree.get_first_node_in_group(&"survival_stats")
+	return _stats
 
 
 func _material_label(id: int) -> String:

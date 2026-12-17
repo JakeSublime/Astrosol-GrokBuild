@@ -14,11 +14,14 @@ const COLUMN_SPACING := 8.0
 const FLOOR_TOP := -1.0
 const FLOOR_THICKNESS := 1.0
 
+const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
+
 var _box_tris := PackedInt32Array()
 var _anchor := Vector2(INF, INF)
 var _half := -1.0
 var _has_shell := false
 var _camera: Camera3D
+var _generator: RefCounted
 
 
 func _ready() -> void:
@@ -87,19 +90,20 @@ func _viewer_camera(terrain: Node) -> Camera3D:
 	return _camera
 
 
-func _terrain_generator(terrain: Node) -> Object:
-	if not terrain.has_method(&"get_generator"):
+func _terrain_generator(terrain: Node) -> _MoonGenerator:
+	if _generator != null and is_instance_valid(_generator):
+		return _generator as _MoonGenerator
+	_generator = null
+	if terrain == null or not terrain.has_method(&"get_generator"):
 		return null
-	var generator: Variant = terrain.call(&"get_generator")
-	if not (generator is Object):
-		return null
-	var generator_object := generator as Object
-	if not generator_object.has_method(&"surface_height"):
-		return null
-	return generator_object
+	var found: Variant = terrain.call(&"get_generator")
+	if found is _MoonGenerator:
+		_generator = found
+		return _generator as _MoonGenerator
+	return null
 
 
-func _rebuild(generator: Object, center: Vector3, half: float) -> void:
+func _rebuild(generator: _MoonGenerator, center: Vector3, half: float) -> void:
 	var min_x := center.x - half
 	var max_x := center.x + half
 	var min_z := center.z - half
@@ -133,7 +137,7 @@ func _rebuild(generator: Object, center: Vector3, half: float) -> void:
 ## Columns from bedrock (y = 0) up to the highest surface in each ~8 m cell.
 ## The max keeps a dip from opening a gap between the wall and taller ground beside it.
 func _fill_slab(
-	generator: Object,
+	generator: _MoonGenerator,
 	verts: PackedVector3Array,
 	indices: PackedInt32Array,
 	x0: float,
@@ -162,7 +166,7 @@ func _fill_slab(
 
 
 ## Four corners and the center. surface_height is the first empty voxel, so the tallest sample closes the wall.
-func _highest_surface(generator: Object, x0: float, x1: float, z0: float, z1: float) -> float:
+func _highest_surface(generator: _MoonGenerator, x0: float, x1: float, z0: float, z1: float) -> float:
 	var ix0 := floori(x0)
 	var iz0 := floori(z0)
 	var ix1 := maxi(ceili(x1) - 1, ix0)
@@ -178,9 +182,7 @@ func _highest_surface(generator: Object, x0: float, x1: float, z0: float, z1: fl
 	])
 	var best := 0.0
 	for point in points:
-		var height_value: Variant = generator.call(&"surface_height", int(point.x), int(point.y))
-		if height_value is int or height_value is float:
-			best = maxf(best, float(height_value))
+		best = maxf(best, float(generator.surface_height(int(point.x), int(point.y))))
 	return best
 
 

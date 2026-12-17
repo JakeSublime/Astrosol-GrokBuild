@@ -13,6 +13,11 @@ const SAMPLE_INTERVAL := 0.25
 const FAN_COUNT := 9
 const RING_COUNT := 8
 const RING_REACH := 6.0
+## Uraninite cells read per frame after the player moves a block. The rest of the cube waits.
+const _ORE_PER_FRAME := 96
+const _SCAN_IDLE := 0
+const _SCAN_SHELTER := 1
+const _SCAN_ORE := 2
 
 var _ore_spike: float = 0.0
 var _sun_visibility: float = 1.0
@@ -25,17 +30,53 @@ var _sample_wait: float = 0.0
 var _sky: Node
 var _player: Node3D
 var _terrain: Node
+var _tool: VoxelTool
+var _tool_terrain: Node
+var _sample_cell := Vector3i.ZERO
+var _have_sample := false
+var _scan_phase := _SCAN_IDLE
+var _scan_cell := Vector3i.ZERO
+var _ore_index := 0
+var _ore_total := 0
+var _ore_span := 0
+var _ore_radius := 0
+var _ore_origin := Vector3i.ZERO
+var _ore_max_distance := 0.0
+var _ore_max_rads := 0.0
+var _ore_cap := 0.0
+var _ore_accum := 0.0
 
 func _ready() -> void:
 	add_to_group(&"environment_sim")
-	call_deferred("_refresh_samples")
 
 func _process(delta: float) -> void:
+	if _scan_phase == _SCAN_ORE:
+		if _step_ore():
+			_finish_scan()
+		return
+	if _scan_phase == _SCAN_SHELTER:
+		_refresh_shelter()
+		_refresh_occlusion()
+		_begin_ore(_scan_cell)
+		_scan_phase = _SCAN_ORE
+		if _step_ore():
+			_finish_scan()
+		return
 	_sample_wait += delta
 	if _sample_wait < SAMPLE_INTERVAL:
 		return
 	_sample_wait = 0.0
-	_refresh_samples()
+	var cell := _chest_cell()
+	if cell.x == 1 << 30:
+		return
+	var tool := _voxel_tool()
+	if tool == null or not _cell_loaded(tool, cell):
+		return
+	# Same voxel as the last finished sample: the cube and the rays would repeat.
+	if _have_sample and cell == _sample_cell:
+		return
+	_scan_cell = cell
+	_scan_phase = _SCAN_SHELTER
 
 func rads_per_sec() -> float:
 	return Balance.sun_rads * _body_gain(_sun_visibility, &"sun_elevation_degrees") + Balance.giant_rads * _body_gain(_giant_visibility, &"gas_giant_elevation_degrees") + _ore_spike
@@ -87,15 +128,25 @@ func openness() -> float:
 func is_sheltered() -> bool:
 	return _sky_cover >= 0.5
 
-func _refresh_samples() -> void:
-	# Shelter first so outdoor shade fill can read openness and shelter_amount.
-	_refresh_shelter()
-	_refresh_occlusion()
-	_ore_spike = _measure_ore_spike()
+func _finish_scan() -> void:
+	_ore_spike = _ore_accum
+	_sample_cell = _scan_cell
+	_have_sample = true
+	_scan_phase = _SCAN_IDLE
+
+func _chest_cell() -> Vector3i:
+	var player := _player_body()
+	if player == null:
+		return Vector3i(1 << 30, 0, 0)
+	return _world_to_voxel(_terrain_node(), _chest_world(player))
 
 func _refresh_occlusion() -> void:
-	_sun_visibility = _measure_visibility(&"sun_direction", &"sun_elevation_degrees")
-	_giant_visibility = _measure_visibility(&"gas_giant_direction", &"gas_giant_elevation_degrees")
+	var sun := _measure_visibility(&"sun_direction", &"sun_elevation_degrees")
+	if sun >= 0.0:
+		_sun_visibility = sun
+	var giant := _measure_visibility(&"gas_giant_direction", &"gas_giant_elevation_degrees")
+	if giant >= 0.0:
+		_giant_visibility = giant
 
 func _refresh_shelter() -> void:
 	var player := _player_body()
@@ -105,23 +156,39 @@ func _refresh_shelter() -> void:
 	var origin := _chest_world(player)
 	var reach := int(ceil(maxf(Balance.cover_blend_distance, 1.0)))
 	# Straight up decides whether the sky is open. Crater walls must not read as a roof.
+	if not _span_loaded(Vector3.UP, float(reach)):
+		return
 	var overhead := _cover_thickness(tool, origin, Vector3.UP, reach)
+	if overhead < 0:
+		return
 	var hits := 0
 	if overhead > 0:
 		hits = 1
 		for i in range(1, FAN_COUNT):
-			if _cover_thickness(tool, origin, _fan_direction(i), reach) > 0:
+			var fan_dir := _fan_direction(i)
+			if not _span_loaded(fan_dir, float(reach)):
+				return
+			var thick := _cover_thickness(tool, origin, fan_dir, reach)
+			if thick < 0:
+				return
+			if thick > 0:
 				hits += 1
-	_sky_cover = float(hits) / float(FAN_COUNT)
-	_cover_blocks = float(overhead)
 	var open_rays := 0
 	for i in RING_COUNT:
 		var angle := TAU * float(i) / float(RING_COUNT)
 		var dir := Vector3(sin(angle), 0.0, cos(angle))
-		if not _ray_hits_solid(dir, RING_REACH):
+		var blocked := _ray_state(dir, RING_REACH)
+		if blocked < 0:
+			return
+		if blocked == 0:
 			open_rays += 1
+	var aperture := _measure_sky_aperture(origin)
+	if aperture < 0.0:
+		return
+	_sky_cover = float(hits) / float(FAN_COUNT)
+	_cover_blocks = float(overhead)
 	_openness = float(open_rays) / float(RING_COUNT)
-	_sky_aperture = _measure_sky_aperture(origin)
+	_sky_aperture = aperture
 
 func _fan_direction(index: int) -> Vector3:
 	if index <= 0:
@@ -130,6 +197,7 @@ func _fan_direction(index: int) -> Vector3:
 	return Vector3(sin(angle) * 0.45, 1.0, cos(angle) * 0.45).normalized()
 
 ## Solid blocks overhead before the ray breaks into sky. Open sky returns 0.
+## Returns -1 when a cell on the walk is not loaded, without reading it.
 func _cover_thickness(tool: VoxelTool, origin: Vector3, direction: Vector3, reach: int) -> int:
 	var terrain := _terrain_node()
 	var solids := 0
@@ -141,6 +209,8 @@ func _cover_thickness(tool: VoxelTool, origin: Vector3, direction: Vector3, reac
 		if cell == last:
 			continue
 		last = cell
+		if not _cell_loaded(tool, cell):
+			return -1
 		if int(tool.get_voxel(cell)) == AIR_ID:
 			air_run += 1
 			if solids > 0 and air_run >= 2:
@@ -161,9 +231,14 @@ func _measure_visibility(direction_method: StringName, elevation_method: StringN
 	if _horizon_factor(_sky_float(elevation_method)) <= 0.0:
 		return 1.0
 	var direction := _body_direction(direction_method, elevation_method)
+	if not _span_loaded(direction, OCCLUSION_DISTANCE):
+		return -1.0
 	if not _ray_hits_solid(direction):
 		return 1.0
-	return _apply_shade_fill(_shade_residual(direction))
+	var residual := _shade_residual(direction)
+	if residual < 0.0:
+		return -1.0
+	return _apply_shade_fill(residual)
 
 func _shade_residual(axis: Vector3) -> float:
 	var count := Balance.shade_rays
@@ -172,7 +247,11 @@ func _shade_residual(axis: Vector3) -> float:
 		return 0.0
 	var hits := 0
 	for i in count:
-		if _ray_hits_solid(_fan_around(axis, i, count), reach):
+		var dir := _fan_around(axis, i, count)
+		var blocked := _ray_state(dir, reach)
+		if blocked < 0:
+			return -1.0
+		if blocked == 1:
 			hits += 1
 	return _residual_from_fraction(float(hits) / float(count))
 
@@ -264,6 +343,8 @@ func _measure_sky_aperture(origin: Vector3) -> float:
 				clears += 1
 				continue
 			var free_dist := _ray_free_distance(offset.normalized(), reach)
+			if free_dist < 0.0:
+				return -1.0
 			# Reaching the surface plane means this aim point sees sky through the mouth.
 			if free_dist >= depth:
 				clears += 1
@@ -275,6 +356,8 @@ func _measure_sky_aperture(origin: Vector3) -> float:
 func _ray_free_distance(direction: Vector3, distance: float) -> float:
 	if direction.length_squared() < 0.000001 or distance <= 0.0:
 		return 0.0
+	if not _span_loaded(direction, distance):
+		return -1.0
 	var player := _player_body()
 	var tool := _voxel_tool()
 	if player == null or tool == null:
@@ -283,6 +366,8 @@ func _ray_free_distance(direction: Vector3, distance: float) -> float:
 	var hit: VoxelRaycastResult = tool.raycast(origin, direction.normalized(), distance)
 	if hit == null:
 		return distance
+	if not _cell_loaded(tool, hit.position):
+		return -1.0
 	if int(tool.get_voxel(hit.position)) == AIR_ID:
 		return distance
 	var terrain := _terrain_node()
@@ -334,8 +419,19 @@ func _horizon_factor(elevation_deg: float) -> float:
 		return 1.0
 	return smoothstep(0.0, ramp, elevation_deg)
 
+## -1 when the path is not loaded, 0 when it stays clear, 1 when it hits solid.
+## Unloaded paths are not raycast. A raycast can sync-generate.
+func _ray_state(direction: Vector3, distance: float = OCCLUSION_DISTANCE) -> int:
+	if direction.length_squared() < 0.000001:
+		return 0
+	if not _span_loaded(direction, distance):
+		return -1
+	return 1 if _ray_hits_solid(direction, distance) else 0
+
 func _ray_hits_solid(direction: Vector3, distance: float = OCCLUSION_DISTANCE) -> bool:
 	if direction.length_squared() < 0.000001:
+		return false
+	if not _span_loaded(direction, distance):
 		return false
 	var player := _player_body()
 	var tool := _voxel_tool()
@@ -344,33 +440,82 @@ func _ray_hits_solid(direction: Vector3, distance: float = OCCLUSION_DISTANCE) -
 	var hit: VoxelRaycastResult = tool.raycast(_chest_world(player), direction.normalized(), distance)
 	if hit == null:
 		return false
+	if not _cell_loaded(tool, hit.position):
+		return false
 	return int(tool.get_voxel(hit.position)) != AIR_ID
 
-func _measure_ore_spike() -> float:
+func _begin_ore(origin: Vector3i) -> void:
+	_ore_max_distance = Balance.uraninite_max_distance
+	_ore_max_rads = Balance.uraninite_max_rads
+	_ore_cap = Balance.uraninite_cap
+	_ore_origin = origin
+	_ore_accum = 0.0
+	_ore_index = 0
+	if _ore_max_distance <= 0.0 or _ore_max_rads <= 0.0 or _ore_cap <= 0.0:
+		_ore_radius = 0
+		_ore_span = 0
+		_ore_total = 0
+		return
+	_ore_radius = int(ceil(_ore_max_distance))
+	_ore_span = _ore_radius * 2 + 1
+	_ore_total = _ore_span * _ore_span * _ore_span
+
+## True when this frame finishes the cube. Unloaded cells are skipped, not generated.
+func _step_ore() -> bool:
+	if _ore_total <= 0:
+		return true
+	var tool := _voxel_tool()
+	if tool == null:
+		_ore_accum = 0.0
+		return true
+	var budget := _ORE_PER_FRAME
+	var span := _ore_span
+	var radius := _ore_radius
+	var max_distance := _ore_max_distance
+	var max_rads := _ore_max_rads
+	var cap := _ore_cap
+	var limit_sq := max_distance * max_distance
+	while _ore_index < _ore_total and budget > 0:
+		var index := _ore_index
+		_ore_index += 1
+		budget -= 1
+		var x := (index % span) - radius
+		var y := (int(index / span) % span) - radius
+		var z := int(index / (span * span)) - radius
+		var dist_sq := float(x * x + y * y + z * z)
+		if dist_sq >= limit_sq:
+			continue
+		var cell := _ore_origin + Vector3i(x, y, z)
+		if not _cell_loaded(tool, cell):
+			continue
+		if int(tool.get_voxel(cell)) != URANINITE_ID:
+			continue
+		var dist := sqrt(dist_sq)
+		_ore_accum += max_rads * (1.0 - dist / max_distance)
+		if _ore_accum >= cap:
+			_ore_accum = cap
+			return true
+	return _ore_index >= _ore_total
+
+func _span_loaded(direction: Vector3, distance: float) -> bool:
 	var player := _player_body()
 	var tool := _voxel_tool()
-	if player == null or tool == null:
-		return 0.0
-	var max_distance := Balance.uraninite_max_distance
-	var max_rads := Balance.uraninite_max_rads
-	var cap := Balance.uraninite_cap
-	if max_distance <= 0.0 or max_rads <= 0.0 or cap <= 0.0:
-		return 0.0
-	var origin := _world_to_voxel(_terrain_node(), _chest_world(player))
-	var radius := int(ceil(max_distance))
-	var spike := 0.0
-	for y in range(-radius, radius + 1):
-		for x in range(-radius, radius + 1):
-			for z in range(-radius, radius + 1):
-				var dist := sqrt(float(x * x + y * y + z * z))
-				if dist >= max_distance:
-					continue
-				if int(tool.get_voxel(origin + Vector3i(x, y, z))) != URANINITE_ID:
-					continue
-				spike += max_rads * (1.0 - dist / max_distance)
-				if spike >= cap:
-					return cap
-	return spike
+	var terrain := _terrain_node()
+	if player == null or tool == null or terrain == null:
+		return false
+	if direction.length_squared() < 0.000001 or distance <= 0.0:
+		return false
+	var origin := _chest_world(player)
+	var end := origin + direction.normalized() * distance
+	var start_cell := Vector3(_world_to_voxel(terrain, origin))
+	var end_cell := Vector3(_world_to_voxel(terrain, end))
+	var box := AABB(start_cell, Vector3.ONE)
+	box = box.expand(end_cell)
+	box = box.expand(end_cell + Vector3.ONE)
+	return tool.is_area_editable(box)
+
+func _cell_loaded(tool: VoxelTool, cell: Vector3i) -> bool:
+	return tool.is_area_editable(AABB(Vector3(cell), Vector3.ONE))
 
 func _body_direction(direction_method: StringName, elevation_method: StringName) -> Vector3:
 	var sky := _sky_rig()
@@ -409,12 +554,21 @@ func _world_to_voxel(terrain: Node, world: Vector3) -> Vector3i:
 func _voxel_tool() -> VoxelTool:
 	var terrain := _terrain_node()
 	if terrain == null or not terrain.has_method(&"get_voxel_tool"):
+		_tool = null
+		_tool_terrain = null
 		return null
+	if _tool != null and is_instance_valid(_tool) and _tool_terrain == terrain:
+		_tool.channel = VoxelBuffer.CHANNEL_TYPE
+		return _tool
 	var tool := terrain.call(&"get_voxel_tool") as VoxelTool
 	if tool == null:
+		_tool = null
+		_tool_terrain = null
 		return null
 	tool.channel = VoxelBuffer.CHANNEL_TYPE
-	return tool
+	_tool = tool
+	_tool_terrain = terrain
+	return _tool
 
 func _sky_float(method_name: StringName) -> float:
 	var sky := _sky_rig()

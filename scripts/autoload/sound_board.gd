@@ -19,6 +19,7 @@ var _voices: Array[AudioStreamPlayer] = []
 var _next_voice := 0
 var _cues: Dictionary = {}
 var _env: Node
+var _env_has_shelter := false
 var _converter_loop: AudioStreamPlayer
 var _converter_blip: AudioStreamPlayer
 var _blip_left := 0.0
@@ -65,7 +66,9 @@ func _process(delta: float) -> void:
 	var open_volume := _balance_volume(&"bed_volume", 0.50)
 	var sheltered_volume := _balance_volume(&"bed_sheltered_volume", 0.12)
 	var linear := lerpf(open_volume, sheltered_volume, shelter)
-	_bed.volume_db = _db(linear)
+	var volume_db := _db(linear)
+	if not is_equal_approx(_bed.volume_db, volume_db):
+		_bed.volume_db = volume_db
 	_ensure_bed_playing()
 
 
@@ -129,7 +132,7 @@ func _shelter_amount() -> float:
 	var env := _environment()
 	if env == null:
 		return 0.0
-	if env.has_method(&"shelter_amount"):
+	if _env_has_shelter:
 		return clampf(float(env.call(&"shelter_amount")), 0.0, 1.0)
 	return _cover_amount()
 
@@ -157,12 +160,14 @@ func _environment() -> Node:
 	if is_instance_valid(_env) and _env.is_inside_tree() and _env.is_in_group(&"environment_sim"):
 		return _env
 	_env = null
+	_env_has_shelter = false
 	var tree := get_tree()
 	if tree == null:
 		return null
 	var found := tree.get_first_node_in_group(&"environment_sim")
 	if found != null and found.is_inside_tree():
 		_env = found
+		_env_has_shelter = found.has_method(&"shelter_amount")
 	return _env
 
 
