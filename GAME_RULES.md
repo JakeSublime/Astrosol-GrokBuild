@@ -50,13 +50,13 @@ Repeated scene-tree searches, a second aim ray in the same frame, and environmen
 
 ## World streaming
 
-The voxel viewer requests a box. `chunk_sphere_radius` (192) only sizes that box so a corner stays inside it. The play half-extent is about 96 voxels. On this terrain, vertical reach matches the horizontal reach.
+The voxel viewer requests a box. `chunk_sphere_radius` (192) only sizes that box so a corner stays inside it. The play half-extent is about 96 voxels. Horizontal reach stays the current view distance.
 
 Play starts with the viewer at 16 voxels. Input stays locked until the player has snapped to the surface and the 16 m blocks inside that view, and inside the view sphere, are meshed. The check uses `is_area_meshed`. It does not call `get_voxel` or a raycast. Those can generate on the thread that asks. Diagonal corners of the box are not part of the wait. After unlock, view distance grows by about 4 voxels a frame up to the play radius. The first frame stays at the spawn distance.
 
-A 16 m block is in play when its center lies inside a sphere of the current view distance, centered on the viewer. Corner blocks outside that sphere are not generated and are not saved as air. Blocks straight ahead, straight up, and straight down stay, out to the same radius as the box. When a skipped block's center later enters the sphere, it is generated for real and then saved. Until `set_view_sphere` has run once, requests are filled, so setup does not leave the spawn as air.
+A 16 m block is generated only when its center is inside that horizontal reach and inside a vertical band around the player, 48 m above and 64 m below. Blocks farther above or below are not generated until the player moves into range. A block outside that reach or that band is not generated and is not saved as air. When a skipped block's center later enters that reach and that band, it is generated for real and then saved. Until `set_view_sphere` has run once, requests are filled, so setup does not leave the spawn as air.
 
-Level of detail comes next, and the play radius comes down after that. LOD is not in the game yet. When it is added, it is the octree on `VoxelLodTerrain`. The sphere test stays in one function for that pass.
+Level of detail comes next, and the play radius comes down after that. LOD is not in the game yet. When it is added, it is the octree on `VoxelLodTerrain`. The reach test stays in one function for that pass.
 
 The dictionary keeps every generated chunk for the run, so walking back does not run noise again. The viewer still unloads meshes and collisions that leave the box. Digging down moves the box, so the far horizon unloads. The whole 150-block column is not kept loaded. A chunk generated once this run is never generated again from noise.
 
@@ -76,9 +76,9 @@ Quit sets `MoonGenerator.shutting_down`, waits 3 frames, and leaves. The generat
 
 ## Terrain, ores, and light
 
-The surface is the first empty voxel above the solid column. A flat column is about 150 blocks. Hills are a few meters. Bedrock is the bottom 6 blocks, a flat floor, unmineable and unplaceable. Craters and bowls do not cut it. Terrain is not filled with air to seal light or to cap the edge of the view.
+The surface is the first empty voxel above the solid column. A flat column is about 150 blocks. Hills are about one meter and long, not a few meters of short bumps. Bedrock is the bottom 6 blocks, a flat floor, unmineable and unplaceable. Craters overlap and cannot cut bedrock. Terrain is not filled with air to seal light or to cap the edge of the view.
 
-Above bedrock, from the local surface down: about 3 blocks of regolith, then basalt, gabbro, and peridotite. Ice can sit on deep crater floors. Regolith skin is ore-free. Craters overlap. Micro, small, and medium bowls pepper the surface. Large and huge bowls stay uncommon. Rare basins drop across a rim to a flat floor. Depth, cell size, and rarity stay in `balance.cfg`.
+Above bedrock, from the local surface down: about 3 blocks of regolith, then basalt, gabbro, and peridotite. Ice can sit on deep crater floors. Regolith skin is ore-free. Micro, small, and medium bowls pepper the surface. Large and huge craters are common enough to meet on a walk. Basins stay the rarest tier, but they are more common than they are now. Every crater is a crater profile: a bowl on the small ones, a flatter floor and a steeper wall as the radius grows. A raised rim is absent at radius 8 m and below, then grows with radius. The largest basins are ringed by a low hill, about 8 m. Basins keep a flat floor. Depth, cell size, rarity, and the rim curve stay in `balance.cfg`.
 
 Host rock and ore depth bands stay in `balance.cfg`. Iron, copper, and silica are shallow (about 4–40). Bauxite, nickel, and ilmenite are mid (about 40–90). Gold, uraninite, and crystal are deep (about 90–150). Each ore is its own pocket: site about 10 blocks, copper about 1 cell in 4, silica about 1 in 6, iron and the deeper ores about 1 in 7, each with its own salt, and period-3 noise must reach 0.82. A chunk already in this run's memory keeps the ore it was born with until a new launch.
 
@@ -101,6 +101,8 @@ Rock has to block the sun. Light still shining through underground blocks while 
 Gravity is 5, in `balance.cfg` and in the project setting, and the player applies `Balance.gravity`. Jump speed is 4.8, about a 2.3 m hop. A hop does not cause fall damage. Landing faster than 9 m/s deals 4 health per extra m/s. The spawn drop does not count. The first surface snap stores `world_spawn` on the player. R respawns there: teleport, zero velocity, alive, health and oxygen restored to 100. Inventory and terrain stay. The death title is "You died." The Grox line stays as it is. The same world continues.
 
 Fly is a dev tool. Space up, Left Ctrl down, about 8 m/s, gravity off. Shift is reserved for a later sprint.
+
+If the chunk under the player, or the chunk one step along the move, is not meshed, that move stops. Gravity and fly do not carry the body into it.
 
 The matter converter sits at `(0.16, -0.07, -0.13)`. The beam runs from the muzzle to the crosshair. The aimed block face gets a thin unshaded outline of that face only, hidden when look is locked.
 

@@ -1,5 +1,21 @@
 # Astrosol changelog
 
+## Flatter ground and crater rims
+
+Hills are about one meter and long, so the ground is a flatter plain. Large craters are more common (rarity 0.40). Huge craters use cell 120 and rarity 0.32. Basins use cell 280 and rarity 0.24 and stay the rarest tier. Small craters are a parabola. A raised rim is missing on the small ones and scales up to an 8 m hill around basins. Basins keep a flat floor.
+
+A window must confirm the plain, the missing lip on small craters, and the rim on a large crater.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited **0**.
+
+## Vertical band and an unmeshed stop
+
+Blocks generate inside the horizontal view and a band 48 m above and 64 m below the player. Several fills can run at once. The frame still pastes at most one finished block. Sky and bedrock blocks skip the ore walk. The body stops at a chunk that is not meshed, including gravity and fly.
+
+A window must confirm the ground appears sooner and that the body stops at an unmeshed edge.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited **0**.
+
 ## Chunk fills stay off the frame
 
 A skipped block whose center has entered the view sphere is filled on a worker. The frame pastes at most one finished block, and only when that block is already waiting. If nothing is ready, the frame does no chunk work. A voxel request that finds a fill already running restores from memory or leaves the block as air. It does not wait.

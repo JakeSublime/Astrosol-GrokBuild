@@ -24,10 +24,11 @@ const BEDROCK := 15 # MaterialDB.ID_BEDROCK
 ## set_world_seed clears it so the next world generates again.
 static var shutting_down := false
 
-## View sphere and skipped blocks. Workers read this copy. They do not touch the scene tree.
+## Play band and skipped blocks. Workers read this copy. They do not touch the scene tree.
 ## VoxelTerrain only requests a box. There is no API to cancel that request, so a block
-## outside the sphere is remembered here and left as air. A pool task fills it once the
-## center enters. The frame pastes one finished buffer when a task has left one ready.
+## outside the horizontal radius or the vertical band is remembered here and left as air.
+## A pool task fills it once the center enters. Several fills may run at once. The frame
+## pastes one finished buffer when a task has left one ready, and does not wait on the others.
 ## A later LOD pass replaces this with VoxelLodTerrain's octree. This is not that pass.
 static var _view_mutex := Mutex.new()
 static var _view_center := Vector3.ZERO
@@ -41,15 +42,21 @@ static var _inflight := {}
 static var _paste_mutex := Mutex.new()
 static var _pending_pastes: Array = []
 static var _epoch := 0
-## Pool fills in flight. The frame does not paste while one of these is running,
-## and a fill is not started while the frame is pasting.
+## WorkerThreadPool fills in flight. Capped so the pool is not flooded.
+## The frame may paste one buffer while these are still running.
 static var _task_mutex := Mutex.new()
 static var _outstanding := 0
-static var _pasting := false
 
 const _TAKE_SKIP := 0
 const _TAKE_FILL := 1
 const _TAKE_WAIT := 2
+## How many skipped-block fills may run on the pool together.
+const _MAX_CONCURRENT_FILLS := 4
+## Block center must sit in this band around the viewer, in voxels (one voxel is one meter).
+const _BAND_ABOVE := 48.0
+const _BAND_BELOW := 64.0
+## Extra voxels above column depth, hill amplitude, and the tallest raised crater rim. That high is sky, so the fill writes air.
+const _HILL_SKY_MARGIN := 2.0
 
 # One site is a 10-block cell. A separate salt keeps each ore's cells from matching.
 const _ORE_SITE := 10
@@ -67,7 +74,13 @@ var _basalt_depth := 40
 var _gabbro_depth := 90
 var _crater_depth_scale := 0.50
 var _crater_min_depth := 2.5
-var _hill_amplitude := 3.0
+var _crater_rim_min_radius := 8
+var _crater_rim_gain := 0.08
+var _crater_rim_height_max := 8
+var _crater_rim_width_scale := 0.22
+var _crater_rim_width_min := 2
+var _crater_rim_width_max := 28
+var _hill_amplitude := 1.0
 var _world_seed := 0
 var _tiers: Array[Dictionary] = []
 var _ore_curves: Array = []
@@ -132,10 +145,11 @@ static func set_view_sphere(center: Vector3, radius: float) -> void:
 	_view_mutex.unlock()
 
 
-## True when the block center (origin + half the block size on each axis) is within radius of the stored center.
+## True when the block center (origin + half the block size on each axis) is inside the
+## horizontal view radius and within 48 m above and 64 m below the viewer center.
 ## Until set_view_sphere has been called at least once, returns true so setup requests are not left as air.
 static func block_in_view_sphere(origin: Vector3i, block_size: int) -> bool:
-	# One sphere test. A later LOD octree can replace this box-and-reject path.
+	# One play test. A later LOD octree can replace this box-and-reject path.
 	_view_mutex.lock()
 	var ready := _view_sphere_set
 	var center := _view_center
@@ -146,8 +160,9 @@ static func block_in_view_sphere(origin: Vector3i, block_size: int) -> bool:
 	return _block_within(origin, block_size, center, radius)
 
 
-## Main thread. Queues up to max_count skipped blocks whose centers are now inside the sphere.
-## Each block is filled on WorkerThreadPool. This does not run noise and does not paste.
+## Main thread. Queues up to max_count skipped blocks whose centers are now inside the band.
+## Each block is filled on WorkerThreadPool. A running fill or paste does not refuse the next.
+## This does not run noise and does not paste.
 static func schedule_entered_blocks(terrain: VoxelTerrain, max_count: int) -> void:
 	if shutting_down or max_count <= 0 or terrain == null or not is_instance_valid(terrain):
 		return
@@ -161,10 +176,11 @@ static func schedule_entered_blocks(terrain: VoxelTerrain, max_count: int) -> vo
 	var moon := generator as Object
 	if not moon.has_method(&"_fill_skipped_on_worker"):
 		return
-	if _fills_busy() or _paste_in_progress():
+	var room := mini(max_count, _fill_room())
+	if room <= 0:
 		return
 	var epoch := _epoch_now()
-	var claimed := _claim_entered(max_count)
+	var claimed := _claim_entered(room)
 	for entry in claimed:
 		if shutting_down or epoch != _epoch_now() or not block_in_view_sphere(entry["origin"], int(entry["block_size"])):
 			if epoch == _epoch_now() and not shutting_down:
@@ -187,11 +203,6 @@ static func schedule_entered_blocks(terrain: VoxelTerrain, max_count: int) -> vo
 ## Pool thread. Same fill as a voxel request. Does not paste, does not touch the terrain node,
 ## and does not wait on the frame. The frame later pastes the copied bytes.
 func _fill_skipped_on_worker(origin: Vector3i, lod: int, block_size: int, key: Vector4i, epoch: int) -> void:
-	if _paste_in_progress():
-		if epoch == _epoch_now():
-			_restore_skipped({"key": key, "block_size": block_size})
-		_note_fill_done()
-		return
 	_run_skipped_fill(origin, lod, block_size, key, epoch)
 	_note_fill_done()
 
@@ -247,43 +258,24 @@ func _enqueue_paste(origin: Vector3i, block_size: int, key: Vector4i, bytes: Pac
 
 
 ## Main thread. Pastes one buffer a worker already finished. Returns immediately when none is waiting.
-## Does not generate terrain and does not wait on a worker.
+## Does not generate terrain and does not wait on a worker. Other fills may still be running.
 static func hand_off_ready_block(terrain: VoxelTerrain) -> void:
 	if shutting_down:
 		_drop_pending_pastes(true)
 		return
-	# A running fill holds script time the paste must not wait on.
-	if _fills_busy():
-		return
 	if terrain == null or not is_instance_valid(terrain):
 		return
-	_set_pasting(true)
 	var job := _pop_pending_paste()
 	if job.is_empty():
-		_set_pasting(false)
 		return
 	_commit_paste(terrain, job)
-	_set_pasting(false)
 
 
-static func _fills_busy() -> bool:
+static func _fill_room() -> int:
 	_task_mutex.lock()
-	var busy := _outstanding > 0
+	var room := _MAX_CONCURRENT_FILLS - _outstanding
 	_task_mutex.unlock()
-	return busy
-
-
-static func _paste_in_progress() -> bool:
-	_task_mutex.lock()
-	var pasting := _pasting
-	_task_mutex.unlock()
-	return pasting
-
-
-static func _set_pasting(active: bool) -> void:
-	_task_mutex.lock()
-	_pasting = active
-	_task_mutex.unlock()
+	return maxi(room, 0)
 
 
 static func _note_fill_started() -> void:
@@ -401,13 +393,47 @@ func _fill_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) 
 	var step := 1 << lod
 	var size := out_buffer.get_size()
 	var channel := VoxelBuffer.CHANNEL_TYPE
-	var bedrock_top := _bedrock_thickness
+	var bottom := origin_in_voxels.y
+	# Above every hill and raised crater rim the column can grow. No crater walk and no ore test.
+	if float(bottom) > float(_column_depth) + _hill_amplitude + float(_crater_rim_height_max) + _HILL_SKY_MARGIN:
+		out_buffer.fill(AIR, channel)
+		return
+	# The whole block sits in the flat bedrock floor. No ore test.
+	if size.y > 0 and bottom >= 0:
+		var top := bottom + (size.y - 1) * step
+		if top < _bedrock_thickness:
+			out_buffer.fill(BEDROCK, channel)
+			return
+	var count := size.x * size.z
+	var surfaces := PackedInt32Array()
+	surfaces.resize(count)
+	var ice_at := PackedByteArray()
+	ice_at.resize(count)
+	var any_solid := false
+	var index := 0
 	for z in size.z:
 		var wz := origin_in_voxels.z + z * step
 		for x in size.x:
 			var wx := origin_in_voxels.x + x * step
-			var surface := surface_height(wx, wz)
-			var ice_top := (surface <= _hill_height(wx, wz) - 4) and (_hash2(wx, wz + 101) % 3 == 0)
+			var column := _column_land(wx, wz)
+			surfaces[index] = column.x
+			ice_at[index] = column.y
+			if column.x > bottom:
+				any_solid = true
+			index += 1
+	# Every column's first empty voxel is at or below this block. The block is air. No ore test.
+	if not any_solid:
+		out_buffer.fill(AIR, channel)
+		return
+	var bedrock_top := _bedrock_thickness
+	index = 0
+	for z in size.z:
+		var wz := origin_in_voxels.z + z * step
+		for x in size.x:
+			var wx := origin_in_voxels.x + x * step
+			var surface := int(surfaces[index])
+			var ice_top := ice_at[index] != 0
+			index += 1
 			for y in size.y:
 				var wy := origin_in_voxels.y + y * step
 				var id := AIR
@@ -450,7 +476,7 @@ static func _paste_type_channel(terrain: VoxelTerrain, origin: Vector3i, buffer:
 func _restore_cached(out_buffer: VoxelBuffer, origin: Vector3i, lod: int) -> bool:
 	if _cache == null or not _cache.try_restore(out_buffer, origin, lod):
 		return false
-	# Saved bytes win over a later refill, including when the block is outside the sphere.
+	# Saved bytes win over a later refill, including when the block is outside the play band.
 	_forget_skipped(_block_key(origin, lod))
 	return true
 
@@ -474,7 +500,12 @@ static func _block_key(origin: Vector3i, lod: int) -> Vector4i:
 static func _block_within(origin: Vector3i, block_size: int, center: Vector3, radius: float) -> bool:
 	var half := float(block_size) * 0.5
 	var block_center := Vector3(origin) + Vector3(half, half, half)
-	return block_center.distance_squared_to(center) <= radius * radius
+	var dx := block_center.x - center.x
+	var dz := block_center.z - center.z
+	if dx * dx + dz * dz > radius * radius:
+		return false
+	var dy := block_center.y - center.y
+	return dy <= _BAND_ABOVE and dy >= -_BAND_BELOW
 
 
 ## Caller holds no lock. SKIP leaves the key in _skipped. FILL owns _inflight for this key.
@@ -546,9 +577,24 @@ static func _release_inflight(key: Vector4i) -> void:
 
 ## Y of the first empty voxel above the solid column. Spawn on this Y.
 func surface_height(x: int, z: int) -> int:
-	var raw := float(_column_depth) + _hills(x, z) - _crater_drop(x, z)
+	return _surface_from_hill(x, z, _hills(x, z))
+
+
+func _surface_from_hill(x: int, z: int, hill: float) -> int:
+	var raw := float(_column_depth) + hill - _crater_drop(x, z)
 	# Leave the bedrock buried. Bowls and basin floors cannot lower the surface onto it.
 	return maxi(_bedrock_thickness + 1, roundi(raw))
+
+
+## Surface in x, ice flag in y. Hills run once for this column.
+func _column_land(x: int, z: int) -> Vector2i:
+	var hill := _hills(x, z)
+	var surface := _surface_from_hill(x, z, hill)
+	var hill_top := maxi(1, roundi(float(_column_depth) + hill))
+	var ice := 0
+	if surface <= hill_top - 4 and (_hash2(x, z + 101) % 3 == 0):
+		ice = 1
+	return Vector2i(surface, ice)
 
 
 func _copy_balance() -> void:
@@ -556,10 +602,17 @@ func _copy_balance() -> void:
 		{"cell": 8, "radius_min": 2, "radius_max": 4, "rarity": 0.75, "salt": 41, "flat": false, "rim": 0},
 		{"cell": 14, "radius_min": 3, "radius_max": 7, "rarity": 0.90, "salt": 17, "flat": false, "rim": 0},
 		{"cell": 32, "radius_min": 6, "radius_max": 15, "rarity": 0.70, "salt": 91, "flat": false, "rim": 0},
-		{"cell": 96, "radius_min": 12, "radius_max": 25, "rarity": 0.22, "salt": 240, "flat": false, "rim": 0},
-		{"cell": 160, "radius_min": 22, "radius_max": 40, "rarity": 0.08, "salt": 613, "flat": false, "rim": 0},
-		{"cell": 360, "radius_min": 90, "radius_max": 150, "rarity": 0.12, "salt": 809, "flat": true, "rim": 10},
+		{"cell": 96, "radius_min": 12, "radius_max": 25, "rarity": 0.40, "salt": 240, "flat": false, "rim": 0},
+		{"cell": 120, "radius_min": 22, "radius_max": 40, "rarity": 0.32, "salt": 613, "flat": false, "rim": 0},
+		{"cell": 280, "radius_min": 90, "radius_max": 150, "rarity": 0.24, "salt": 809, "flat": true, "rim": 10},
 	]
+	_hill_amplitude = 1.0
+	_crater_rim_min_radius = 8
+	_crater_rim_gain = 0.08
+	_crater_rim_height_max = 8
+	_crater_rim_width_scale = 0.22
+	_crater_rim_width_min = 2
+	_crater_rim_width_max = 28
 	var balance := _balance_node()
 	if balance == null:
 		_ore_curves = _default_ore_curves()
@@ -572,6 +625,12 @@ func _copy_balance() -> void:
 	_crater_depth_scale = maxf(float(balance.get("crater_depth_scale")), 0.0)
 	_crater_min_depth = maxf(float(balance.get("crater_min_depth")), 0.0)
 	_hill_amplitude = maxf(float(balance.get("hill_amplitude")), 0.0)
+	_crater_rim_min_radius = _read_int(balance, "crater_rim_min_radius", 8)
+	_crater_rim_gain = _read_float(balance, "crater_rim_gain", 0.08)
+	_crater_rim_height_max = maxi(_read_int(balance, "crater_rim_height_max", 8), 0)
+	_crater_rim_width_scale = _read_float(balance, "crater_rim_width_scale", 0.22)
+	_crater_rim_width_min = maxi(_read_int(balance, "crater_rim_width_min", 2), 0)
+	_crater_rim_width_max = maxi(_read_int(balance, "crater_rim_width_max", 28), _crater_rim_width_min)
 	var seed_value: Variant = balance.get("world_seed")
 	if seed_value != null:
 		_world_seed = int(seed_value)
@@ -581,9 +640,9 @@ func _copy_balance() -> void:
 		_tier(balance, "micro", 8, 2, 4, 0.75, 41),
 		_tier(balance, "small", 14, 3, 7, 0.90, 17),
 		_tier(balance, "medium", 32, 6, 15, 0.70, 91),
-		_tier(balance, "large", 96, 12, 25, 0.22, 240),
-		_tier(balance, "huge", 160, 22, 40, 0.08, 613),
-		_tier(balance, "basin", 360, 90, 150, 0.12, 809, true, 10),
+		_tier(balance, "large", 96, 12, 25, 0.40, 240),
+		_tier(balance, "huge", 120, 22, 40, 0.32, 613),
+		_tier(balance, "basin", 280, 90, 150, 0.24, 809, true, 10),
 	]
 
 
@@ -625,21 +684,15 @@ func _balance_node() -> Node:
 	return (loop as SceneTree).root.get_node_or_null(^"Balance")
 
 
-func _hill_height(x: int, z: int) -> int:
-	return maxi(1, roundi(float(_column_depth) + _hills(x, z)))
-
-
 func _hills(x: int, z: int) -> float:
 	var fx := float(x)
 	var fz := float(z)
-	# Longer wavelengths + softer fine noise → gradual undulation.
-	# Weights sum to 1, then scale by Balance.hill_amplitude.
+	# Long sine hills, plus a little period-24 noise. Scaled by Balance.hill_amplitude.
 	# Phase stays inside one turn so a large seed does not erase the spatial frequencies.
 	var phase := _seed_phase()
 	var n := sin(fx * 0.018 + fz * 0.010 + phase) * 0.50
 	n += sin(fx * -0.011 + fz * 0.021 + 1.3 + phase) * 0.30
-	n += (_value_noise2(x, z, 24) * 2.0 - 1.0) * 0.14
-	n += (_value_noise2(x + 13, z - 7, 12) * 2.0 - 1.0) * 0.06
+	n += (_value_noise2(x, z, 24) * 2.0 - 1.0) * 0.05
 	return n * _hill_amplitude
 
 
@@ -680,18 +733,41 @@ func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> f
 	var dx := float(x - cx)
 	var dz := float(z - cz)
 	var dist := sqrt(dx * dx + dz * dz)
-	if dist >= float(radius):
+	if radius <= 0:
 		return 0.0
-	# Basins are flagged flat. A rim band drops from 0 at the outer radius to full
-	# depth, and everything inside that rim is a flat floor. Other tiers keep the smooth bowl.
+	var radius_f := float(radius)
+	# Negative drop raises the surface. No raised rim until the crater is past the min radius.
+	var rim_h := 0.0
+	if radius > _crater_rim_min_radius:
+		rim_h = minf((radius_f - float(_crater_rim_min_radius)) * _crater_rim_gain, float(_crater_rim_height_max))
+	var rim_w := 0.0
+	if rim_h > 0.0:
+		rim_w = clampf(radius_f * _crater_rim_width_scale, float(_crater_rim_width_min), float(_crater_rim_width_max))
+	if dist >= radius_f + rim_w:
+		return 0.0
 	if bool(tier.get("flat", false)):
-		var rim := float(maxi(int(tier.get("rim", 0)), 0))
-		var outer := float(radius)
-		if rim <= 0.0 or dist <= outer - rim:
+		# Tier rim is the inner slope. The floor stays flat, then blends to the raised crest.
+		var inner := float(mini(maxi(int(tier.get("rim", 0)), 0), radius))
+		if dist <= radius_f - inner:
 			return depth
-		return depth * (outer - dist) / rim
-	var u := 1.0 - dist / float(radius)
-	return depth * u * u * (3.0 - 2.0 * u)
+		if dist <= radius_f:
+			var blend := (dist - (radius_f - inner)) / maxf(inner, 0.001)
+			return lerpf(depth, -rim_h, blend)
+	elif radius <= _crater_rim_min_radius:
+		var t := dist / radius_f
+		return depth * (1.0 - t * t)
+	else:
+		var floor_f := clampf((radius_f - float(_crater_rim_min_radius)) / 64.0, 0.0, 0.55)
+		var floor_r := floor_f * radius_f
+		if dist <= floor_r:
+			return depth
+		if dist <= radius_f:
+			var wall := (dist - floor_r) / maxf(radius_f - floor_r, 0.001)
+			var shaped := wall * wall * (3.0 - 2.0 * wall)
+			return lerpf(depth, -rim_h, shaped)
+	var outward := (dist - radius_f) / maxf(rim_w, 0.001)
+	var outer := outward * outward * (3.0 - 2.0 * outward)
+	return -rim_h * (1.0 - outer)
 
 
 func _solid_id(x: int, y: int, z: int, surface: int, ice_top: bool) -> int:

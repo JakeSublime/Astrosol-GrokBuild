@@ -88,7 +88,7 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	# Paste before scheduling. A new fill must not start while this frame is pasting.
+	# One finished buffer, then more fills. A paste does not stop fills already running.
 	if _terrain != null:
 		_MoonGenerator.hand_off_ready_block(_terrain)
 	_publish_view_sphere()
@@ -141,8 +141,8 @@ func _pace_spawn_view() -> void:
 	_viewer.view_distance = mini(_viewer.view_distance + _VIEW_GROW_VOXELS, _full_view)
 
 
-## Blocks of the viewer box whose centers lie in the view sphere.
-## is_area_meshed does not generate. Diagonal corners of that box are left out.
+## Blocks of the viewer box whose centers pass the play test (horizontal radius and vertical band).
+## is_area_meshed does not generate. Diagonal corners and blocks outside that band are left out.
 func _spawn_ring_ready() -> bool:
 	if _terrain == null or _viewer == null:
 		return false

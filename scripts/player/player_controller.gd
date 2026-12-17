@@ -17,6 +17,8 @@ const SPAWN_ATTEMPT_LIMIT: int = 40
 const HOVER_CLEARANCE: float = 50.0
 const STRIDE_SPEED: float = 0.2
 const STRIDE_RETURN: float = 8.0
+## VoxelTerrain mesh blocks are 16 m. The gate tests that size and does not generate.
+const MESH_BLOCK_SIZE := 16
 
 var alive: bool = true
 ## First successful surface snap. Respawn returns here. Later items may move this.
@@ -37,6 +39,8 @@ var _ground_wait_warned: bool = false
 var _was_airborne: bool = false
 var _downward_speed: float = 0.0
 var _touched_ground: bool = false
+## Cached VoxelTerrain from group voxel_terrain. Missing until the world exists.
+var _mesh_terrain: Node3D
 
 @onready var _head: Marker3D = $Head
 @onready var _camera: Camera3D = $Head/Camera3D
@@ -108,14 +112,7 @@ func _physics_process(delta: float) -> void:
 		return
 
 	var flying := DevFlagsScript.fly and alive
-	if not flying and not is_on_floor():
-		velocity += Vector3(0.0, -Balance.gravity, 0.0) * delta
-
 	var can_control := alive and _world_ready and not _input_locked
-	if can_control and not flying and Input.is_action_just_pressed(&"jump") and is_on_floor():
-		velocity.y = Balance.jump_speed
-		SoundBoard.play_jump()
-
 	var wish := Vector3.ZERO
 	if can_control:
 		var input_dir := Input.get_vector(&"move_left", &"move_right", &"move_forward", &"move_back")
@@ -124,17 +121,38 @@ func _physics_process(delta: float) -> void:
 			wish = wish.normalized()
 
 	var speed := FLY_SPEED if flying else MOVE_SPEED
-	velocity.x = wish.x * speed
-	velocity.z = wish.z * speed
+	# No terrain, or no is_area_meshed: move exactly as before. The query does not generate.
+	var terrain := _terrain_for_mesh_gate()
+	if terrain != null and not _under_body_meshed(terrain, flying, delta):
+		# The block under the body has no collision mesh. Stay here and do not fall.
+		velocity = Vector3.ZERO
+		wish = Vector3.ZERO
+	else:
+		if not flying and not is_on_floor():
+			velocity += Vector3(0.0, -Balance.gravity, 0.0) * delta
+
+		if can_control and not flying and Input.is_action_just_pressed(&"jump") and is_on_floor():
+			velocity.y = Balance.jump_speed
+			SoundBoard.play_jump()
+
+		if terrain != null and not _horizontal_step_meshed(terrain, wish, speed, delta):
+			wish.x = 0.0
+			wish.z = 0.0
+		velocity.x = wish.x * speed
+		velocity.z = wish.z * speed
+		if flying:
+			# Shift is reserved for a later sprint. Down is Left Ctrl (KEY_CTRL) only.
+			var vertical := 0.0
+			if can_control:
+				if Input.is_key_pressed(KEY_SPACE):
+					vertical += FLY_SPEED
+				if _fly_down_held():
+					vertical -= FLY_SPEED
+			velocity.y = vertical
+			if terrain != null and vertical != 0.0 and not _fly_vertical_meshed(terrain, vertical, delta):
+				velocity.y = 0.0
+
 	if flying:
-		# Shift is reserved for a later sprint. Down is Left Ctrl (KEY_CTRL) only.
-		var vertical := 0.0
-		if can_control:
-			if Input.is_key_pressed(KEY_SPACE):
-				vertical += FLY_SPEED
-			if _fly_down_held():
-				vertical -= FLY_SPEED
-		velocity.y = vertical
 		_downward_speed = 0.0
 		move_and_slide()
 		if is_on_floor():
@@ -306,6 +324,81 @@ func _clear_fall_tracking() -> void:
 	_was_airborne = false
 	_downward_speed = 0.0
 	_touched_ground = false
+
+
+## Group voxel_terrain, and only when is_area_meshed exists. Otherwise the caller leaves movement alone.
+func _terrain_for_mesh_gate() -> Node3D:
+	if is_instance_valid(_mesh_terrain) and _mesh_terrain.has_method(&"is_area_meshed"):
+		return _mesh_terrain
+	_mesh_terrain = null
+	var found := get_tree().get_first_node_in_group(&"voxel_terrain")
+	if found == null or not found.has_method(&"is_area_meshed"):
+		return null
+	_mesh_terrain = found as Node3D
+	return _mesh_terrain
+
+
+## The block that contains the feet. In the air, also the block this frame's fall would enter.
+## Flying does not fall, so it only tests the feet. The vertical fly step is separate.
+func _under_body_meshed(terrain: Node3D, flying: bool, delta: float) -> bool:
+	var feet := _body_feet_global()
+	if not _is_mesh_block_ready(terrain, feet):
+		return false
+	if flying or is_on_floor():
+		return true
+	var fall_distance := maxf(0.0, -velocity.y) * delta + Balance.gravity * delta
+	if fall_distance <= 0.0:
+		return true
+	return _is_mesh_block_ready(terrain, feet + Vector3(0.0, -fall_distance, 0.0))
+
+
+## One horizontal step of the wish, plus the capsule radius, at the feet and the top of the body.
+func _horizontal_step_meshed(terrain: Node3D, wish: Vector3, speed: float, delta: float) -> bool:
+	var flat := Vector3(wish.x, 0.0, wish.z)
+	if flat.length_squared() <= 0.0000001:
+		return true
+	var leading := flat * speed * delta + flat.normalized() * _capsule_radius()
+	if not _is_mesh_block_ready(terrain, _body_feet_global() + leading):
+		return false
+	return _is_mesh_block_ready(terrain, _body_top_global() + leading)
+
+
+## Fly up tests the block above the capsule. Fly down tests the block below the feet.
+func _fly_vertical_meshed(terrain: Node3D, vertical: float, delta: float) -> bool:
+	var probe := _body_top_global() if vertical > 0.0 else _body_feet_global()
+	probe.y += vertical * delta
+	return _is_mesh_block_ready(terrain, probe)
+
+
+func _is_mesh_block_ready(terrain: Node3D, global_point: Vector3) -> bool:
+	var local := terrain.to_local(global_point)
+	var block := Vector3i(
+		floori(local.x / float(MESH_BLOCK_SIZE)),
+		floori(local.y / float(MESH_BLOCK_SIZE)),
+		floori(local.z / float(MESH_BLOCK_SIZE))
+	)
+	# One voxel short of the next block, matching TerrainSetup's is_area_meshed box.
+	var origin := Vector3i(block.x, block.y, block.z) * MESH_BLOCK_SIZE
+	var extent := Vector3(MESH_BLOCK_SIZE, MESH_BLOCK_SIZE, MESH_BLOCK_SIZE) - Vector3.ONE
+	return bool(terrain.call(&"is_area_meshed", AABB(Vector3(origin), extent)))
+
+
+func _body_feet_global() -> Vector3:
+	var shape_node := $CollisionShape3D as CollisionShape3D
+	var capsule := shape_node.shape as CapsuleShape3D
+	return Vector3(global_position.x, shape_node.global_position.y - capsule.height * 0.5, global_position.z)
+
+
+func _body_top_global() -> Vector3:
+	var shape_node := $CollisionShape3D as CollisionShape3D
+	var capsule := shape_node.shape as CapsuleShape3D
+	return Vector3(global_position.x, shape_node.global_position.y + capsule.height * 0.5, global_position.z)
+
+
+func _capsule_radius() -> float:
+	var shape_node := $CollisionShape3D as CollisionShape3D
+	var capsule := shape_node.shape as CapsuleShape3D
+	return capsule.radius
 
 
 func _fly_down_held() -> bool:
