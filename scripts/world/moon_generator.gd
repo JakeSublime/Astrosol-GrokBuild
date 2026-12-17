@@ -26,7 +26,8 @@ static var shutting_down := false
 
 ## Play band and skipped blocks. Workers read this copy. They do not touch the scene tree.
 ## VoxelTerrain only requests a box. There is no API to cancel that request, so a block
-## outside the horizontal radius or the vertical band is remembered here and left as air.
+## outside the horizontal radius, or farther than that radius above or below the viewer,
+## is remembered here and left as air.
 ## A pool task fills it once the center enters. Several fills may run at once. The frame
 ## pastes one finished buffer when a task has left one ready, and does not wait on the others.
 ## A later LOD pass replaces this with VoxelLodTerrain's octree. This is not that pass.
@@ -52,11 +53,18 @@ const _TAKE_FILL := 1
 const _TAKE_WAIT := 2
 ## How many skipped-block fills may run on the pool together.
 const _MAX_CONCURRENT_FILLS := 4
-## Block center must sit in this band around the viewer, in voxels (one voxel is one meter).
-const _BAND_ABOVE := 48.0
-const _BAND_BELOW := 64.0
 ## Extra voxels above column depth, hill amplitude, and the tallest raised crater rim. That high is sky, so the fill writes air.
 const _HILL_SKY_MARGIN := 2.0
+## Cell hashes. Same _hash2(cell + salt, cell - salt) pattern as crater tiers.
+const _ICE_SALT := 101
+const _TUNNEL_SALT := 4001
+const _RAVINE_SALT := 5003
+const _CAVERN_SALT := 6007
+const _CAVE_TUNNEL := 0
+const _CAVE_RAVINE := 1
+const _CAVE_CAVERN := 2
+## Rock left over a buried tunnel and over a closed ravine. A few blocks.
+const _CAVE_ROOF := 4
 
 # One site is a 10-block cell. A separate salt keeps each ore's cells from matching.
 const _ORE_SITE := 10
@@ -84,6 +92,31 @@ var _hill_amplitude := 1.0
 var _world_seed := 0
 var _tiers: Array[Dictionary] = []
 var _ore_curves: Array = []
+var _ice_sheet_cell := 8
+var _ice_sheet_rarity := 0.45
+var _cave_tunnel_cell := 64
+var _cave_tunnel_rarity := 0.58
+var _cave_tunnel_radius_min := 1
+var _cave_tunnel_radius_max := 4
+var _cave_tunnel_length_min := 14
+var _cave_tunnel_length_max := 96
+var _cave_tunnel_mouth_chance := 0.50
+var _cave_ravine_cell := 112
+var _cave_ravine_rarity := 0.12
+var _cave_ravine_width_min := 3
+var _cave_ravine_width_max := 9
+var _cave_ravine_length_min := 40
+var _cave_ravine_length_max := 150
+var _cave_ravine_depth_min := 10
+var _cave_ravine_depth_max := 85
+var _cave_ravine_open_chance := 0.40
+var _cave_cavern_cell := 72
+var _cave_cavern_rarity := 0.41
+var _cave_cavern_radius_min := 4
+var _cave_cavern_radius_max := 16
+var _cave_cavern_height_min := 3
+var _cave_cavern_height_max := 12
+var _cave_cavern_open_chance := 0.25
 
 
 func _init() -> void:
@@ -146,7 +179,7 @@ static func set_view_sphere(center: Vector3, radius: float) -> void:
 
 
 ## True when the block center (origin + half the block size on each axis) is inside the
-## horizontal view radius and within 48 m above and 64 m below the viewer center.
+## horizontal view radius and within that same radius above or below the viewer.
 ## Until set_view_sphere has been called at least once, returns true so setup requests are not left as air.
 static func block_in_view_sphere(origin: Vector3i, block_size: int) -> bool:
 	# One play test. A later LOD octree can replace this box-and-reject path.
@@ -160,7 +193,7 @@ static func block_in_view_sphere(origin: Vector3i, block_size: int) -> bool:
 	return _block_within(origin, block_size, center, radius)
 
 
-## Main thread. Queues up to max_count skipped blocks whose centers are now inside the band.
+## Main thread. Queues up to max_count skipped blocks whose centers are now inside the view radius.
 ## Each block is filled on WorkerThreadPool. A running fill or paste does not refuse the next.
 ## This does not run noise and does not paste.
 static func schedule_entered_blocks(terrain: VoxelTerrain, max_count: int) -> void:
@@ -426,6 +459,7 @@ func _fill_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) 
 		out_buffer.fill(AIR, channel)
 		return
 	var bedrock_top := _bedrock_thickness
+	var cave_cache := {}
 	index = 0
 	for z in size.z:
 		var wz := origin_in_voxels.z + z * step
@@ -434,15 +468,17 @@ func _fill_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) 
 			var surface := int(surfaces[index])
 			var ice_top := ice_at[index] != 0
 			index += 1
+			var caves := _caves_near(wx, wz, surface, cave_cache)
 			for y in size.y:
 				var wy := origin_in_voxels.y + y * step
 				var id := AIR
-				# Bedrock is a flat floor. Craters are clamped in surface_height, and this
-				# branch never writes air, ore, or a crater through it.
+				# Bedrock is a flat floor. Craters and caves never write air through it.
 				if wy >= 0 and wy < bedrock_top:
 					id = BEDROCK
 				elif wy >= bedrock_top and wy < surface:
 					id = _solid_id(wx, wy, wz, surface, ice_top)
+					if id != BEDROCK and _voxel_in_cave(caves, wx, wy, wz):
+						id = AIR
 				out_buffer.set_voxel(id, x, y, z, channel)
 
 
@@ -476,7 +512,7 @@ static func _paste_type_channel(terrain: VoxelTerrain, origin: Vector3i, buffer:
 func _restore_cached(out_buffer: VoxelBuffer, origin: Vector3i, lod: int) -> bool:
 	if _cache == null or not _cache.try_restore(out_buffer, origin, lod):
 		return false
-	# Saved bytes win over a later refill, including when the block is outside the play band.
+	# Saved bytes win over a later refill, including when the block is outside the play radius.
 	_forget_skipped(_block_key(origin, lod))
 	return true
 
@@ -505,7 +541,7 @@ static func _block_within(origin: Vector3i, block_size: int, center: Vector3, ra
 	if dx * dx + dz * dz > radius * radius:
 		return false
 	var dy := block_center.y - center.y
-	return dy <= _BAND_ABOVE and dy >= -_BAND_BELOW
+	return absf(dy) <= radius
 
 
 ## Caller holds no lock. SKIP leaves the key in _skipped. FILL owns _inflight for this key.
@@ -581,20 +617,34 @@ func surface_height(x: int, z: int) -> int:
 
 
 func _surface_from_hill(x: int, z: int, hill: float) -> int:
-	var raw := float(_column_depth) + hill - _crater_drop(x, z)
+	return _surface_from_drop(hill, _crater_drop(x, z))
+
+
+func _surface_from_drop(hill: float, drop: float) -> int:
+	var raw := float(_column_depth) + hill - drop
 	# Leave the bedrock buried. Bowls and basin floors cannot lower the surface onto it.
 	return maxi(_bedrock_thickness + 1, roundi(raw))
 
 
-## Surface in x, ice flag in y. Hills run once for this column.
+## Surface in x, ice flag in y. One crater walk supplies the drop and the floor flag.
+## Ice is the surface voxel of a deep crater floor inside a winning sheet cell.
 func _column_land(x: int, z: int) -> Vector2i:
 	var hill := _hills(x, z)
-	var surface := _surface_from_hill(x, z, hill)
+	var sample := _crater_sample(x, z)
+	var surface := _surface_from_drop(hill, sample.x)
 	var hill_top := maxi(1, roundi(float(_column_depth) + hill))
 	var ice := 0
-	if surface <= hill_top - 4 and (_hash2(x, z + 101) % 3 == 0):
+	if sample.y > 0.0 and surface <= hill_top - 4 and _ice_sheet_wins(x, z):
 		ice = 1
 	return Vector2i(surface, ice)
+
+
+func _ice_sheet_wins(x: int, z: int) -> bool:
+	var cell := maxi(_ice_sheet_cell, 1)
+	var cell_x := _floor_div(x, cell)
+	var cell_z := _floor_div(z, cell)
+	var h := _hash2(cell_x + _ICE_SALT, cell_z - _ICE_SALT)
+	return float(posmod(h, 1000)) / 1000.0 < _ice_sheet_rarity
 
 
 func _copy_balance() -> void:
@@ -636,6 +686,7 @@ func _copy_balance() -> void:
 		_world_seed = int(seed_value)
 	_ore_curves = _default_ore_curves()
 	_copy_ore_curves(balance)
+	_copy_cave_balance(balance)
 	_tiers = [
 		_tier(balance, "micro", 8, 2, 4, 0.75, 41),
 		_tier(balance, "small", 14, 3, 7, 0.90, 17),
@@ -677,6 +728,34 @@ func _read_float(balance: Node, key: String, fallback: float) -> float:
 	return float(value)
 
 
+func _copy_cave_balance(balance: Node) -> void:
+	_ice_sheet_cell = maxi(_read_int(balance, "ice_sheet_cell", 8), 1)
+	_ice_sheet_rarity = clampf(_read_float(balance, "ice_sheet_rarity", 0.45), 0.0, 1.0)
+	_cave_tunnel_cell = maxi(_read_int(balance, "cave_tunnel_cell", 64), 1)
+	_cave_tunnel_rarity = clampf(_read_float(balance, "cave_tunnel_rarity", 0.58), 0.0, 1.0)
+	_cave_tunnel_radius_min = maxi(_read_int(balance, "cave_tunnel_radius_min", 1), 0)
+	_cave_tunnel_radius_max = maxi(_read_int(balance, "cave_tunnel_radius_max", 4), _cave_tunnel_radius_min)
+	_cave_tunnel_length_min = maxi(_read_int(balance, "cave_tunnel_length_min", 14), 0)
+	_cave_tunnel_length_max = maxi(_read_int(balance, "cave_tunnel_length_max", 96), _cave_tunnel_length_min)
+	_cave_tunnel_mouth_chance = clampf(_read_float(balance, "cave_tunnel_mouth_chance", 0.50), 0.0, 1.0)
+	_cave_ravine_cell = maxi(_read_int(balance, "cave_ravine_cell", 112), 1)
+	_cave_ravine_rarity = clampf(_read_float(balance, "cave_ravine_rarity", 0.12), 0.0, 1.0)
+	_cave_ravine_width_min = maxi(_read_int(balance, "cave_ravine_width_min", 3), 0)
+	_cave_ravine_width_max = maxi(_read_int(balance, "cave_ravine_width_max", 9), _cave_ravine_width_min)
+	_cave_ravine_length_min = maxi(_read_int(balance, "cave_ravine_length_min", 40), 0)
+	_cave_ravine_length_max = maxi(_read_int(balance, "cave_ravine_length_max", 150), _cave_ravine_length_min)
+	_cave_ravine_depth_min = maxi(_read_int(balance, "cave_ravine_depth_min", 10), 0)
+	_cave_ravine_depth_max = maxi(_read_int(balance, "cave_ravine_depth_max", 85), _cave_ravine_depth_min)
+	_cave_ravine_open_chance = clampf(_read_float(balance, "cave_ravine_open_chance", 0.40), 0.0, 1.0)
+	_cave_cavern_cell = maxi(_read_int(balance, "cave_cavern_cell", 72), 1)
+	_cave_cavern_rarity = clampf(_read_float(balance, "cave_cavern_rarity", 0.41), 0.0, 1.0)
+	_cave_cavern_radius_min = maxi(_read_int(balance, "cave_cavern_radius_min", 4), 0)
+	_cave_cavern_radius_max = maxi(_read_int(balance, "cave_cavern_radius_max", 16), _cave_cavern_radius_min)
+	_cave_cavern_height_min = maxi(_read_int(balance, "cave_cavern_height_min", 3), 0)
+	_cave_cavern_height_max = maxi(_read_int(balance, "cave_cavern_height_max", 12), _cave_cavern_height_min)
+	_cave_cavern_open_chance = clampf(_read_float(balance, "cave_cavern_open_chance", 0.25), 0.0, 1.0)
+
+
 func _balance_node() -> Node:
 	var loop := Engine.get_main_loop()
 	if loop == null or not (loop is SceneTree):
@@ -697,32 +776,45 @@ func _hills(x: int, z: int) -> float:
 
 
 func _crater_drop(x: int, z: int) -> float:
+	return _crater_sample(x, z).x
+
+
+## Drop in x. Y is 1 when any crater in this walk puts the column on a floor.
+func _crater_sample(x: int, z: int) -> Vector2:
 	var drop := 0.0
+	var on_floor := 0.0
 	for tier in _tiers:
-		drop += _tier_drop(x, z, tier)
-	return drop
+		var part := _tier_drop(x, z, tier)
+		drop += part.x
+		if part.y > 0.0:
+			on_floor = 1.0
+	return Vector2(drop, on_floor)
 
 
-func _tier_drop(x: int, z: int, tier: Dictionary) -> float:
+func _tier_drop(x: int, z: int, tier: Dictionary) -> Vector2:
 	var cell := int(tier["cell"])
 	if cell <= 0:
-		return 0.0
+		return Vector2.ZERO
 	var cell_x := _floor_div(x, cell)
 	var cell_z := _floor_div(z, cell)
 	var drop := 0.0
+	var on_floor := 0.0
 	for dz in range(-1, 2):
 		for dx in range(-1, 2):
-			drop += _tier_bowl(x, z, cell_x + dx, cell_z + dz, tier)
-	return drop
+			var part := _tier_bowl(x, z, cell_x + dx, cell_z + dz, tier)
+			drop += part.x
+			if part.y > 0.0:
+				on_floor = 1.0
+	return Vector2(drop, on_floor)
 
 
-func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> float:
+func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> Vector2:
 	var cell := int(tier["cell"])
 	var salt := int(tier["salt"])
 	var h := _hash2(cell_x + salt, cell_z - salt)
 	var rarity := float(tier["rarity"])
 	if float(posmod(h, 1000)) / 1000.0 >= rarity:
-		return 0.0
+		return Vector2.ZERO
 	var radius_min := int(tier["radius_min"])
 	var radius_max := maxi(radius_min, int(tier["radius_max"]))
 	var span := radius_max - radius_min + 1
@@ -734,7 +826,7 @@ func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> f
 	var dz := float(z - cz)
 	var dist := sqrt(dx * dx + dz * dz)
 	if radius <= 0:
-		return 0.0
+		return Vector2.ZERO
 	var radius_f := float(radius)
 	# Negative drop raises the surface. No raised rim until the crater is past the min radius.
 	var rim_h := 0.0
@@ -744,30 +836,433 @@ func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> f
 	if rim_h > 0.0:
 		rim_w = clampf(radius_f * _crater_rim_width_scale, float(_crater_rim_width_min), float(_crater_rim_width_max))
 	if dist >= radius_f + rim_w:
-		return 0.0
+		return Vector2.ZERO
+	var drop := 0.0
+	var on_floor := 0.0
 	if bool(tier.get("flat", false)):
 		# Tier rim is the inner slope. The floor stays flat, then blends to the raised crest.
 		var inner := float(mini(maxi(int(tier.get("rim", 0)), 0), radius))
 		if dist <= radius_f - inner:
-			return depth
-		if dist <= radius_f:
+			drop = depth
+			on_floor = 1.0
+		elif dist <= radius_f:
 			var blend := (dist - (radius_f - inner)) / maxf(inner, 0.001)
-			return lerpf(depth, -rim_h, blend)
+			drop = lerpf(depth, -rim_h, blend)
+		else:
+			drop = _crater_outer_rim(dist, radius_f, rim_w, rim_h)
 	elif radius <= _crater_rim_min_radius:
 		var t := dist / radius_f
-		return depth * (1.0 - t * t)
+		drop = depth * (1.0 - t * t)
+		# Parabola bowls have no flat floor. The center, within 1 m of full depth, counts.
+		if depth - drop <= 1.0:
+			on_floor = 1.0
 	else:
 		var floor_f := clampf((radius_f - float(_crater_rim_min_radius)) / 64.0, 0.0, 0.55)
 		var floor_r := floor_f * radius_f
 		if dist <= floor_r:
-			return depth
-		if dist <= radius_f:
+			drop = depth
+			on_floor = 1.0
+		elif dist <= radius_f:
 			var wall := (dist - floor_r) / maxf(radius_f - floor_r, 0.001)
 			var shaped := wall * wall * (3.0 - 2.0 * wall)
-			return lerpf(depth, -rim_h, shaped)
+			drop = lerpf(depth, -rim_h, shaped)
+		else:
+			drop = _crater_outer_rim(dist, radius_f, rim_w, rim_h)
+	return Vector2(drop, on_floor)
+
+
+func _crater_outer_rim(dist: float, radius_f: float, rim_w: float, rim_h: float) -> float:
 	var outward := (dist - radius_f) / maxf(rim_w, 0.001)
 	var outer := outward * outward * (3.0 - 2.0 * outward)
 	return -rim_h * (1.0 - outer)
+
+
+## Nearby tunnels, ravines, and caverns for one column. The cache is local to this block fill.
+## A feature is hashed from its cell, so the same cave is rebuilt on the far side of a chunk edge.
+func _caves_near(x: int, z: int, surface: int, cache: Dictionary) -> Array:
+	var found: Array = []
+	var tunnel_reach := _cave_tunnel_length_max + _cave_tunnel_radius_max
+	var ravine_reach := _cave_ravine_length_max + int(ceili(float(_cave_ravine_width_max) * 0.5))
+	_collect_caves(found, x, z, surface, cache, _CAVE_TUNNEL, _cave_tunnel_cell, tunnel_reach)
+	_collect_caves(found, x, z, surface, cache, _CAVE_RAVINE, _cave_ravine_cell, ravine_reach)
+	_collect_caves(found, x, z, surface, cache, _CAVE_CAVERN, _cave_cavern_cell, _cave_cavern_radius_max)
+	return found
+
+
+func _collect_caves(found: Array, x: int, z: int, surface: int, cache: Dictionary, kind: int, cell: int, reach: int) -> void:
+	var used := maxi(cell, 1)
+	# Cross-section reach is shorter than the cell. Length still crosses cells, so the square
+	# covers every origin cell whose segment or radius can enter this column.
+	var span := _cell_span(used, reach)
+	var cx0 := _floor_div(x, used)
+	var cz0 := _floor_div(z, used)
+	for dz in range(-span, span + 1):
+		for dx in range(-span, span + 1):
+			var defn := _cave_def(cache, kind, cx0 + dx, cz0 + dz)
+			if not bool(defn.get("on", false)):
+				continue
+			if kind == _CAVE_TUNNEL:
+				_bind_tunnel(found, defn, x, z, surface)
+			elif kind == _CAVE_RAVINE:
+				_bind_ravine(found, defn, x, z, surface)
+			else:
+				_bind_cavern(found, defn, x, z, surface)
+
+
+func _cell_span(cell: int, reach: int) -> int:
+	if cell <= 0 or reach <= 0:
+		return 0
+	return 1 + int((reach - 1) / cell)
+
+
+func _cave_def(cache: Dictionary, kind: int, cell_x: int, cell_z: int) -> Dictionary:
+	var key := Vector3i(kind, cell_x, cell_z)
+	if cache.has(key):
+		return cache[key] as Dictionary
+	var made := {"on": false}
+	if kind == _CAVE_TUNNEL:
+		made = _make_tunnel(cell_x, cell_z)
+	elif kind == _CAVE_RAVINE:
+		made = _make_ravine(cell_x, cell_z)
+	else:
+		made = _make_cavern(cell_x, cell_z)
+	cache[key] = made
+	return made
+
+
+func _make_tunnel(cell_x: int, cell_z: int) -> Dictionary:
+	if _hash_unit(_cell_hash(cell_x, cell_z, _TUNNEL_SALT)) >= _cave_tunnel_rarity:
+		return {"on": false}
+	var radius := _hash_span(_cell_hash(cell_x, cell_z, _TUNNEL_SALT + 3), _cave_tunnel_radius_min, _cave_tunnel_radius_max)
+	var length := _hash_span(_cell_hash(cell_x, cell_z, _TUNNEL_SALT + 5), _cave_tunnel_length_min, _cave_tunnel_length_max)
+	if length < 3:
+		if _cave_tunnel_length_max < 3:
+			return {"on": false}
+		length = 3
+	var cell := maxi(_cave_tunnel_cell, 1)
+	var yaw := _hash_unit(_cell_hash(cell_x, cell_z, _TUNNEL_SALT + 7)) * TAU
+	var bend_a := _bend_from(_cell_hash(cell_x, cell_z, _TUNNEL_SALT + 9))
+	var bend_b := _bend_from(_cell_hash(cell_x, cell_z, _TUNNEL_SALT + 11))
+	var sx := cell_x * cell + posmod(_cell_hash(cell_x, cell_z, _TUNNEL_SALT + 13), cell)
+	var sz := cell_z * cell + posmod(_cell_hash(cell_x, cell_z, _TUNNEL_SALT + 15), cell)
+	var mouth := _hash_unit(_cell_hash(cell_x, cell_z, _TUNNEL_SALT + 17)) < _cave_tunnel_mouth_chance
+	var mouth_at_end := mouth and posmod(_cell_hash(cell_x, cell_z, _TUNNEL_SALT + 19), 2) == 1
+	var parts := _tunnel_lengths(length, radius, _cell_hash(cell_x, cell_z, _TUNNEL_SALT + 21), mouth)
+	if mouth_at_end:
+		parts = Vector3i(parts.z, parts.y, parts.x)
+	var points := PackedVector3Array()
+	var pos := Vector2(float(sx), float(sz))
+	var heading := yaw
+	var lens := [parts.x, parts.y, parts.z]
+	points.append(_tunnel_control(cell_x, cell_z, 0, pos, radius, mouth and not mouth_at_end))
+	for i in 3:
+		if i == 1:
+			heading += bend_a
+		elif i == 2:
+			heading += bend_b
+		pos += Vector2(cos(heading), sin(heading)) * float(lens[i])
+		var at_mouth := mouth and mouth_at_end and i == 2
+		points.append(_tunnel_control(cell_x, cell_z, i + 1, pos, radius, at_mouth))
+	var mouth_segment := -1
+	if mouth:
+		mouth_segment = 2 if mouth_at_end else 0
+	return {
+		"on": true,
+		"points": points,
+		"radius": float(radius),
+		"span": _tube_span(points, float(radius)),
+		"mouth_segment": mouth_segment,
+	}
+
+
+func _tunnel_lengths(length: int, radius: int, h: int, mouth: bool) -> Vector3i:
+	if mouth:
+		var dive := mini(maxi(radius * 2, 4), length - 2)
+		var rest := length - dive
+		var b := 1 + posmod(h, rest - 1)
+		var c := rest - b
+		return Vector3i(dive, b, c)
+	var a := 1 + posmod(h, length - 2)
+	var rest2 := length - a
+	var b2 := 1 + posmod(h >> 8, rest2 - 1)
+	var c2 := rest2 - b2
+	return Vector3i(a, b2, c2)
+
+
+func _tunnel_control(cell_x: int, cell_z: int, index: int, pos: Vector2, radius: int, at_mouth: bool) -> Vector3:
+	var surf := _surface_at(roundi(pos.x), roundi(pos.y))
+	var py := float(surf - 1)
+	if not at_mouth:
+		var u := _hash_unit(_cell_hash(cell_x, cell_z, _TUNNEL_SALT + 23 + index * 2))
+		py = _buried_center_y(surf, radius, u)
+	return Vector3(pos.x, py, pos.y)
+
+
+func _buried_center_y(surface: int, radius: int, u: float) -> float:
+	var hi := (surface - 1) - (_CAVE_ROOF + maxi(radius, 0))
+	var lo := _bedrock_thickness
+	if hi <= lo:
+		return float(lo)
+	return lerpf(float(hi), float(lo), clampf(u, 0.0, 1.0))
+
+
+func _tube_span(points: PackedVector3Array, radius: float) -> Vector2i:
+	var lo := points[0].y
+	var hi := lo
+	for i in points.size():
+		lo = minf(lo, points[i].y)
+		hi = maxf(hi, points[i].y)
+	return Vector2i(maxi(_bedrock_thickness, floori(lo - radius)), ceili(hi + radius))
+
+
+func _bind_tunnel(found: Array, defn: Dictionary, x: int, z: int, surface: int) -> void:
+	var points := defn["points"] as PackedVector3Array
+	var radius := float(defn["radius"])
+	if points.size() < 2 or not _polyline_hits_xz(points, x, z, radius):
+		return
+	var span: Vector2i = defn["span"]
+	var mouth_segment := int(defn["mouth_segment"])
+	var roof_y := surface - 1 - _CAVE_ROOF
+	var y_cap := roof_y
+	if mouth_segment >= 0:
+		y_cap = surface - 1
+	var y0 := maxi(span.x, _bedrock_thickness)
+	var y1 := mini(span.y, y_cap)
+	if y0 > y1:
+		return
+	found.append({
+		"kind": _CAVE_TUNNEL,
+		"y0": y0,
+		"y1": y1,
+		"roof_y": roof_y,
+		"mouth_segment": mouth_segment,
+		"radius": radius,
+		"points": points,
+	})
+
+
+func _make_ravine(cell_x: int, cell_z: int) -> Dictionary:
+	if _hash_unit(_cell_hash(cell_x, cell_z, _RAVINE_SALT)) >= _cave_ravine_rarity:
+		return {"on": false}
+	var cell := maxi(_cave_ravine_cell, 1)
+	var width := _hash_span(_cell_hash(cell_x, cell_z, _RAVINE_SALT + 3), _cave_ravine_width_min, _cave_ravine_width_max)
+	var length := _hash_span(_cell_hash(cell_x, cell_z, _RAVINE_SALT + 5), _cave_ravine_length_min, _cave_ravine_length_max)
+	var depth := _hash_span(_cell_hash(cell_x, cell_z, _RAVINE_SALT + 7), _cave_ravine_depth_min, _cave_ravine_depth_max)
+	var yaw := _hash_unit(_cell_hash(cell_x, cell_z, _RAVINE_SALT + 9)) * TAU
+	var ax := cell_x * cell + posmod(_cell_hash(cell_x, cell_z, _RAVINE_SALT + 11), cell)
+	var az := cell_z * cell + posmod(_cell_hash(cell_x, cell_z, _RAVINE_SALT + 13), cell)
+	return {
+		"on": true,
+		"ax": float(ax),
+		"az": float(az),
+		"bx": float(ax) + cos(yaw) * float(maxi(length, 0)),
+		"bz": float(az) + sin(yaw) * float(maxi(length, 0)),
+		"half_w": float(width) * 0.5,
+		"depth": depth,
+		"open": _hash_unit(_cell_hash(cell_x, cell_z, _RAVINE_SALT + 15)) < _cave_ravine_open_chance,
+	}
+
+
+func _bind_ravine(found: Array, defn: Dictionary, x: int, z: int, surface: int) -> void:
+	var half := float(defn["half_w"])
+	if half <= 0.0:
+		return
+	if _xz_dist_sq(float(x), float(z), float(defn["ax"]), float(defn["az"]), float(defn["bx"]), float(defn["bz"])) > half * half:
+		return
+	var depth := int(defn["depth"])
+	var y0 := _bedrock_thickness
+	var y1 := surface - 1
+	if bool(defn["open"]):
+		y0 = maxi(_bedrock_thickness, surface - depth)
+	else:
+		y1 = surface - 1 - _CAVE_ROOF
+		y0 = maxi(_bedrock_thickness, y1 - depth + 1)
+	if y0 > y1:
+		return
+	found.append({
+		"kind": _CAVE_RAVINE,
+		"y0": y0,
+		"y1": y1,
+		"ax": float(defn["ax"]),
+		"az": float(defn["az"]),
+		"bx": float(defn["bx"]),
+		"bz": float(defn["bz"]),
+		"half_w": half,
+	})
+
+
+func _make_cavern(cell_x: int, cell_z: int) -> Dictionary:
+	if _hash_unit(_cell_hash(cell_x, cell_z, _CAVERN_SALT)) >= _cave_cavern_rarity:
+		return {"on": false}
+	var rh := _hash_span(_cell_hash(cell_x, cell_z, _CAVERN_SALT + 3), _cave_cavern_radius_min, _cave_cavern_radius_max)
+	var rv := _hash_span(_cell_hash(cell_x, cell_z, _CAVERN_SALT + 5), _cave_cavern_height_min, _cave_cavern_height_max)
+	if rh <= 0 or rv <= 0:
+		return {"on": false}
+	var cell := maxi(_cave_cavern_cell, 1)
+	var cx := cell_x * cell + posmod(_cell_hash(cell_x, cell_z, _CAVERN_SALT + 7), cell)
+	var cz := cell_z * cell + posmod(_cell_hash(cell_x, cell_z, _CAVERN_SALT + 9), cell)
+	var open := _hash_unit(_cell_hash(cell_x, cell_z, _CAVERN_SALT + 11)) < _cave_cavern_open_chance
+	var u := _hash_unit(_cell_hash(cell_x, cell_z, _CAVERN_SALT + 13))
+	var surf := _surface_at(cx, cz)
+	return {
+		"on": true,
+		"cx": float(cx),
+		"cy": _cavern_center_y(surf, rv, open, u),
+		"cz": float(cz),
+		"rh": float(rh),
+		"rv": float(rv),
+		"open": open,
+	}
+
+
+func _cavern_center_y(surface: int, rv: int, open: bool, u: float) -> float:
+	if open:
+		# Top sits on the surface line, so the top solid voxels near the center are inside.
+		return float(surface) - float(rv)
+	var cy_max := float(surface - 2 - rv)
+	var cy_min := float(_bedrock_thickness)
+	if cy_max < cy_min:
+		cy_min = cy_max
+	return lerpf(cy_min, maxf(cy_max, cy_min), clampf(u, 0.0, 1.0))
+
+
+func _bind_cavern(found: Array, defn: Dictionary, x: int, z: int, surface: int) -> void:
+	var rh := float(defn["rh"])
+	var rv := float(defn["rv"])
+	if rh <= 0.0 or rv <= 0.0:
+		return
+	var cx := float(defn["cx"])
+	var cz := float(defn["cz"])
+	var dx := float(x) - cx
+	var dz := float(z) - cz
+	var nx := (dx * dx + dz * dz) / (rh * rh)
+	if nx > 1.0:
+		return
+	var cy := float(defn["cy"])
+	var y_half := rv * sqrt(maxf(0.0, 1.0 - nx))
+	var cap := surface - 1 if bool(defn["open"]) else surface - 2
+	var y0 := maxi(_bedrock_thickness, floori(cy - y_half))
+	var y1 := mini(cap, ceili(cy + y_half))
+	if y0 > y1:
+		return
+	found.append({
+		"kind": _CAVE_CAVERN,
+		"y0": y0,
+		"y1": y1,
+		"cx": cx,
+		"cy": cy,
+		"cz": cz,
+		"rh": rh,
+		"rv": rv,
+	})
+
+
+## Span is checked by the caller. Above the roof, only the mouth segment may carve.
+func _voxel_in_cave(features: Array, x: int, y: int, z: int) -> bool:
+	if y < _bedrock_thickness or features.is_empty():
+		return false
+	for feature in features:
+		if y < int(feature["y0"]) or y > int(feature["y1"]):
+			continue
+		var kind := int(feature["kind"])
+		if kind == _CAVE_TUNNEL and _tunnel_hits(feature, x, y, z):
+			return true
+		if kind == _CAVE_RAVINE and _ravine_hits(feature, x, z):
+			return true
+		if kind == _CAVE_CAVERN and _cavern_hits(feature, x, y, z):
+			return true
+	return false
+
+
+func _tunnel_hits(feature: Dictionary, x: int, y: int, z: int) -> bool:
+	var points := feature["points"] as PackedVector3Array
+	var radius := float(feature["radius"])
+	var limit := radius * radius
+	var mouth_segment := int(feature["mouth_segment"])
+	var opening := y > int(feature["roof_y"])
+	var p := Vector3(float(x), float(y), float(z))
+	for i in points.size() - 1:
+		if opening and i != mouth_segment:
+			continue
+		if _segment_dist_sq(p, points[i], points[i + 1]) <= limit:
+			return true
+	return false
+
+
+func _ravine_hits(feature: Dictionary, x: int, z: int) -> bool:
+	var half := float(feature["half_w"])
+	return _xz_dist_sq(float(x), float(z), float(feature["ax"]), float(feature["az"]), float(feature["bx"]), float(feature["bz"])) <= half * half
+
+
+func _cavern_hits(feature: Dictionary, x: int, y: int, z: int) -> bool:
+	var rh := float(feature["rh"])
+	var rv := float(feature["rv"])
+	if rh <= 0.0 or rv <= 0.0:
+		return false
+	var dx := float(x) - float(feature["cx"])
+	var dy := float(y) - float(feature["cy"])
+	var dz := float(z) - float(feature["cz"])
+	return (dx * dx + dz * dz) / (rh * rh) + (dy * dy) / (rv * rv) <= 1.0
+
+
+func _polyline_hits_xz(points: PackedVector3Array, x: int, z: int, radius: float) -> bool:
+	var limit := radius * radius
+	var fx := float(x)
+	var fz := float(z)
+	for i in points.size() - 1:
+		var a := points[i]
+		var b := points[i + 1]
+		if _xz_dist_sq(fx, fz, a.x, a.z, b.x, b.z) <= limit:
+			return true
+	return false
+
+
+func _segment_dist_sq(p: Vector3, a: Vector3, b: Vector3) -> float:
+	var ab := b - a
+	var len2 := ab.length_squared()
+	if len2 <= 0.000001:
+		return p.distance_squared_to(a)
+	var t := clampf((p - a).dot(ab) / len2, 0.0, 1.0)
+	return p.distance_squared_to(a + ab * t)
+
+
+func _xz_dist_sq(x: float, z: float, ax: float, az: float, bx: float, bz: float) -> float:
+	var abx := bx - ax
+	var abz := bz - az
+	var len2 := abx * abx + abz * abz
+	var dx := x - ax
+	var dz := z - az
+	if len2 <= 0.000001:
+		return dx * dx + dz * dz
+	var t := clampf((dx * abx + dz * abz) / len2, 0.0, 1.0)
+	var px := x - (ax + abx * t)
+	var pz := z - (az + abz * t)
+	return px * px + pz * pz
+
+
+func _surface_at(x: int, z: int) -> int:
+	return _surface_from_hill(x, z, _hills(x, z))
+
+
+func _cell_hash(cell_x: int, cell_z: int, salt: int) -> int:
+	return _hash2(cell_x + salt, cell_z - salt)
+
+
+func _hash_unit(h: int) -> float:
+	return float(posmod(h, 1000)) / 1000.0
+
+
+func _hash_span(h: int, lo: int, hi: int) -> int:
+	if hi <= lo:
+		return lo
+	return lo + posmod(h, hi - lo + 1)
+
+
+func _bend_from(h: int) -> float:
+	var sign := 1.0
+	if posmod(h >> 9, 2) == 0:
+		sign = -1.0
+	return sign * lerpf(0.4, 1.15, _hash_unit(h))
 
 
 func _solid_id(x: int, y: int, z: int, surface: int, ice_top: bool) -> int:

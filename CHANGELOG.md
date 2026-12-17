@@ -1,5 +1,17 @@
 # Astrosol changelog
 
+## Vertical reach, ice sheets, and caves
+
+A 16 m block is generated when its center is inside the horizontal view distance and within that same distance vertically. At full view that is about 96 m out, 96 m up, and 96 m down. Spawn still starts at 16 m in every direction and grows together. Corner blocks outside the horizontal circle stay ungenerated. A block outside the reach is not saved as air.
+
+Ice is a flat sheet one block thick on part of a crater floor. Sheets use 8 m cells and rarity 0.45. A sheet does not cover the whole floor, and it is not scattered single columns.
+
+Caves are tunnels, ravines, and caverns. Tunnels use cell 64, rarity 0.58, radius 1–4, length 14–96, and mouth chance 0.50. Ravines use cell 112, rarity 0.12, width 3–9, length 40–150, depth 10–85, and open chance 0.40. Caverns use cell 72, rarity 0.41, horizontal radius 4–16, vertical radius 3–12, and open chance 0.25. Some open at the surface. Some stay sealed. They can sit at any depth and can touch bedrock. They do not carve bedrock.
+
+A window must confirm the vertical reach, the ice sheets, and that a tunnel, a ravine, and a cavern can be found, including one open to the surface and one that touches bedrock.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited **0**.
+
 ## Flatter ground and crater rims
 
 Hills are about one meter and long, so the ground is a flatter plain. Large craters are more common (rarity 0.40). Huge craters use cell 120 and rarity 0.32. Basins use cell 280 and rarity 0.24 and stay the rarest tier. Small craters are a parabola. A raised rim is missing on the small ones and scales up to an 8 m hill around basins. Basins keep a flat floor.
