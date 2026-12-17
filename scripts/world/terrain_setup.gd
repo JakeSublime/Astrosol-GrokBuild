@@ -12,6 +12,8 @@ const _PERIOD := 63
 static var _face_textures: Dictionary = {}
 
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
+const _LightShell := preload("res://scripts/world/light_shell.gd")
+const _SessionCache := preload("res://scripts/world/session_cache.gd")
 const _BLOCK_FACE_SHADER := preload("res://scripts/world/block_face.gdshader")
 
 func _ready() -> void:
@@ -31,8 +33,10 @@ func _ready() -> void:
 	var generator := _MoonGenerator.new()
 	generator.set_world_seed(world_seed)
 	terrain.mesher = mesher
-	# Block meshes have to cast shadows or directional light passes through them.
-	terrain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	# A mine face points into the room. The shadow ray leaves that face, crosses
+	# solid rock, and hits the outer face from the back. One-sided faces do not
+	# cast from the back, so the room stays lit. Double-sided blocks that ray.
+	terrain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED
 	terrain.generate_collisions = true
 	terrain.collision_layer = 1
 	terrain.collision_mask = 1
@@ -44,9 +48,11 @@ func _ready() -> void:
 	var axis := _box_axis_voxels(maxi(Balance.chunk_sphere_radius, MESH_BLOCK_SIZE))
 	terrain.max_view_distance = axis
 
+	terrain.generator = generator
+	_attach_light_shell(terrain)
+
 	var camera := _player_camera()
 	if camera == null:
-		terrain.generator = generator
 		push_error("TerrainSetup could not find the player camera. Chunks will not load.")
 		return
 	var viewer := VoxelViewer.new()
@@ -56,7 +62,19 @@ func _ready() -> void:
 	viewer.requires_visuals = true
 	viewer.requires_collisions = true
 	camera.add_child(viewer)
-	terrain.generator = generator
+
+
+func _process(_delta: float) -> void:
+	# Two chunks per frame. The mutex is taken only inside the cache flush.
+	_SessionCache.flush_active(2)
+
+
+func _attach_light_shell(terrain: VoxelTerrain) -> void:
+	# TerrainSetup._ready runs while VoxelTerrain is still entering the tree,
+	# so a direct add_child on the parent is rejected. Defer past that setup.
+	var shell := _LightShell.new()
+	shell.name = &"LightShell"
+	terrain.add_child.call_deferred(shell)
 
 
 func _resolve_world_seed() -> int:

@@ -53,7 +53,7 @@ var giant_light_color := Color(0.16, 0.34, 0.24, 1.0)
 var ambient_energy := 0.03
 var horizon_light_margin_deg := 0.0
 ## Degrees a body must climb above the local surface before its lamp starts fading in.
-var horizon_rise_margin_deg := 2.0
+var horizon_rise_margin_deg := 5.0
 ## Seconds to ease a directional lamp between 0 and its configured energy.
 var horizon_light_fade_sec := 2.0
 

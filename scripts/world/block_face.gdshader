@@ -1,7 +1,7 @@
 shader_type spatial;
 
 // Second pass on the block Lambert material. It subtracts direct light only.
-// A directional light whose world direction Y is below sin(8 degrees) is removed
+// A directional light whose world direction Y is below sin(5 degrees) is removed
 // on every face, including sides. Above that, only upward faces lose the skim.
 // Spot lights, including the helmet lamp, are left alone. Ambient is not subtracted.
 
@@ -9,8 +9,8 @@ render_mode blend_sub, cull_back, specular_disabled, ambient_light_disabled, fog
 
 uniform sampler2D albedo_texture : source_color, filter_linear, repeat_enable;
 
-// sin of elevation. 0.1392 is about 8 degrees. 0.07 is about 4, 0.21 is about 12.
-const float HORIZON_Y = 0.1392;
+// sin of elevation. 0.0872 is about 5 degrees. 0.07 is about 4, 0.21 is about 12.
+const float HORIZON_Y = 0.0872;
 const float SKIM_LOW = 0.07;
 const float SKIM_HIGH = 0.21;
 
@@ -29,7 +29,7 @@ void light() {
 		vec3 world_n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
 		vec3 world_l = normalize((INV_VIEW_MATRIX * vec4(LIGHT, 0.0)).xyz);
 
-		// Below about 8 degrees, drop the direct term on every face.
+		// Below about 5 degrees, drop the direct term on every face.
 		// Helmet spots never enter this branch.
 		if (world_l.y < HORIZON_Y) {
 			cancel = 1.0;

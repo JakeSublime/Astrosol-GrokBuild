@@ -1,5 +1,17 @@
 # Astrosol progress
 
+## Terrain hitch and a 5 degree fade
+
+The shadow shell samples one column about every 8 m and uses the highest surface in that cell, so moving no longer rebuilds thousands of boxes on the main thread. Chunk bytes live in memory. Voxel workers never call SQLite. The main thread writes two pending chunks a frame, and quit flushes the rest before the file is deleted. The sun and the gas giant fade in and out at 5 degrees. The block shader uses the same cutoff.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited **0**.
+
+## Double-sided terrain and shadow shell
+
+Terrain shadows are double-sided. A shadow-only shell follows the loaded view box, with wall tops at `surface_height` and a floor under bedrock. The shell is not a colored mesh.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited **0**.
+
 ## Quit, light floor, and ore pockets
 
 Quit and quit-to-menu set a generator shutdown flag and leave after a few frames. They do not set viewer distance to 0, so Exit does not wait for chunks to finish. The view-edge air cap is gone, so bedrock stays solid. Directional light stays off until the body is 8 degrees up, then fades in over 4 seconds, and is already off again once it drops below 8. Ores are separate pockets: copper about 1 site in 4, silica 1 in 6, iron and the deeper ores about 1 in 7, and only a handful of blocks inside each site. The hand converter is at `(0.16, -0.07, -0.13)`. Helmet energy is 0.92. Instant mine waits 0.1 seconds between breaks.

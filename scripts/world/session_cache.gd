@@ -7,8 +7,14 @@ extends RefCounted
 ## binaries load in Godot 4.8 and register class SQLite. No editor plugin is enabled.
 ## Desktop debug and release libraries are in addons/godot-sqlite/bin/.
 ##
-## _mutex guards _db. Voxel workers call try_restore and store_type_channel, so
-## every use of the connection happens inside _mutex.
+## _mutex guards the in-memory chunk map, the pending list, and _db.
+## Voxel workers call try_restore and store_type_channel. Those only copy bytes
+## under the mutex. They do not call SQLite.
+##
+## flush_pending runs on the main thread and holds _mutex for the whole write.
+## A worker therefore cannot be inside try_restore or store_type_channel while
+## query_with_bindings runs. That is the only SQL path during play. The map is
+## not loaded from SQL: open_session deletes the file and starts empty.
 ##
 ## Schema version 1:
 ## schema_meta(version INTEGER)
@@ -19,12 +25,20 @@ extends RefCounted
 
 const SESSION_PATH := "res://temp/session.sqlite"
 const SCHEMA_VERSION := 1
+const _FLUSH_ALL := 1073741824
 
 static var _session = null
 
 var _mutex := Mutex.new()
 var _db: Object
 var _broken := false
+## Key is "x,y,z,lod". Value is the type-channel bytes for this run.
+var _chunks := {}
+## Keys still waiting for SQL, in store order. _pending_head is the first live index.
+var _pending_order: Array[String] = []
+var _pending_head := 0
+## Keys at or after _pending_head. Stops one chunk from being queued twice.
+var _pending_set := {}
 
 
 ## Opens a new empty database for this run. Call from the main thread, before workers start.
@@ -42,6 +56,7 @@ func open_session(world_seed: int) -> bool:
 		push_error("Session cache could not create the temp folder.")
 		return false
 	_mutex.lock()
+	_reset_cache_unlocked()
 	var opened := _open_unlocked(world_seed)
 	if opened:
 		_session = self
@@ -53,35 +68,82 @@ func open_session(world_seed: int) -> bool:
 	return opened
 
 
-## True when the saved type channel was copied into the buffer. Caller skips noise.
+## True when this run's type channel was copied into the buffer. Caller skips noise.
+## Missing keys return false. This does not query SQLite.
 func try_restore(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> bool:
+	var key := _chunk_key(origin_in_voxels, lod)
 	_mutex.lock()
+	var found := _chunks.has(key)
 	var bytes := PackedByteArray()
-	if _db != null and not _broken:
-		bytes = _select_blocks(origin_in_voxels, lod)
+	if found:
+		bytes = (_chunks[key] as PackedByteArray).duplicate()
 	_mutex.unlock()
+	if not found:
+		return false
 	return _apply_type_channel(out_buffer, bytes)
 
 
+## Copies the type channel into the memory map and queues the key for a later flush.
+## Does not call SQLite.
 func store_type_channel(origin_in_voxels: Vector3i, lod: int, out_buffer: VoxelBuffer) -> void:
 	var bytes := out_buffer.get_channel_as_byte_array(VoxelBuffer.CHANNEL_TYPE)
 	if _depth_for_byte_count(_voxel_count(out_buffer), bytes.size()) < 0:
 		return
+	var stored := bytes.duplicate()
+	var key := _chunk_key(origin_in_voxels, lod)
 	_mutex.lock()
-	if _db != null and not _broken:
-		# extra is omitted so the schema default '{}' is stored.
-		_exec(
-			"INSERT OR REPLACE INTO chunk(cx, cy, cz, lod, blocks) VALUES (?, ?, ?, ?, ?);",
-			[origin_in_voxels.x, origin_in_voxels.y, origin_in_voxels.z, lod, bytes]
-		)
+	_chunks[key] = stored
+	if not _pending_set.has(key):
+		_pending_set[key] = true
+		_pending_order.append(key)
 	_mutex.unlock()
 
 
+## Main thread. Writes up to max_count pending chunks, then drops those keys.
+## No-op when the database is missing or already broken.
+func flush_pending(max_count: int) -> void:
+	if max_count <= 0:
+		return
+	_mutex.lock()
+	if _db != null and not _broken:
+		var written := 0
+		while written < max_count and _pending_head < _pending_order.size():
+			var key := _pending_order[_pending_head]
+			var parts := key.split(",")
+			if parts.size() != 4 or not _chunks.has(key):
+				_pending_set.erase(key)
+				_pending_head += 1
+				written += 1
+				continue
+			var row: PackedByteArray = _chunks[key]
+			# extra is omitted so the schema default '{}' is stored.
+			if not _exec(
+				"INSERT OR REPLACE INTO chunk(cx, cy, cz, lod, blocks) VALUES (?, ?, ?, ?, ?);",
+				[int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3]), row]
+			):
+				break
+			_pending_set.erase(key)
+			_pending_head += 1
+			written += 1
+		_compact_pending_unlocked()
+	_mutex.unlock()
+
+
+## Main thread. Flushes the open session when one exists. Does not lock by itself.
+static func flush_active(max_count: int) -> void:
+	var session = _session
+	if session == null:
+		return
+	session.flush_pending(max_count)
+
+
 ## Closes the connection and deletes the database. Safe after voxel tasks have drained.
+## Writes every pending chunk first so a quit mid-walk leaves a complete file.
 static func discard_session() -> void:
 	var session = _session
 	_session = null
 	if session != null:
+		session.flush_pending(_FLUSH_ALL)
 		session.close()
 	_delete_database_files()
 
@@ -89,6 +151,7 @@ static func discard_session() -> void:
 func close() -> void:
 	_mutex.lock()
 	_close_unlocked()
+	_reset_cache_unlocked()
 	_mutex.unlock()
 
 
@@ -134,30 +197,32 @@ func _close_unlocked() -> void:
 	db.call(&"close_db")
 
 
-# Caller holds _mutex.
-func _select_blocks(origin_in_voxels: Vector3i, lod: int) -> PackedByteArray:
-	var sql := "SELECT blocks FROM chunk WHERE cx=? AND cy=? AND cz=? AND lod=?;"
-	if not _exec(sql, [origin_in_voxels.x, origin_in_voxels.y, origin_in_voxels.z, lod]):
-		return PackedByteArray()
-	var rows: Variant = _db.get(&"query_result")
-	if not (rows is Array) or (rows as Array).is_empty():
-		return PackedByteArray()
-	var row: Variant = (rows as Array)[0]
-	if not (row is Dictionary):
-		return PackedByteArray()
-	return _blob_from_row(row as Dictionary)
-
-
-func _blob_from_row(row: Dictionary) -> PackedByteArray:
-	var value: Variant = row.get("blocks", null)
-	if not (value is PackedByteArray):
-		value = row.get(&"blocks", null)
-	if value is PackedByteArray:
-		return (value as PackedByteArray).duplicate()
-	return PackedByteArray()
+func _chunk_key(origin_in_voxels: Vector3i, lod: int) -> String:
+	return "%d,%d,%d,%d" % [origin_in_voxels.x, origin_in_voxels.y, origin_in_voxels.z, lod]
 
 
 # Caller holds _mutex.
+func _reset_cache_unlocked() -> void:
+	_chunks.clear()
+	_pending_order.clear()
+	_pending_set.clear()
+	_pending_head = 0
+
+
+# Caller holds _mutex. Drops keys that have already been written.
+func _compact_pending_unlocked() -> void:
+	if _pending_head <= 0:
+		return
+	if _pending_head < 256 and _pending_head * 2 < _pending_order.size():
+		return
+	var rest: Array[String] = []
+	for i in range(_pending_head, _pending_order.size()):
+		rest.append(_pending_order[i])
+	_pending_order = rest
+	_pending_head = 0
+
+
+# Caller holds _mutex. Schema setup and flush_pending are the only callers.
 func _exec(sql: String, bindings: Array = []) -> bool:
 	if _broken or _db == null:
 		return false
