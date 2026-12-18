@@ -53,7 +53,8 @@ var _stride_phase: float = 0.0
 func _ready() -> void:
 	_build_helmet_light()
 	_build_body_shadow()
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	# The load gate starts closed. Capture comes back in set_world_ready.
+	_apply_mouse_capture()
 	if get_node_or_null("/root/GameEvents") != null and not GameEvents.player_died.is_connected(_on_player_died):
 		GameEvents.player_died.connect(_on_player_died)
 	# Stay above the column until the generator reports the surface. A start inside
@@ -66,7 +67,8 @@ func _ready() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not alive or _input_locked:
+	# Same lock as movement: a closed load gate does not rotate the head.
+	if not alive or _input_locked or not _world_ready:
 		return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var motion := event as InputEventMouseMotion
@@ -180,6 +182,7 @@ func _physics_process(delta: float) -> void:
 
 func set_world_ready(ready: bool) -> void:
 	_world_ready = ready
+	_apply_mouse_capture()
 
 
 func is_world_ready() -> bool:
@@ -189,10 +192,16 @@ func is_world_ready() -> bool:
 func set_input_locked(locked: bool) -> void:
 	if not alive:
 		_input_locked = true
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		_apply_mouse_capture()
 		return
 	_input_locked = locked
-	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if locked else Input.MOUSE_MODE_CAPTURED
+	_apply_mouse_capture()
+
+
+func _apply_mouse_capture() -> void:
+	# Visible for the whole load. Capture returns only once the gate is open.
+	var capture := alive and _world_ready and not _input_locked
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if capture else Input.MOUSE_MODE_VISIBLE
 
 
 func is_input_locked() -> bool:

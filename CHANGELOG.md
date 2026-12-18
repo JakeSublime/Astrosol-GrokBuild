@@ -118,6 +118,22 @@ A window must confirm the loading line, a far horizon, coarser ground farther ou
 
 Headless `res://scenes/world.tscn --quit-after 500` exited **0**.
 
+## Blocky LOD
+
+Until the 12-chunk start gate opens, the screen is blank except a loading bar. The mouse cannot look, survival stats do not tick, and world time does not change. From the live edge out to 24 chunks, LOD is 1 m cubes that cast directional shadows. From 24 to 48 chunks it is 2 m cubes that do not cast shadows. Nothing is drawn past 48 chunks. A LOD cell stays up until the live mesh under it exists, so the ground does not open a hole.
+
+A window must confirm the blank bar, the paused look, stats, and world time, the 12-chunk gate, 1 m shadowed cubes out to 24 chunks, 2 m unshadowed cubes from 24 to 48, nothing past 48, and the hold until the live mesh exists.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited **0**. The log had no script error.
+
+## Surface LOD
+
+A loading screen says "Loading world" while a preload of 48 chunks is built once around spawn. After that, a 32-chunk sphere moves with the player and generates any missing surface from the seed. LOD inside those 32 chunks casts directional shadows. LOD outside that sphere does not. Already built LOD is drawn out to 96 chunks. Detail steps down across three sample bands: 4 m, 16 m, and 32 m. The directional light's shadow splits, bias, pancake, and map size stay on the engine defaults.
+
+A window must confirm the loading line, a far horizon, coarser ground farther out, no underground rooms in the far mesh, shadows on the near LOD, and no directional shadows past 32 chunks.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited **0**.
+
 ## Vertical reach, ice sheets, and caves
 
 A 16 m block is generated when its center is inside the horizontal view distance and within that same distance vertically. At full view that is about 96 m out, 96 m up, and 96 m down. Spawn still starts at 16 m in every direction and grows together. Corner blocks outside the horizontal circle stay ungenerated. A block outside the reach is not saved as air.

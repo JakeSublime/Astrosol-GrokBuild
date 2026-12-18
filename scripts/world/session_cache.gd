@@ -84,6 +84,22 @@ func try_restore(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) 
 	return _apply_type_channel(out_buffer, bytes)
 
 
+## Same as try_restore, but returns false immediately when a fill already holds the lock.
+## The surface sample uses this so it does not wait on _generate_block.
+func try_restore_nowait(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> bool:
+	var key := _chunk_key(origin_in_voxels, lod)
+	if not _mutex.try_lock():
+		return false
+	var found := _chunks.has(key)
+	var bytes := PackedByteArray()
+	if found:
+		bytes = (_chunks[key] as PackedByteArray).duplicate()
+	_mutex.unlock()
+	if not found:
+		return false
+	return _apply_type_channel(out_buffer, bytes)
+
+
 ## Copies the type channel into the memory map and queues the key for a later flush.
 ## Does not call SQLite.
 func store_type_channel(origin_in_voxels: Vector3i, lod: int, out_buffer: VoxelBuffer) -> void:

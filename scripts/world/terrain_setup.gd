@@ -26,6 +26,8 @@ const _PERIOD := 63
 var _terrain: VoxelTerrain
 var _viewer: VoxelViewer
 var _player: Node
+var _lod: Node
+var _spawn_xz := Vector2.ZERO
 var _full_view := 0
 ## Play distance on the surface. Starts at 16 m and grows only after the gate opens.
 var _surface_view := _SPAWN_VIEW_VOXELS
@@ -54,14 +56,34 @@ var _sim: Node
 var _sim_ready := false
 var _autosave_wait := 0.0
 var _autosave_writing := false
+## Block origins in the start disk. Rebuilt when the viewer moves. Probes are cached.
+var _live_blocks: Array[Vector3i] = []
+var _live_meshed := {}
+var _live_probe := 0
+var _live_key := ""
+var _live_probes_left := 0
+var _live_probe_frame := -1
+## Spawn-ring block origins. Probed a few per frame until every one is meshed.
+var _ring_blocks: Array[Vector3i] = []
+var _ring_meshed := {}
+var _ring_probe := 0
+var _ring_key := ""
+## A few is_area_meshed calls per frame. The full box used to run on one frame.
+const _LIVE_PROBES_PER_FRAME := 8
+const _RING_PROBES_PER_FRAME := 4
 
 static var _face_textures: Dictionary = {}
 
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 const _LightShell := preload("res://scripts/world/light_shell.gd")
+const _LodTerrain := preload("res://scripts/world/lod_terrain.gd")
 const _SessionCache := preload("res://scripts/world/session_cache.gd")
 const _LoadingBar := preload("res://scripts/ui/loading_bar.gd")
 const _BLOCK_FACE_SHADER := preload("res://scripts/world/block_face.gdshader")
+
+## The 12-chunk start disk is on screen. Live blocks in that disk and in the
+## live reach are meshed, and the LOD cells in that disk are attached.
+signal load_gate_ready
 
 func _ready() -> void:
 	var terrain := get_parent() as VoxelTerrain
