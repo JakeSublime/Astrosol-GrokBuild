@@ -1,4 +1,90 @@
-# Astrosol changelog
+﻿# Astrosol changelog
+
+## MANUAL USER EDIT
+
+Saved project to new branch, then rolled project back several version to remove LOD work. Rolled back to specifically “Vertical reach, ice sheets, and caves”. 
+
+## Live ground, no far mesh
+
+LOD is off. There is no far mesh. The viewer box is 288 m, which is 18 chunks of 16 m. Live depth below the body is 96 m in the 3 by 3, 48 m in the 5 by 5 ring and the 7 by 7 ring, 32 m in the 9 by 9 ring, and the top 16 m block from there out to 18 chunks. Past 18 chunks nothing is generated. Fills run nearest column first, from where the player is now. The top block of a column comes before the blocks under it.
+
+A window must confirm you cannot fall through where the far mesh used to be, closer chunks fill before farther ones, the depth bands match, and no far mesh is drawn.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited 0 with no script error.
+
+## Off the frame, live to the 7 by 7
+
+The choice live, LOD, or neither does not run a terrain query on the frame the player's chunk changes. Showing or hiding the far mesh is not a per-frame scan. At most one column is asked whether its live mesh is up, and not on that chunk-change frame. When the player is moving away, the LOD for a trailing column is shown while the live mesh is still up. The live mesh goes away on a later frame. Standing still on a boundary does not keep both. One column, one draw.
+
+The viewer box is 112 m. Live fill stays inside the 7 by 7 around the player, nearest the player first. A farther block waits. Past that 7 by 7, nothing live is generated, and the far mesh is the surface chunk only. Directional shadows reach 12 chunks. The far draw is 24 chunks.
+
+A window must confirm the frame does not hitch when your chunk changes, walking away does not open a line of holes, stopping on a boundary does not show both, the ground under you fills before a far column, nothing past the 7 by 7 is a live column, shadows hold out to about 12 chunks, and the far mesh ends at 24 chunks.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited 0 with no script error.
+
+## One switch per column
+
+Each 16 m column is one of three things, and only one is drawn. It is live when that column is inside the viewer box and its surface mesh is up, LOD when it is not live and the cell is inside 32 chunks and a far mesh exists, or neither past 32 chunks or when no far mesh has been built yet. Leaving the viewer box shows the LOD that same frame. The LOD hides only once that same column's live mesh is up.
+
+A window must confirm that walking away does not leave a line of empty chunks behind you, that stopping there still shows the LOD, and that walking into new ground does not hitch when the live mesh takes over.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited 0 with no script error.
+
+## Five by five gate and the sky
+
+The start gate is a square of 5 by 5 chunks, centered on the spawn chunk. The loading bar finishes when that square is on screen. Live depth below the body is a set of squares. The center 3 by 3 is 96 m down, the 5 by 5 ring is 48 m down, the 7 by 7 ring is 32 m down, and the 9 by 9 ring and the rest of the 96 m horizontal reach are one chunk (16 m) down. That taper is only downward. Whenever the body is on or near the surface, the sky above the ground is generated on every live ring and every LOD column, from the local surface up through the sky cap, even when those blocks are air. New LOD is generated only inside 12 chunks. Out to 32 chunks, ground that was already generated is built and shown. Ground that was never generated waits for the 12-chunk disk.
+
+A window must confirm the loading bar ends on the 5 by 5 square, the ground is deep in the center 3 by 3 and shallower as the square grows, every live ring and every built LOD column has the air from the surface up through the sky cap, a cave under the top block has a floor, a live chunk is not covered by its LOD once the sample thread is idle, and already-generated ground shows as LOD out toward 32 chunks while ungenerated ground waits for the 12-chunk disk.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited 0 with no script error.
+
+## Visible ground and one surface
+
+A live block is ground you can see, or the block the body is in, plus the block above and below it. Solid rock below that, including the column down to bedrock, does not generate and is not saved as air. A LOD cell hides the same frame the real live surface mesh is ready, and shows the same frame that mesh is gone. An empty or skipped block is not that mesh. Past 48 chunks a LOD cell is dropped, and it is built again when the 12-chunk disk reaches it. The far top uses the same regolith and ice colors as the live cubes, read the same way, including the horizon-light pass those cubes already use.
+
+A window must confirm the frame stays smooth while flying across new ground, the cut at the live edge is the surface and not a column to bedrock, a live chunk replaces its LOD on the frame it appears and the LOD returns on the frame it leaves with no doubled texture and no blank, and the far dust matches the near dust.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited 0 with no script error.
+
+## Lit faces and one surface
+
+A LOD face is wound so the stored normal is the front face, the same way a live cube is. The side the sun hits stays lit, and the side facing away stays dark. A LOD cell hides the same frame the live mesh under that 16 m cell is meshed, and shows again the same frame that mesh is gone. The two are never both drawn.
+
+A window must confirm a sunlit LOD top is lit, the dark side of a step is the side facing away from the sun, and the LOD for a cell is gone the moment that live chunk is on screen.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited 0 with no script error.
+
+## Nearest fill, seam wall, and far ice
+
+The 12-chunk disk fills nearest first. A LOD cell shows again when the live mesh under it leaves. The edge between that cell and the live ground is a wall down to the live surface. An ice sheet on that far surface is ice colored, and the rest of the far top stays the regolith dust. A 16 m block reuses the crater and cave records already taken for it.
+
+A window must confirm the disk fills beside you and returns when you walk back, a tall step against the live ground is closed, and ice on a far crater floor reads as ice.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited 0 with no script error.
+
+## Surface generate disk
+
+New LOD is generated only on the surface, inside a 12-chunk disk of the player. That disk is what spawn builds and what walking builds. It is not a filled volume. A cell already built stays visible out to 48 chunks, then hides and is kept. It is not rebuilt to fill that view. New cells are 1 m cubes. The surface is a closed double-sided sheet with a rim skirt, so the ground in front of you does not show through.
+
+A window must confirm spawn and walking only build inside 12 chunks, older cells can still be seen toward 48, and the surface in front of you is solid.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited 0 with no script error.
+
+## Blocky LOD
+
+Until the 12-chunk start gate opens, the screen is blank except a loading bar. The mouse cannot look, survival stats do not tick, and world time does not change. From the live edge out to 24 chunks, LOD is 1 m cubes that cast directional shadows. From 24 to 48 chunks it is 2 m cubes that do not cast shadows. Nothing is drawn past 48 chunks. A LOD cell stays up until the live mesh under it exists, so the ground does not open a hole.
+
+A window must confirm the blank bar, the paused look, stats, and world time, the 12-chunk gate, 1 m shadowed cubes out to 24 chunks, 2 m unshadowed cubes from 24 to 48, nothing past 48, and the hold until the live mesh exists.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited **0**. The log had no script error.
+
+## Surface LOD
+
+A loading screen says "Loading world" while a preload of 48 chunks is built once around spawn. After that, a 32-chunk sphere moves with the player and generates any missing surface from the seed. LOD inside those 32 chunks casts directional shadows. LOD outside that sphere does not. Already built LOD is drawn out to 96 chunks. Detail steps down across three sample bands: 4 m, 16 m, and 32 m. The directional light's shadow splits, bias, pancake, and map size stay on the engine defaults.
+
+A window must confirm the loading line, a far horizon, coarser ground farther out, no underground rooms in the far mesh, shadows on the near LOD, and no directional shadows past 32 chunks.
+
+Headless `res://scenes/world.tscn --quit-after 500` exited **0**.
 
 ## Vertical reach, ice sheets, and caves
 
@@ -346,3 +432,4 @@ This slice does not include:
 - Dust
 - Combat
 - Polished art
+
