@@ -50,7 +50,10 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	if _dead:
 		return
-	# The tick always runs. Each paused stat skips only its own change.
+	# The load is not play. Do not tick, and do not bank this delta for later.
+	if not _player_world_ready():
+		return
+	# Once the world is ready, the tick runs. Each paused stat skips only its own change.
 	_accum = minf(_accum + delta, MAX_CATCHUP)
 	while _accum >= TICK_SEC:
 		_accum -= TICK_SEC
@@ -346,6 +349,12 @@ func _lock_player_input() -> void:
 	var player := _player()
 	if player != null and player.has_method(&"set_input_locked"):
 		player.call(&"set_input_locked", true)
+
+func _player_world_ready() -> bool:
+	var player := _player()
+	if player == null or not player.has_method(&"is_world_ready"):
+		return false
+	return bool(player.call(&"is_world_ready"))
 
 func _player() -> Node:
 	if is_instance_valid(_player_node) and _player_node.is_in_group(&"player"):

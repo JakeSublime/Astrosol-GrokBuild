@@ -1,5 +1,29 @@
 ﻿# Astrosol changelog
 
+## Shadow shell on a worker
+
+The shadow shell is rebuilt on a worker after the camera moves about 16 m. The frame only installs the finished mesh and does not sample the surface.
+
+A window must confirm that flying across the ground no longer pauses about every two seconds.
+
+Headless res://scenes/world.tscn --quit-after 500 exited 0 on its own. The log has no script error and no access violation. It reports 4 leaked ObjectDB instances and 1 resource still in use at exit.
+
+## Sky-cap vertical and corner shadows
+
+On the surface the vertical reach is the sky cap, so the surface block is generated however far below the body it sits. The 3 by 3 is still 112 m down. Once shelter_amount() is 1, generation is still only the 112 m sphere. Directional shadows reach the far corner of that surface box. Crossing a chunk no longer rescores the waiting list with crater walks.
+
+A window must confirm a basin floor is solid from the rim, shadows cover the far chunks, and crossing a chunk does not hitch.
+
+Headless res://scenes/world.tscn --quit-after 500 exited 0 on its own. The log has no script error and no access violation. It reports 4 leaked ObjectDB instances and 1 resource still in use at exit.
+
+## Surface plane and the frame rule
+
+On the surface the world is a flat plane out to 16 chunks (256 m). The 3 by 3 is 112 m down. An opening through the bottom of a block generates the block below until the hole has a floor. Every column out to 16 chunks has the surface block plus the air up through the sky cap. Once shelter_amount() is 1, generation is only a sphere of radius 112 m around the body. Until the gate opens, the screen is blank except a loading bar, the mouse cannot look, world time does not change, and survival stats do not tick. Directional shadows reach 256 m. A frame updates only what has to be true that frame: the player, where they are, and stats that change with time. Generation, noise, collision, ranking the chunk list, and any walk of the world stay on workers.
+
+A window must confirm the bar, the clock and stats, the frame rate, nearest ground, hole floors, sky through the cap, the underground sphere, shadows, and that nothing draws past 16 chunks.
+
+Headless res://scenes/world.tscn --quit-after 500 exited 0 on its own. The log has no script error and no access violation. It reports 4 leaked ObjectDB instances and 1 resource still in use at exit.
+
 ## MANUAL USER EDIT
 
 Saved project to new branch, then rolled project back several version to remove LOD work. Rolled back to specifically “Vertical reach, ice sheets, and caves”. 
