@@ -1,0 +1,23 @@
+bash component pixels 111377
+hairline ends (977,657)-(0,15) pixels 3916
+view half m: w=0.1501 h=0.0844
+opening X -0.1441..0.1441 Z -0.0804..0.0794
+glass curve radius 0.950  edge sag 0.0034  center Y 0.1154
+ring Y 0.1100 .. 0.1190
+ring lip sealed to glass, Y 0.1010 .. 0.1190
+shade origin (0.0, 0.111, 0.0804)
+shade world Z 0.0763..0.2452 Y 0.1019..0.1414
+rendered C:\Users\Jacob\Desktop\GitHub Projects\Astrosol (GrokBuild)\art\_dump\helmet\finished\helmet_preview.png
+rendered C:\Users\Jacob\Desktop\GitHub Projects\Astrosol (GrokBuild)\art\_dump\helmet\raw\helmet_preview.png
+rendered C:\Users\Jacob\Desktop\GitHub Projects\Astrosol (GrokBuild)\art\_dump\helmet\raw\helmet_preview_lag.png
+rendered C:\Users\Jacob\Desktop\GitHub Projects\Astrosol (GrokBuild)\art\_dump\helmet\raw\helmet_preview_clip.png
+rendered C:\Users\Jacob\Desktop\GitHub Projects\Astrosol (GrokBuild)\art\_dump\helmet\raw\helmet_preview_shade.png
+rendered C:\Users\Jacob\Desktop\GitHub Projects\Astrosol (GrokBuild)\art\_dump\helmet\raw\helmet_preview_heavy.png
+rendered C:\Users\Jacob\Desktop\GitHub Projects\Astrosol (GrokBuild)\art\_dump\helmet\raw\helmet_preview_light.png
+exported C:\Users\Jacob\Desktop\GitHub Projects\Astrosol (GrokBuild)\art\_dump\helmet\finished\helmet_interior.glb
+HelmetRing godot X -0.3101..0.3101 Y -0.2444..0.2564 Z -0.1190..-0.1010
+VisorGlass godot X -0.1491..0.1491 Y -0.0854..0.0844 Z -0.1154..-0.1007
+VisorShade godot X -0.1491..0.1491 Y 0.0763..0.2452 Z -0.1414..-0.1019
+CrackLight godot X -0.1491..0.1491 Y -0.0854..0.0844 Z -0.1168..-0.1021
+CrackHeavy godot X -0.1491..0.1491 Y -0.0854..0.0844 Z -0.1178..-0.1031
+saved C:\Users\Jacob\Desktop\GitHub Projects\Astrosol (GrokBuild)\art\_dump\helmet\raw\helmet_interior.blend

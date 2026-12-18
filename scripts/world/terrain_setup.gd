@@ -199,13 +199,16 @@ func _process(delta: float) -> void:
 
 
 ## Viewer position, plus the shelter float EnvironmentSim already computed.
-## The radius covers the vertical band as well as the horizontal axis, because the
-## generator tests both against one radius. This does not fill noise and does not paste.
+## Radius covers the vertical band. Horizontal is the current view distance,
+## capped at the box axis from Balance.chunk_sphere_radius. Shelter >= 1
+## publishes that same capped distance; the generator ignores the circle.
+## This does not fill noise and does not paste.
 func _publish_view_sphere(shelter: float) -> void:
 	if _viewer == null:
 		return
 	var radius := maxf(float(_viewer.view_distance), _viewer_vertical_m(shelter))
-	_MoonGenerator.set_view_sphere(_viewer.global_position, radius)
+	var horizontal := minf(float(_viewer.view_distance), float(_full_view))
+	_MoonGenerator.set_view_sphere(_viewer.global_position, radius, horizontal)
 	_MoonGenerator.set_shelter_amount(shelter)
 	if _terrain != null:
 		_MoonGenerator.schedule_entered_blocks(_terrain, 2)

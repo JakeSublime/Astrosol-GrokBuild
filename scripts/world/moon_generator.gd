@@ -28,11 +28,14 @@ static var shutting_down := false
 ## The frame publishes the viewer and the shelter amount, and later pastes one finished block.
 ## It does not walk chunks, rank the list, or sample terrain.
 ## Chebyshev steps from the player's chunk. Past 16 chunks a block is not generated and its air is not saved.
+## On the surface the loaded world is also a cylinder of the published horizontal distance. The circle does not extend past 16 chunks.
 ## On the surface the next block is the closest stored chunk step, then surface, then a hole floor, then sky.
 ## Once shelter_amount is at least 1, the only blocks are those inside a 112 m sphere around the body.
 static var _view_mutex := Mutex.new()
 static var _view_center := Vector3.ZERO
 static var _view_radius := 0.0
+## Viewer's horizontal view_distance in meters. 0 means it has not been published yet.
+static var _view_horizontal := 0.0
 static var _view_sphere_set := false
 ## Latest shelter_amount. 1 means exposure has reached underground_c. Workers read this float.
 static var _shelter_amount := 0.0
@@ -88,6 +91,8 @@ const _CHUNK_M := 16
 ## Same 16 m edge as a mesh block. Dug-shaft reads use it as the stored block origin.
 const _COLUMN_BLOCK := 16
 const _COLUMN_REACH := 16
+## Ice stays within this many meters of a crater floor's outer edge. A smaller floor is all ice.
+const _ICE_RING_M := 12.0
 ## Center chunk and one chunk each way, corners included.
 const _NEAR_STEP := 1
 ## 3 by 3 depth, and the underground sphere around the body. Seven chunks of 16 m.
@@ -106,7 +111,6 @@ const _CLAIM_FEW := 4
 ## Column depth + hill amplitude + tallest rim + margin. Published from the balance copy.
 static var _sky_cap_y := 161.0
 ## Cell hashes. Same _hash2(cell + salt, cell - salt) pattern as crater tiers.
-const _ICE_SALT := 101
 const _TUNNEL_SALT := 4001
 const _RAVINE_SALT := 5003
 const _CAVERN_SALT := 6007
@@ -154,8 +158,6 @@ var _hill_amplitude := 1.0
 var _world_seed := 0
 var _tiers: Array[Dictionary] = []
 var _ore_curves: Array = []
-var _ice_sheet_cell := 8
-var _ice_sheet_rarity := 0.45
 var _cave_tunnel_cell := 64
 var _cave_tunnel_rarity := 0.58
 var _cave_tunnel_radius_min := 1
@@ -273,10 +275,12 @@ func _generate_block_work(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, l
 
 
 ## Stores the viewer copy workers read. Does not touch the scene tree or sample terrain.
-static func set_view_sphere(center: Vector3, radius: float) -> void:
+## horizontal is the viewer's view_distance. The same publish wakes a refill when that distance changes.
+static func set_view_sphere(center: Vector3, radius: float, horizontal: float = 0.0) -> void:
 	_view_mutex.lock()
 	_view_center = center
 	_view_radius = radius
+	_view_horizontal = horizontal
 	_view_sphere_set = true
 	_touch_reach_locked()
 	_view_mutex.unlock()
@@ -293,16 +297,18 @@ static func set_shelter_amount(amount: float) -> void:
 
 ## Cheap geometry for one block. No noise and no walk of the chunk square.
 ## Until set_view_sphere has been called at least once, returns true so setup requests are not left as air.
-## On the surface this is the 16-chunk square under the sky cap. Underground it is the 112 m sphere.
+## On the surface this is the cylinder inside the 16-chunk square. Underground it is the 112 m sphere.
 static func block_in_view_sphere(origin: Vector3i, block_size: int) -> bool:
 	_view_mutex.lock()
 	var ready := _view_sphere_set
 	var center := _view_center
 	var shelter := _shelter_amount
+	var horizontal := _view_horizontal
 	_view_mutex.unlock()
 	if not ready:
 		return true
-	return _geometry_allows(origin, block_size, 0, center, shelter)
+	var hole := _is_hole(_block_key(origin, 0))
+	return _geometry_allows(origin, block_size, 0, center, shelter, hole, horizontal)
 
 
 ## Main thread. Hands the waiting list to the pool. Does not walk keys, rank, sample, or paste.
@@ -956,6 +962,7 @@ static func _clear_view_state() -> void:
 	_view_mutex.lock()
 	_view_center = Vector3.ZERO
 	_view_radius = 0.0
+	_view_horizontal = 0.0
 	_view_sphere_set = false
 	_shelter_amount = 0.0
 	_epoch += 1
@@ -996,22 +1003,22 @@ static func _work_pending() -> bool:
 	return pending
 
 
-## Caller holds _view_mutex. Wakes a scan when the chunk or the underground sphere moves.
+## Caller holds _view_mutex. Wakes a scan when the chunk, the horizontal view, or the underground sphere moves.
 ## Stored bands and chunk coordinates stay. This does not walk columns or the waiting list.
 static func _touch_reach_locked() -> void:
-	var token := _reach_token_of(_view_center, _shelter_amount)
+	var token := _reach_token_of(_view_center, _shelter_amount, _view_horizontal)
 	if token == _reach_token:
 		return
 	_reach_token = token
 	_list_serial += 1
 
 
-static func _reach_token_of(center: Vector3, shelter: float) -> String:
+static func _reach_token_of(center: Vector3, shelter: float, horizontal: float) -> String:
 	if shelter >= 1.0:
 		return "u:%s:%s:%s" % [floori(center.x), floori(center.y), floori(center.z)]
 	var cx := _floor_div(floori(center.x), _CHUNK_M)
 	var cz := _floor_div(floori(center.z), _CHUNK_M)
-	return "s:%s:%s" % [cx, cz]
+	return "s:%s:%s:%s" % [cx, cz, floori(horizontal)]
 
 
 static func _defer_unsampled(origin: Vector3i, lod: int, block_size: int) -> void:
@@ -1158,16 +1165,24 @@ static func _world_span(block_size: int, lod: int) -> int:
 	return block_size << lod
 
 
-static func _geometry_allows(origin: Vector3i, block_size: int, lod: int, center: Vector3, shelter: float) -> bool:
+static func _geometry_allows(origin: Vector3i, block_size: int, lod: int, center: Vector3, shelter: float, hole: bool = false, horizontal: float = 0.0) -> bool:
 	var span := _world_span(block_size, lod)
 	if span <= 0 or origin.y + span <= 0:
 		return false
 	if float(origin.y) > _sky_cap_y:
 		return false
+	# The circle is an extra cut. It does not generate past the 16-chunk square.
 	if _chunk_step(origin, span, center) > _COLUMN_REACH:
 		return false
 	if shelter >= 1.0 and _aabb_dist_sq(origin, span, center) > _BODY_REACH_M * _BODY_REACH_M:
 		return false
+	# Surface cylinder. A block that overlaps the circle is kept. A hole floor continues.
+	# Underground shelter stays on the sphere above and skips this cut.
+	# A missing horizontal distance uses 16 chunks times 16 m, not an empty world.
+	if shelter < 1.0 and not hole:
+		var reach := horizontal if horizontal > 0.0 else float(_COLUMN_REACH * 16)
+		if _horiz_dist_sq(origin, span, center) > reach * reach:
+			return false
 	return true
 
 
@@ -1229,6 +1244,7 @@ static func _read_view() -> Dictionary:
 		"ready": _view_sphere_set,
 		"center": _view_center,
 		"shelter": _shelter_amount,
+		"horizontal": _view_horizontal,
 		"serial": _list_serial,
 	}
 	_view_mutex.unlock()
@@ -1296,7 +1312,7 @@ func _score_stored(record: Dictionary, origin: Vector3i, lod: int, block_size: i
 	var center: Vector3 = snap["center"]
 	var shelter := float(snap["shelter"])
 	var span := _world_span(block_size, lod)
-	if not _geometry_allows(origin, block_size, lod, center, shelter):
+	if not _geometry_allows(origin, block_size, lod, center, shelter, bool(record.get("hole", false)), float(snap["horizontal"])):
 		return []
 	if shelter >= 1.0:
 		return [_aabb_dist_sq(origin, span, center)]
@@ -1400,7 +1416,7 @@ func _claim_next_few() -> Dictionary:
 		if score.is_empty():
 			# A column still needs its one sample. Do not treat the list as idle.
 			if int(record["band"]) == _BAND_UNKNOWN and float(snap["shelter"]) < 1.0:
-				if _geometry_allows(origin, block_size, lod, snap["center"], float(snap["shelter"])):
+				if _geometry_allows(origin, block_size, lod, snap["center"], float(snap["shelter"]), bool(record.get("hole", false)), float(snap["horizontal"])):
 					band_pending = true
 			continue
 		entry["score"] = score
@@ -1455,7 +1471,7 @@ func _prepare_bands(entries: Array, snap: Dictionary) -> void:
 		var origin: Vector3i = entry["origin"]
 		var lod := int(entry["lod"])
 		var block_size := int(entry["block_size"])
-		if not _geometry_allows(origin, block_size, lod, center, shelter):
+		if not _geometry_allows(origin, block_size, lod, center, shelter, bool(record.get("hole", false)), float(snap["horizontal"])):
 			continue
 		if bool(record["hole"]):
 			record["band"] = _BAND_HOLE
@@ -1770,8 +1786,8 @@ func _surface_from_drop(hill: float, drop: float) -> int:
 	return maxi(_bedrock_thickness + 1, roundi(raw))
 
 
-## Surface in x, ice flag in y. One crater walk supplies the drop and the floor flag.
-## Ice is the surface voxel of a deep crater floor inside a winning sheet cell.
+## Surface in x, ice flag in y. One crater walk supplies the drop and the floor ring.
+## Ice is one surface voxel on a deep floor, within 12 m of that floor's outer edge.
 func _column_land(x: int, z: int) -> Vector2i:
 	if shutting_down:
 		return Vector2i(_bedrock_thickness + 1, 0)
@@ -1855,17 +1871,10 @@ func _sample_column(x: int, z: int) -> Vector2i:
 	var surface := _surface_from_drop(hill, sample.x)
 	var hill_top := maxi(1, roundi(float(_column_depth) + hill))
 	var ice := 0
-	if sample.y > 0.0 and surface <= hill_top - 4 and _ice_sheet_wins(x, z):
+	# sample.y is 2 on the ice ring. The middle of a larger floor stays regolith.
+	if sample.y >= 2.0 and surface <= hill_top - 4:
 		ice = 1
 	return Vector2i(surface, ice)
-
-
-func _ice_sheet_wins(x: int, z: int) -> bool:
-	var cell := maxi(_ice_sheet_cell, 1)
-	var cell_x := _floor_div(x, cell)
-	var cell_z := _floor_div(z, cell)
-	var h := _hash2(cell_x + _ICE_SALT, cell_z - _ICE_SALT)
-	return float(posmod(h, 1000)) / 1000.0 < _ice_sheet_rarity
 
 
 func _copy_balance() -> void:
@@ -1987,8 +1996,6 @@ func _read_float(balance: Node, key: String, fallback: float) -> float:
 
 
 func _copy_cave_balance(balance: Node) -> void:
-	_ice_sheet_cell = maxi(_read_int(balance, "ice_sheet_cell", 8), 1)
-	_ice_sheet_rarity = clampf(_read_float(balance, "ice_sheet_rarity", 0.45), 0.0, 1.0)
 	_cave_tunnel_cell = maxi(_read_int(balance, "cave_tunnel_cell", 64), 1)
 	_cave_tunnel_rarity = clampf(_read_float(balance, "cave_tunnel_rarity", 0.58), 0.0, 1.0)
 	_cave_tunnel_radius_min = maxi(_read_int(balance, "cave_tunnel_radius_min", 1), 0)
@@ -2037,15 +2044,15 @@ func _crater_drop(x: int, z: int) -> float:
 	return _crater_sample(x, z).x
 
 
-## Drop in x. Y is 1 when any crater in this walk puts the column on a floor.
+## Drop in x. Y is 2 on an ice ring, 1 on the regolith middle of a floor, 0 off every floor.
 func _crater_sample(x: int, z: int) -> Vector2:
 	var drop := 0.0
 	var on_floor := 0.0
 	for tier in _tiers:
 		var part := _tier_drop(x, z, tier)
 		drop += part.x
-		if part.y > 0.0:
-			on_floor = 1.0
+		if part.y > on_floor:
+			on_floor = part.y
 	return Vector2(drop, on_floor)
 
 
@@ -2063,8 +2070,8 @@ func _tier_drop(x: int, z: int, tier: Dictionary) -> Vector2:
 		for dx in range(-1, 2):
 			var part := _tier_bowl(x, z, cell_x + dx, cell_z + dz, tier)
 			drop += part.x
-			if part.y > 0.0:
-				on_floor = 1.0
+			if part.y > on_floor:
+				on_floor = part.y
 	return Vector2(drop, on_floor)
 
 
@@ -2104,9 +2111,10 @@ func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> V
 	if bool(tier.get("flat", false)):
 		# Tier rim is the inner slope. The floor stays flat, then blends to the raised crest.
 		var inner := float(mini(maxi(int(tier.get("rim", 0)), 0), radius))
-		if dist <= radius_f - inner:
+		var basin_floor := radius_f - inner
+		if dist <= basin_floor:
 			drop = depth
-			on_floor = 1.0
+			on_floor = _floor_ice_mark(dist, basin_floor)
 		elif dist <= radius_f:
 			var blend := (dist - (radius_f - inner)) / maxf(inner, 0.001)
 			drop = lerpf(depth, -rim_h, blend)
@@ -2116,14 +2124,17 @@ func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> V
 		var t := dist / radius_f
 		drop = depth * (1.0 - t * t)
 		# Parabola bowls have no flat floor. The center, within 1 m of full depth, counts.
+		var bowl_floor := radius_f
+		if depth > 1.0:
+			bowl_floor = radius_f * sqrt(1.0 / depth)
 		if depth - drop <= 1.0:
-			on_floor = 1.0
+			on_floor = _floor_ice_mark(dist, bowl_floor)
 	else:
 		var floor_f := clampf((radius_f - float(_crater_rim_min_radius)) / 64.0, 0.0, 0.55)
 		var floor_r := floor_f * radius_f
 		if dist <= floor_r:
 			drop = depth
-			on_floor = 1.0
+			on_floor = _floor_ice_mark(dist, floor_r)
 		elif dist <= radius_f:
 			var wall := (dist - floor_r) / maxf(radius_f - floor_r, 0.001)
 			var shaped := wall * wall * (3.0 - 2.0 * wall)
@@ -2131,6 +2142,16 @@ func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> V
 		else:
 			drop = _crater_outer_rim(dist, radius_f, rim_w, rim_h)
 	return Vector2(drop, on_floor)
+
+
+## 2 on the outer 12 m of a floor, including the whole floor when its radius is 12 m or less.
+## 1 is the regolith middle. 0 is off the floor.
+func _floor_ice_mark(dist: float, floor_r: float) -> float:
+	if floor_r <= 0.0:
+		return 0.0
+	if floor_r <= _ICE_RING_M or dist >= floor_r - _ICE_RING_M:
+		return 2.0
+	return 1.0
 
 
 func _crater_outer_rim(dist: float, radius_f: float, rim_w: float, rim_h: float) -> float:

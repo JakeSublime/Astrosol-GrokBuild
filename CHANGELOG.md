@@ -1,5 +1,39 @@
 ﻿# Astrosol changelog
 
+## Surface reach is 16 chunks again
+
+The surface half-extent is 16 chunks (256 m) again. The view grows by about 4 voxels a frame from the 16 m spawn distance. The 3 by 3 is 112 m down, and every other column is the surface block plus sky, with holes continuing until a floor. The loaded surface is still a cylinder, so corners of the square stay empty. Huge crater max stays 30 m, basin max stays 113 m, and crater-floor ice stays the 12 m ring.
+
+## The next ring waits, and the rim block is kept
+
+The view was reaching 304 m while nearer blocks were still being written, and a mesh block on the circle was thrown away because its 16 m index was one past the reach. The engine keeps that empty block and does not ask again, so walking to the edge showed nothing, or a few blocks off to the side. The next 32 m now waits until the current blocks are written, and a block the circle overlaps is kept.
+
+## The circle matches the view again
+
+Widening the circle past the box, then snapping it back at 304 m, left the outer ground empty until the player flew into it. The circle now matches the view distance again. The view still grows by one 32 m mesh block at a time.
+
+## The view steps outward one mesh block at a time
+
+The view was reaching 304 m about a second after the loading bar, so the rim was requested before the ground next to the player. Growing by 16 m then stopped halfway through a 32 m mesh block, which drew a plus and skipped every other block. After the start square, the view now stays on a 32 m boundary and grows by 32 m about twice a second.
+
+## A requested surface block is written
+
+The hold after the loading screen was leaving the next chunks empty, and a requested surface block is written again.
+
+## A cylinder miss no longer holds farther columns
+
+A cylinder miss was holding every farther column, and it no longer does.
+
+## Column depth follows the reach rings
+
+The surface reach is the one balance count of 19 chunks. The rings are 112 m, 48 m, 32 m, and one chunk. A hole closes only inside the 7 by 7. Outside that, a hole is the surface chunk plus one chunk. Nearer columns fill first.
+
+## Surface cylinder, crater size, and ice rings
+
+The surface half-extent was 16 chunks (256 m). It is now 19 chunks (304 m). On the surface the loaded world is a cylinder of that radius. The circle touches the middle of each face of the square, and the corners stay ungenerated. Huge crater radius max is 30 m. Basin radius max is 113 m. Ice on a crater floor is a ring: one block thick, within 12 m of the floor's outer edge, and the whole floor when the floor radius is 12 m or less.
+
+The Godot editor was already open, so the headless world scene was not started.
+
 ## Directional shadow map is 16384
 
 The directional shadow map is 16384. Both directional lights use a shadow blur of 0.4. Bias was not changed.

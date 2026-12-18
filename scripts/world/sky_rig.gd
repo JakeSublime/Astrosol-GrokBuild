@@ -118,7 +118,8 @@ func clock_text() -> String:
 	minute_of_day = posmod(minute_of_day, 24 * 60)
 	return "%02d:%02d" % [minute_of_day / 60, minute_of_day % 60]
 
-## Far corner of the full surface box. Set when the light is built, not from a walk of the world.
+## Far corner of the full surface box, so the lit rim of the surface reach stays in the map.
+## Set when the light is built, not from a walk of the world. The horizontal axis is not shortened.
 ## Splits, bias, and pancake stay on the engine defaults, so normal bias stays 2 and depth bias stays 0.1.
 ## The directional shadow map is 16384. Shadow blur is 0.4, set once when each light is built.
 func _directional_shadow_distance() -> float:

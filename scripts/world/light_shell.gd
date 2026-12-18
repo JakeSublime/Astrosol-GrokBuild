@@ -14,12 +14,19 @@ const COLUMN_SPACING := 8.0
 ## Slab occupying the meter just under bedrock. Top meets the walls at y = 0.
 const FLOOR_TOP := -1.0
 const FLOOR_THICKNESS := 1.0
+## Mesh blocks are 32 m. The fallback axis is how many of those fit inside chunk_sphere_radius.
+const _MESH_BLOCK_M := 32.0
+## Used when chunk_sphere_radius is missing or not positive. Surface axis is 256 m.
+const _AXIS_FALLBACK_M := 256.0
 
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 
 var _anchor := Vector2(INF, INF)
 var _half := -1.0
+## Cylinder radius used only when the live viewer half is not positive. Cached at setup.
+var _axis_fallback_m := 256.0
+var _bad_sphere_warned := false
 var _has_shell := false
 var _camera: Camera3D
 var _generator: RefCounted
@@ -41,6 +48,8 @@ class _ShellTask extends RefCounted:
 	var generator: RefCounted
 	var center := Vector3.ZERO
 	var half := 0.0
+	## Used only when half is not a positive cylinder radius.
+	var reach_fallback := 0.0
 	var tris := PackedInt32Array()
 
 	static func try_begin() -> bool:
@@ -142,6 +151,9 @@ class _ShellTask extends RefCounted:
 				if _Moon.shutting_down:
 					return false
 				var cell_z1 := minf(z + spacing, z1)
+				if _cell_outside_radius(x, cell_x1, z, cell_z1):
+					z = cell_z1
+					continue
 				var top := _highest_surface(x, cell_x1, z, cell_z1)
 				if top < 0.0:
 					return false
@@ -150,6 +162,17 @@ class _ShellTask extends RefCounted:
 				z = cell_z1
 			x = cell_x1
 		return true
+
+	## Closest point of the cell past the viewer's horizontal radius. Do not sample that corner.
+	func _cell_outside_radius(x0: float, x1: float, z0: float, z1: float) -> bool:
+		var reach := half
+		if reach <= 0.0:
+			reach = reach_fallback
+		var cx := clampf(center.x, x0, x1)
+		var cz := clampf(center.z, z0, z1)
+		var dx := cx - center.x
+		var dz := cz - center.z
+		return dx * dx + dz * dz > reach * reach
 
 	func _highest_surface(x0: float, x1: float, z0: float, z1: float) -> float:
 		if _Moon.shutting_down or generator == null or not is_instance_valid(generator):
@@ -200,6 +223,7 @@ class _ShellTask extends RefCounted:
 
 
 func _ready() -> void:
+	_cache_axis_fallback()
 	_box_tris = PackedInt32Array([
 		0, 2, 1, 0, 3, 2,
 		4, 5, 6, 4, 6, 7,
@@ -285,6 +309,7 @@ func _start_shell_worker(generator: _MoonGenerator, center: Vector3, half: float
 	task.generator = generator
 	task.center = center
 	task.half = half
+	task.reach_fallback = _axis_fallback_m
 	task.tris = _box_tris
 	var task_id := WorkerThreadPool.add_task(
 		Callable(task, &"run").bind(COLUMN_SPACING, WALL_THICKNESS, FLOOR_TOP, FLOOR_THICKNESS),
@@ -293,6 +318,28 @@ func _start_shell_worker(generator: _MoonGenerator, center: Vector3, half: float
 	)
 	if task_id == -1:
 		_ShellTask.release_worker()
+
+
+## Same axis the sky uses when the sphere is present: floor(sphere / (32 * sqrt(3))) * 32.
+## A missing or non-positive sphere warns once and uses 256 m.
+func _cache_axis_fallback() -> void:
+	var sphere_value: Variant = Balance.get(&"chunk_sphere_radius")
+	var sphere := 0.0
+	if sphere_value is int or sphere_value is float:
+		sphere = float(sphere_value)
+	if sphere <= 0.0:
+		if not _bad_sphere_warned:
+			_bad_sphere_warned = true
+			push_warning(
+				"Light shell cylinder: Balance.chunk_sphere_radius was %s. The corner skip is using 256 m."
+				% str(sphere_value)
+			)
+		_axis_fallback_m = _AXIS_FALLBACK_M
+		return
+	var fitted := maxi(int(sphere), int(_MESH_BLOCK_M))
+	var blocks := int(floor(float(fitted) / (_MESH_BLOCK_M * sqrt(3.0))))
+	blocks = maxi(blocks, 1)
+	_axis_fallback_m = float(blocks) * _MESH_BLOCK_M
 
 
 func _box_half_extents(terrain: VoxelTerrain, camera: Camera3D) -> Vector2:
