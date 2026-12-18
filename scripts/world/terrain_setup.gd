@@ -207,22 +207,16 @@ func is_load_gate_ready() -> bool:
 	return _gate_open
 
 
-## Share of the start square whose wanted blocks are already meshed.
+## Share of remembered probe blocks that are already meshed. One meshed block moves this above 0.
 func load_progress() -> float:
 	if _gate_open:
 		return 1.0
-	if _gate_count <= 0:
+	if _gate_count <= 0 or not _gate_list_installed:
 		return 0.0
-	if _gate_list_installed and _probe_blocks.is_empty():
+	var count := _probe_blocks.size()
+	if count <= 0:
 		return 0.0
-	var done := 0
-	for i in _gate_count:
-		if not bool(_chunk_listed[i]):
-			continue
-		var total := int(_chunk_total[i])
-		if total == 0 or int(_chunk_meshed[i]) >= total:
-			done += 1
-	return float(done) / float(_gate_count)
+	return float(_meshed_count) / float(count)
 
 
 ## Surface play distance, the closed-gate square, or the underground sphere.
@@ -265,6 +259,8 @@ func _advance_gate() -> bool:
 	_surface_view = mini(_SPAWN_VIEW_VOXELS, maxi(_full_view, 1))
 	if _player != null and is_instance_valid(_player) and _player.has_method(&"set_world_ready"):
 		_player.call(&"set_world_ready", true)
+	# Same moment the world is marked ready. Later frames do not enter this path.
+	load_gate_ready.emit()
 	return true
 
 
@@ -345,6 +341,12 @@ func _install_finished_list() -> void:
 	var owners := walk.owners
 	walk.mutex.unlock()
 	if not ready:
+		return
+	# An empty list must not stick. The next frame starts the walk again.
+	if blocks.is_empty():
+		_gate_list_installed = false
+		_gate_task_started = false
+		_gate_walk = null
 		return
 	_gate_list_installed = true
 	_probe_blocks = blocks

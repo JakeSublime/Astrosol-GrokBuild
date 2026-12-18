@@ -66,6 +66,12 @@ static var _claim_busy := false
 static var _land_mutex := Mutex.new()
 ## Cave definitions for this run. Cleared with the column cache. Not held across a column sample.
 static var _cave_mutex := Mutex.new()
+static var _column_mutex := Mutex.new()
+static var _generated_columns := {}
+static var _reenter_mutex := Mutex.new()
+static var _reenter_depth := {}
+static var _main_thread_id := 0
+static var _have_main_thread := false
 
 ## How many skipped-block fills may run on the pool together.
 const _MAX_CONCURRENT_FILLS := 4
@@ -73,6 +79,8 @@ const _MAX_CONCURRENT_FILLS := 4
 const _HILL_SKY_MARGIN := 2.0
 ## Chunk edge. Past this many Chebyshev steps the block is not generated.
 const _CHUNK_M := 16
+## Same 16 m edge as a mesh block. Dug-shaft reads use it as the stored block origin.
+const _COLUMN_BLOCK := 16
 const _COLUMN_REACH := 16
 ## Center chunk and one chunk each way, corners included.
 const _NEAR_STEP := 1
@@ -2094,6 +2102,12 @@ func _cave_height_may_hit(defn: Dictionary, y_bottom: int, y_top: int) -> bool:
 		var rv := float(defn["rv"])
 		return ceili(cy + rv) >= y_bottom and floori(cy - rv) <= y_top
 	return true
+
+
+## One column, for a surface sample outside a block fill. Same defs and the same bind.
+func _caves_near(x: int, z: int, surface: int, _cache: Dictionary) -> Array:
+	var defs := _gather_block_caves(Vector3i(x, _bedrock_thickness, z), Vector3i.ONE, 1, _bedrock_thickness, surface)
+	return _caves_for_column(defs, x, z, surface, _bedrock_thickness, surface)
 
 
 func _caves_for_column(block_defs: Array, x: int, z: int, surface: int, y_bottom: int, y_top: int) -> Array:

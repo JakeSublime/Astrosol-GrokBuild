@@ -2201,9 +2201,12 @@ func _refresh_load_bar() -> void:
 		return
 	# Keep trying until TerrainSetup exists. Nothing here waits, so --quit-after still counts frames.
 	_connect_load_gate()
+	var setup := _terrain_setup()
+	if setup != null and setup.has_method(&"is_load_gate_ready") and bool(setup.call(&"is_load_gate_ready")):
+		_on_load_gate_ready()
+		return
 	if _load_bar == null:
 		return
-	var setup := _terrain_setup()
 	if setup == null or not setup.has_method(&"load_progress"):
 		return
 	_load_bar.value = clampf(float(setup.call(&"load_progress")), 0.0, 1.0)

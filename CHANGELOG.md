@@ -1,5 +1,15 @@
 ﻿# Astrosol changelog
 
+## Unstick the New Game loading bar
+
+The loading bar is the share of remembered probe blocks that are meshed. The first meshed block moves it above zero. Before that list exists it stays at zero, and it reaches one when the 5 by 5 gate opens. Opening the gate emits load_gate_ready once, after the world is marked ready. The HUD hides the overlay if that ready state is already true. An empty block list from the worker is cleared, and the walk starts again on the next frame.
+
+A window must confirm New Game moves the loading bar and then leaves it, and that play starts on the 5 by 5.
+
+The generator names the cave lookup and the column-block locks again, so the world script compiles.
+
+Headless res://scenes/world.tscn --quit-after 500 exited 0 on its own. The log has no script error and no access violation.
+
 ## Faster solid chunks
 
 A block outside the kept depth is left unfinished and is not stored. The fill runs when that column is kept: the surface and the air through the sky cap, the 3 by 3 within 112 m, a hole floor, or the underground sphere. The frame still pastes at most one block a worker already finished.
