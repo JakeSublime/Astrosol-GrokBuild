@@ -13,6 +13,8 @@ const GIANT_LEGACY_DISTANCE := 400.0
 const GIANT_TILT_DEG := 25.0
 ## t=0 is about +10° on the western horizon. Angle increases, so the giant sets.
 const GIANT_PHASE := -10.0 * PI / 180.0
+## 12 chunks of 16 m. Set on the sun whenever that light exists. The gas giant is unchanged.
+const SUN_SHADOW_MAX_DISTANCE := 192.0
 
 var _elapsed: float = 0.0
 var _clock_cycle: float = 2400.0
@@ -112,6 +114,7 @@ func _build_sun() -> void:
 	sun.light_color = Color(1.0, 0.94, 0.82)
 	sun.light_energy = 0.0
 	sun.shadow_enabled = false
+	sun.directional_shadow_max_distance = SUN_SHADOW_MAX_DISTANCE
 	sun.visible = false
 	add_child(sun)
 	_sun = sun
@@ -209,6 +212,10 @@ func _drive_visible_light(light: DirectionalLight3D, disc_global: Vector3, orbit
 	_drive_light(light, aim, full_energy, fraction)
 	var energy := light.light_energy
 	light.visible = energy > 0.0
+	# The sun keeps a 192 m shadow distance whenever the light exists. Splits, bias,
+	# pancake, and map size stay on the engine defaults. The gas giant is not this light.
+	if light == _sun:
+		light.directional_shadow_max_distance = SUN_SHADOW_MAX_DISTANCE
 	light.shadow_enabled = energy > 0.0
 
 

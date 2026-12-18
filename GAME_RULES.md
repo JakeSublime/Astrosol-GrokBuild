@@ -50,21 +50,15 @@ Repeated scene-tree searches, a second aim ray in the same frame, and environmen
 
 ## World streaming
 
-The voxel viewer requests a box. `chunk_sphere_radius` (192) only sizes that box so a corner stays inside it. The play half-extent is about 96 voxels. Horizontal reach stays the current view distance.
+The voxel viewer requests a box. The viewer box is 288 m, which is 18 chunks of 16 m. It still starts at 16 m and grows to that after the 5 by 5 start square is meshed. Live depth below the body: 96 m in the 3 by 3, 48 m in the 5 by 5 ring and the 7 by 7 ring, 32 m in the 9 by 9 ring, and the top 16 m block from there out to 18 chunks. Past 18 chunks nothing is generated. When the body is on or near the surface, sky from the local surface through the cap is generated on every column being built, air included. The sky cap is unchanged. Fills run nearest column first, from where the player is now. The top block of a column comes before the blocks under it. Unfinished depth under a column that already has its top block does not hold the next column's top block. The frame does not rank that list and does not sample. There is no far mesh. `scripts/world/lod_terrain.gd` stays on disk and is not spawned. Directional shadows stay 192 m. Shadow splits, bias, pancake, and map size stay on the engine defaults. The 5 by 5 start gate is unchanged. That taper is only downward. A cave under the top block has a floor, because that band is at least one chunk.
 
-Play starts with the viewer at 16 voxels. Input stays locked until the player has snapped to the surface and the 16 m blocks inside that view, and inside the view sphere, are meshed. The check uses `is_area_meshed`. It does not call `get_voxel` or a raycast. Those can generate on the thread that asks. Diagonal corners of the box are not part of the wait. After unlock, view distance grows by about 4 voxels a frame up to the play radius. The first frame stays at the spawn distance.
+Play starts with the viewer at 16 voxels. Input stays locked until the player has snapped to the surface and the 16 m blocks inside that view, and inside the view sphere, are meshed. The check uses `is_area_meshed`. It does not call `get_voxel` or a raycast. Those can generate on the thread that asks. Diagonal corners of the box are not part of the wait. After the 5 by 5 start square is meshed, view distance grows by about 4 voxels a frame until the viewer box is 288 m. The first frame stays at the spawn distance.
 
-A 16 m block is generated when its center is inside the horizontal view distance and within that same distance vertically. At full view that is about 96 m out, 96 m up, and 96 m down. Spawn still starts at 16 m in every direction and grows together. Corner blocks outside the horizontal circle stay ungenerated. A block outside the reach is still not saved as air. Blocks farther above or below are not generated until the player moves into range. When a skipped block's center later enters that reach, it is generated for real and then saved. Until `set_view_sphere` has run once, requests are filled, so setup does not leave the spawn as air.
+The start gate is a square of 5 by 5 chunks, centered on the spawn chunk. The loading bar finishes when that square is on screen. Distances stay in `balance.cfg`. A chunk is 16 m. Until the gate opens, the screen is blank except a loading bar, the mouse cannot look, world time does not change, and survival stats do not tick. Corners outside the horizontal circle stay ungenerated.
 
-Far terrain is a separate visual mesh. It is a sphere. It does not collide and it does not replace live blocks. Full voxels stay inside the current 96 m reach.
+The sky cap is column depth, plus hill amplitude, plus the tallest crater rim, plus the 2 m margin. Blocks above that cap stay ungenerated.
 
-LOD shows the surface, including a crater or a cave only where that opening breaks the surface. Sealed underground is not meshed.
-
-Distances stay in `balance.cfg`. A chunk is 16 m. The start gate is 12 chunks. Until it opens, the screen is blank except a loading bar, the mouse cannot look, world time does not change, and survival stats do not tick.
-
-LOD is drawn out to 48 chunks and no farther. From the live edge out to 24 chunks it is 1 m cubes and it casts directional shadows. From 24 to 48 chunks it samples every 2 m and does not cast shadows. A LOD cell stays up until the live mesh under it is actually meshed, so the ground does not open a hole. The directional light's shadow splits, bias, pancake, and map size stay on the engine defaults.
-
-The dictionary keeps every generated chunk for the run, so walking back does not run noise again. The viewer still unloads meshes and collisions that leave the box. Digging down moves the box, so the far horizon unloads. The whole 150-block column is not kept loaded. A chunk generated once this run is never generated again from noise.
+The dictionary keeps every generated chunk for the run, so walking back does not run noise again. The viewer still unloads meshes and collisions that leave the box. The whole 150-block column is not kept loaded. A chunk generated once this run is never generated again from noise.
 
 ## Memory and the session file
 
