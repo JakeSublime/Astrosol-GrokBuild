@@ -52,7 +52,7 @@ The start gate is a square of start_square_chunks (5) in `balance.cfg`, centered
 
 The sky cap is column depth, plus hill amplitude, plus the tallest crater rim, plus the 2 m margin. Blocks above that cap stay ungenerated.
 
-The dictionary keeps every generated chunk for the run, so walking back does not run noise again. The viewer still unloads meshes and collisions that leave the box. The whole 150-block column is not kept loaded. A chunk generated once this run is never generated again from noise.
+The dictionary keeps every filled chunk for the run, so walking back does not run noise again. The viewer still unloads meshes and collisions that leave the box. The whole 150-block column is not kept loaded. A block left unfilled because it sits outside the kept depth is not stored. The normal fill runs when that column later lies inside the kept depth. A block that was filled is still never rebuilt from noise.
 
 ## Memory and the session file
 

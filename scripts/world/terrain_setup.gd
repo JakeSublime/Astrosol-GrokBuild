@@ -128,6 +128,7 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	_MoonGenerator.shutting_down = true
 	_MoonGenerator.hand_off_ready_block(null)
+	_MoonGenerator.wait_for_fills()
 
 
 func _process(delta: float) -> void:

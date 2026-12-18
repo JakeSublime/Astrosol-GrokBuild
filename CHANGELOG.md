@@ -1,5 +1,13 @@
 ﻿# Astrosol changelog
 
+## Faster solid chunks
+
+A block outside the kept depth is left unfinished and is not stored. The fill runs when that column is kept: the surface and the air through the sky cap, the 3 by 3 within 112 m, a hole floor, or the underground sphere. The frame still pastes at most one block a worker already finished.
+
+A window must confirm surface and basin floors, the 3 by 3 depth, hole floors, and that a cave and an ore clump crossing a chunk edge continue when that column becomes kept, including after leaving and coming back.
+
+Headless res://scenes/world.tscn --quit-after 500 exited 0 on its own. The log has no script error and no access violation. It reports 4 leaked ObjectDB instances and 1 resource still in use at exit.
+
 ## Shadow shell on a worker
 
 The shadow shell is rebuilt on a worker after the camera moves about 16 m. The frame only installs the finished mesh and does not sample the surface.
