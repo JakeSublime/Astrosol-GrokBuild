@@ -41,6 +41,7 @@ var _lamp_have_prev: Array[bool] = [false, false]
 ## True after this ascent has reached full energy. Sunset uses the elevation map only then.
 var _lamp_full: Array[bool] = [false, false]
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
+const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 var _player: Node3D
 var _terrain: Node3D
 var _generator: RefCounted
@@ -62,6 +63,19 @@ func _ready() -> void:
 	_was_day = is_day()
 
 func _process(delta: float) -> void:
+	var spike_t0 := Time.get_ticks_usec()
+	_tick_sky(delta)
+	var sky_ms := float(Time.get_ticks_usec() - spike_t0) / 1000.0
+	var sun_shadow := -1
+	var giant_shadow := -1
+	if _sun != null:
+		sun_shadow = 1 if _sun.shadow_enabled else 0
+	if _giant_light != null:
+		giant_shadow = 1 if _giant_light.shadow_enabled else 0
+	_FrameSpikeLog.record_sky(sky_ms, sun_elevation_degrees(), sun_shadow, gas_giant_elevation_degrees(), giant_shadow)
+
+
+func _tick_sky(delta: float) -> void:
 	# World time stays at the start pose until the load gate opens. No catch-up.
 	var step := delta if _world_clock_running() else 0.0
 	if step > 0.0:

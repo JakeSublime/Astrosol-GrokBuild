@@ -7,6 +7,7 @@ extends Node
 signal stats_changed(snapshot: Dictionary)
 
 const DevFlagsScript := preload("res://scripts/dev/dev_flags.gd")
+const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 
 const TICK_SEC := 1.0
 const MAX_CATCHUP := 5.0
@@ -48,6 +49,12 @@ func _ready() -> void:
 	call_deferred("_emit_snapshot")
 
 func _process(delta: float) -> void:
+	var started_usec := Time.get_ticks_usec()
+	_process_body(delta)
+	_FrameSpikeLog.record_survival(float(Time.get_ticks_usec() - started_usec) / 1000.0)
+
+
+func _process_body(delta: float) -> void:
 	if _dead:
 		return
 	# The load is not play. Do not tick, and do not bank this delta for later.

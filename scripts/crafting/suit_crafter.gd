@@ -6,6 +6,7 @@ signal changed
 
 const _Recipes := preload("res://scripts/crafting/recipes.gd")
 const DevFlagsScript := preload("res://scripts/dev/dev_flags.gd")
+const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 
 var _queue: Array[int] = []
 var _active: bool = false
@@ -20,6 +21,12 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	var started_usec := Time.get_ticks_usec()
+	_process_body(delta)
+	_FrameSpikeLog.record_craft(float(Time.get_ticks_usec() - started_usec) / 1000.0)
+
+
+func _process_body(delta: float) -> void:
 	if _holding:
 		_release_hold_if_fit()
 		return

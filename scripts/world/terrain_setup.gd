@@ -75,6 +75,7 @@ const _RING_PROBES_PER_FRAME := 4
 static var _face_textures: Dictionary = {}
 
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
+const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 const _LightShell := preload("res://scripts/world/light_shell.gd")
 const _LodTerrain := preload("res://scripts/world/lod_terrain.gd")
 const _SessionCache := preload("res://scripts/world/session_cache.gd")
@@ -154,9 +155,11 @@ func _exit_tree() -> void:
 
 
 func _process(delta: float) -> void:
+	var spike_t0 := Time.get_ticks_usec()
 	# One finished buffer. A paste does not generate and does not wait on a worker.
 	if _terrain != null:
 		_MoonGenerator.hand_off_ready_block(_terrain)
+	var pasted := _MoonGenerator.consume_pasted_ready_block()
 	var shelter := _shelter_amount()
 	if _viewer != null and not _gate_open:
 		_apply_viewer(shelter, false)
@@ -166,8 +169,13 @@ func _process(delta: float) -> void:
 	else:
 		_apply_viewer(shelter, true)
 	_publish_view_sphere(shelter)
-	_pace_autosave(delta)
+	var autosave := _pace_autosave(delta)
 	_held_spawn_frame = false
+	var terrain_ms := float(Time.get_ticks_usec() - spike_t0) / 1000.0
+	var view := -1
+	if _viewer != null:
+		view = int(_viewer.view_distance)
+	_FrameSpikeLog.record_terrain(terrain_ms, pasted, autosave, view)
 
 
 ## Viewer position, plus the shelter float EnvironmentSim already computed.
@@ -184,23 +192,25 @@ func _publish_view_sphere(shelter: float) -> void:
 
 
 ## Every 300 seconds, write chunks that are not on disk yet. A handful per frame, then stop.
-func _pace_autosave(delta: float) -> void:
+## True only on a frame that calls flush_active.
+func _pace_autosave(delta: float) -> bool:
 	if _autosave_writing:
 		_SessionCache.flush_active(_AUTOSAVE_BATCH)
 		if not _SessionCache.has_pending():
 			_autosave_writing = false
 			_autosave_wait = 0.0
-		return
+		return true
 	_autosave_wait += delta
 	if _autosave_wait < _AUTOSAVE_SEC:
-		return
+		return false
 	_autosave_wait = 0.0
 	if not _SessionCache.has_pending():
-		return
+		return false
 	_autosave_writing = true
 	_SessionCache.flush_active(_AUTOSAVE_BATCH)
 	if not _SessionCache.has_pending():
 		_autosave_writing = false
+	return true
 
 
 func is_load_gate_ready() -> bool:

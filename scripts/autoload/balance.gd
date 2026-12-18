@@ -3,7 +3,9 @@ extends Node
 ## Merge A union: World Gen world/light + Survival temperature + Sound audio defaults/loaders.
 
 const PATH := "res://balance.cfg"
+const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 
+var game_version := "0.0.1"
 var world_seed := 0
 var column_depth := 150
 var bedrock_thickness := 6
@@ -171,6 +173,10 @@ var bed_sheltered_volume := 0.12
 var one_shot_volume := 0.45
 
 
+func _init() -> void:
+	_FrameSpikeLog.install()
+
+
 func _ready() -> void:
 	var cfg := ConfigFile.new()
 	var err := cfg.load(PATH)
@@ -179,6 +185,7 @@ func _ready() -> void:
 	if err != OK:
 		push_warning("Balance could not load %s (%s). Using built-in defaults." % [PATH, error_string(err)])
 		return
+	game_version = _s(cfg, "game", "version", game_version)
 	world_seed = _i(cfg, "world", "world_seed", world_seed)
 	column_depth = _i(cfg, "world", "column_depth", column_depth)
 	bedrock_thickness = _i(cfg, "world", "bedrock_thickness", bedrock_thickness)

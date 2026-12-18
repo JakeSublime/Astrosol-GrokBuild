@@ -6,6 +6,8 @@ extends Node
 ## A wide sky chimney vents shaft insulation even when chest-height walls stay tight.
 ## Uraninite is the only source that ignores the sky. Rates live in balance.cfg.
 
+const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
+
 const URANINITE_ID := 8
 const AIR_ID := 0
 const OCCLUSION_DISTANCE := 64.0
@@ -50,6 +52,14 @@ func _ready() -> void:
 	add_to_group(&"environment_sim")
 
 func _process(delta: float) -> void:
+	var spike_t0 := Time.get_ticks_usec()
+	_tick_environment(delta)
+	_FrameSpikeLog.record_env(float(Time.get_ticks_usec() - spike_t0) / 1000.0)
+	# Last of LightShell, SkyRig, and this node. The commit itself is deferred.
+	_FrameSpikeLog.flush(delta)
+
+
+func _tick_environment(delta: float) -> void:
 	if _scan_phase == _SCAN_ORE:
 		if _step_ore():
 			_finish_scan()

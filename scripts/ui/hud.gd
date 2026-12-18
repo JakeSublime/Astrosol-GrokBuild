@@ -43,6 +43,7 @@ const INVENTORY_CARD_TOP := -360.0
 const RecipesScript := preload("res://scripts/crafting/recipes.gd")
 const ItemIcon := preload("res://scripts/ui/item_icon.gd")
 const DevFlagsScript := preload("res://scripts/dev/dev_flags.gd")
+const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 
 @onready var _crosshair: Control = $"%Crosshair"
 @onready var _health_bar: ProgressBar = $"%HealthBar"
@@ -460,6 +461,12 @@ func _sync_already_dead() -> void:
 
 
 func _process(_delta: float) -> void:
+	var started_usec := Time.get_ticks_usec()
+	_process_body(_delta)
+	_FrameSpikeLog.record_hud(float(Time.get_ticks_usec() - started_usec) / 1000.0)
+
+
+func _process_body(_delta: float) -> void:
 	_refresh_load_bar()
 	var fps_text := str(Engine.get_frames_per_second())
 	if _fps_label.text != fps_text:

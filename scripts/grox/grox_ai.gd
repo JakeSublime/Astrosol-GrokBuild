@@ -3,6 +3,8 @@ extends Node
 
 signal spoke(text: String)
 
+const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
+
 const URANINITE := 8
 const CRYSTAL := 12
 const HISTORY_LIMIT := 40
@@ -64,6 +66,12 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	var started_usec := Time.get_ticks_usec()
+	_process_body(delta)
+	_FrameSpikeLog.record_grox(float(Time.get_ticks_usec() - started_usec) / 1000.0)
+
+
+func _process_body(delta: float) -> void:
 	if _said_shelter:
 		return
 	_shelter_wait -= delta

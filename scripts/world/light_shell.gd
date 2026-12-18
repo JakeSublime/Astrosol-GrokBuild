@@ -16,6 +16,7 @@ const FLOOR_TOP := -1.0
 const FLOOR_THICKNESS := 1.0
 
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
+const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 
 var _anchor := Vector2(INF, INF)
 var _half := -1.0
@@ -217,34 +218,42 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
+	var spike_t0 := Time.get_ticks_usec()
+	var installed := _run_shell_frame()
+	_FrameSpikeLog.record_shell(float(Time.get_ticks_usec() - spike_t0) / 1000.0, installed)
+
+
+func _run_shell_frame() -> bool:
 	if _MoonGenerator.shutting_down:
-		return
-	_install_ready_shell()
+		return false
+	var installed := _install_ready_shell()
 	var terrain := get_parent() as VoxelTerrain
 	if terrain == null:
-		return
+		return installed
 	var camera := _viewer_camera(terrain)
 	var generator := _terrain_generator(terrain)
 	if camera == null or generator == null:
-		return
+		return installed
 	var extents := _box_half_extents(terrain, camera)
 	# Horizontal rim only. Vertical reach is the sky cap, not the height of this mesh.
 	var half := extents.x
 	if half < 1.0 or extents.y <= 0.0:
-		return
+		return installed
 	var local := terrain.to_local(camera.global_position)
 	var flat := Vector2(local.x, local.z)
 	if _has_shell and is_equal_approx(_half, half) and flat.distance_to(_anchor) < REBUILD_DISTANCE:
-		return
+		return installed
 	_start_shell_worker(generator, local, half)
+	return installed
 
 
-func _install_ready_shell() -> void:
+func _install_ready_shell() -> bool:
 	var job := _ShellTask.take_job()
 	if job.is_empty():
-		return
+		return false
 	var verts: PackedVector3Array = job["verts"]
 	var indices: PackedInt32Array = job["indices"]
+	var installed := false
 	if verts.is_empty():
 		mesh = null
 	else:
@@ -255,9 +264,11 @@ func _install_ready_shell() -> void:
 		var built := ArrayMesh.new()
 		built.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		mesh = built
+		installed = true
 	_anchor = job["flat"]
 	_half = float(job["half"])
 	_has_shell = true
+	return installed
 
 
 func _start_shell_worker(generator: _MoonGenerator, center: Vector3, half: float) -> void:

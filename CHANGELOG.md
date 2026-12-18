@@ -1,5 +1,31 @@
 ﻿# Astrosol changelog
 
+## Readable session log
+
+Slow frames and real failures go to temp/game.log in sentences. A slow frame starts with "Warning: low frame rate." and names the frames per second, the frame time, whether the body moved, whether the camera turned, whether each shadow was on, the view distance, the draw calls, and the triangles. A script time is named only when it took at least 1 millisecond. The file stays open for the session, so a later slow frame is not thrown away. Engine errors and warnings are written when they are raised. The old spike log was removed. New code writes a readable line when it fails or when something unexpected happens. The existing scripts are not swept for those lines in this pass.
+
+Stand still again while the corner readout is in the 30s or 40s. temp/game.log has to gain a readable low-frame-rate warning for those frames.
+
+Headless res://scenes/world.tscn --quit-after 500 exited 0 on its own. The log has no script error and no access violation.
+
+## Frame spike lines stay on one frame
+
+A line is written only when the frame already took longer than 15 ms. The samples stashed for that frame are the ones written: the camera turn is not cleared before the write, and the flush waits until the sky, the shadow shell, and the environment sim have recorded. The line also times the HUD, survival, sound, Grox, and crafting steps, and it records the draw-call count and the primitive count. Shadows, the view box, and streaming are unchanged. The old spike log was cleared.
+
+A window must stand still and look in a circle again. A slow frame's line has to carry that turn, the script times, and the draw-call count from the same frame.
+
+Headless res://scenes/world.tscn --quit-after 500 exited 0 on its own. The log has no script error and no access violation.
+
+## Version label and frame-spike log
+
+The version string lives at the top of balance.cfg, under [game], and starts at 0.0.1. A label at the bottom left shows it on every screen, including the menu. It is set once.
+
+A frame that already took longer than 20 ms appends one line to temp/frame_spikes.log. The line times the terrain step, the shadow shell, the player mesh queries, the environment sim, and the sky, and it records whether a block was pasted, whether the shell mesh was installed, whether the autosave flushed, how far the body moved, how far the camera turned, and whether the sun and gas-giant shadows were on. Process and physics time from the engine are on the same line. Streaming, shadow quality, and the view box are unchanged.
+
+A window must show v0.0.1 on the main menu and in play. After the world is up, stand still and look in a circle so a few slow frames land in that log.
+
+Headless res://scenes/world.tscn --quit-after 500 exited 0 on its own. The log has no script error and no access violation.
+
 ## Unstick the New Game loading bar
 
 The loading bar is the share of remembered probe blocks that are meshed. The first meshed block moves it above zero. Before that list exists it stays at zero, and it reaches one when the 5 by 5 gate opens. Opening the gate emits load_gate_ready once, after the world is marked ready. The HUD hides the overlay if that ready state is already true. An empty block list from the worker is cleared, and the walk starts again on the next frame.

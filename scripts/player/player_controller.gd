@@ -6,6 +6,7 @@ extends CharacterBody3D
 ## A shadows-only torso and legs ride on the body so the sun and gas giant can cast the suit.
 
 const DevFlagsScript := preload("res://scripts/dev/dev_flags.gd")
+const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 
 const MOVE_SPEED: float = 5.0
 const FLY_SPEED: float = 8.0
@@ -84,6 +85,24 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	var spike_from := global_position
+	var spike_yaw := rotation.y
+	var spike_pitch := _head.rotation.x if _head != null else 0.0
+	var spike_t0 := Time.get_ticks_usec()
+	_physics_body(delta)
+	var player_ms := float(Time.get_ticks_usec() - spike_t0) / 1000.0
+	var pitch_deg := NAN
+	if _head != null:
+		pitch_deg = rad_to_deg(angle_difference(spike_pitch, _head.rotation.x))
+	_FrameSpikeLog.record_player(
+		player_ms,
+		spike_from.distance_to(global_position),
+		rad_to_deg(angle_difference(spike_yaw, rotation.y)),
+		pitch_deg
+	)
+
+
+func _physics_body(delta: float) -> void:
 	if not _spawn_snapped:
 		velocity = Vector3.ZERO
 		_clear_fall_tracking()

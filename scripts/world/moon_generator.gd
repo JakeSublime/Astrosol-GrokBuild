@@ -53,6 +53,8 @@ static var _handoff: Array = []
 ## Buffers a pool task has finished. The frame pastes one when one is already waiting.
 static var _paste_mutex := Mutex.new()
 static var _pending_pastes: Array = []
+## Set when a ready block is pasted. The frame log consumes it. Not a generation signal.
+static var _pasted_ready_block := false
 static var _epoch := 0
 ## WorkerThreadPool fills in flight. Capped so the pool is not flooded.
 ## The frame may paste one buffer while these are still running.
@@ -474,6 +476,13 @@ static func hand_off_ready_block(terrain: VoxelTerrain) -> void:
 	_commit_paste(terrain, job)
 
 
+## One-shot. True only if the last hand_off pasted a block. Clears either way.
+static func consume_pasted_ready_block() -> bool:
+	var pasted := _pasted_ready_block
+	_pasted_ready_block = false
+	return pasted
+
+
 static func _fill_room() -> int:
 	_task_mutex.lock()
 	var room := _MAX_CONCURRENT_FILLS - _outstanding
@@ -542,6 +551,7 @@ static func _commit_paste(terrain: VoxelTerrain, job: Dictionary) -> void:
 		_store_pasted_bytes(terrain, origin, int(key.w), raw_bytes)
 		_forget_skipped(key)
 		_release_inflight(key)
+		_pasted_ready_block = true
 		return
 	if shutting_down or epoch != _epoch_now():
 		if epoch == _epoch_now():

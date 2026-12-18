@@ -1,6 +1,8 @@
 extends Node
 ## Quiet loop and short cues. No music.
 
+const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
+
 const BED_PATH := "res://assets/audio/bed.ogg"
 const CONVERTER_PATH := "res://assets/audio/matter-converter.ogg"
 const CONVERTER_BLIP_SEC := 0.1
@@ -55,6 +57,12 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	var started_usec := Time.get_ticks_usec()
+	_process_body(delta)
+	_FrameSpikeLog.record_sound(float(Time.get_ticks_usec() - started_usec) / 1000.0)
+
+
+func _process_body(delta: float) -> void:
 	_tick_converter_blip(delta)
 	if _bed == null or _bed.stream == null:
 		return
