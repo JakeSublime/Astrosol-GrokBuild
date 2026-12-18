@@ -1,5 +1,13 @@
 ﻿# Astrosol changelog
 
+## Small craters get a longer wall
+
+Below 22 m the wall lengthens toward half the radius at 4 m, so a small crater is a slope instead of a sheer cut. From 22 m up, including huge and wide, the wall stays radius * (10 / 90). Basins stay on their 10 m rim.
+
+## Craters drop like the basin
+
+A wide tier sits between huge and basin, radius 40–70 m. Every crater except the basin now drops across a wall that is 10/90 of its radius, with a flat floor inside, instead of a wide shallow bowl. Basins still use their 10 m wall. Huge max stays 30 m, basin max stays 113 m, and the ice ring is unchanged.
+
 ## Surface reach is 16 chunks again
 
 The surface half-extent is 16 chunks (256 m) again. The view grows by about 4 voxels a frame from the 16 m spawn distance. The 3 by 3 is 112 m down, and every other column is the surface block plus sky, with holes continuing until a floor. The loaded surface is still a cylinder, so corners of the square stay empty. Huge crater max stays 30 m, basin max stays 113 m, and crater-floor ice stays the 12 m ring.

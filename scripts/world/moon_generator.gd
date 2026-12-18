@@ -1884,6 +1884,7 @@ func _copy_balance() -> void:
 		{"cell": 32, "radius_min": 6, "radius_max": 15, "rarity": 0.70, "salt": 91, "flat": false, "rim": 0},
 		{"cell": 96, "radius_min": 12, "radius_max": 25, "rarity": 0.40, "salt": 240, "flat": false, "rim": 0},
 		{"cell": 120, "radius_min": 22, "radius_max": 40, "rarity": 0.32, "salt": 613, "flat": false, "rim": 0},
+		{"cell": 180, "radius_min": 40, "radius_max": 70, "rarity": 0.28, "salt": 503, "flat": false, "rim": 0},
 		{"cell": 280, "radius_min": 90, "radius_max": 150, "rarity": 0.24, "salt": 809, "flat": true, "rim": 10},
 	]
 	_hill_amplitude = 1.0
@@ -1925,6 +1926,7 @@ func _copy_balance() -> void:
 		_tier(balance, "medium", 32, 6, 15, 0.70, 91),
 		_tier(balance, "large", 96, 12, 25, 0.40, 240),
 		_tier(balance, "huge", 120, 22, 40, 0.32, 613),
+		_tier(balance, "wide", 180, 40, 70, 0.28, 503),
 		_tier(balance, "basin", 280, 90, 150, 0.24, 809, true, 10),
 	]
 	_remember_sky_cap()
@@ -2120,25 +2122,16 @@ func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> V
 			drop = lerpf(depth, -rim_h, blend)
 		else:
 			drop = _crater_outer_rim(dist, radius_f, rim_w, rim_h)
-	elif radius <= _crater_rim_min_radius:
-		var t := dist / radius_f
-		drop = depth * (1.0 - t * t)
-		# Parabola bowls have no flat floor. The center, within 1 m of full depth, counts.
-		var bowl_floor := radius_f
-		if depth > 1.0:
-			bowl_floor = radius_f * sqrt(1.0 / depth)
-		if depth - drop <= 1.0:
-			on_floor = _floor_ice_mark(dist, bowl_floor)
 	else:
-		var floor_f := clampf((radius_f - float(_crater_rim_min_radius)) / 64.0, 0.0, 0.55)
-		var floor_r := floor_f * radius_f
+		# Small craters use a steep half-radius wall. At radius 22 and up, the wall is 10/90 of the radius.
+		var fraction := lerpf(0.50, 10.0 / 90.0, clampf((radius_f - 4.0) / (22.0 - 4.0), 0.0, 1.0))
+		var wall_run := clampf(radius_f * fraction, 0.0, maxf(radius_f - 0.001, 0.0))
+		var floor_r := radius_f - wall_run
 		if dist <= floor_r:
 			drop = depth
 			on_floor = _floor_ice_mark(dist, floor_r)
 		elif dist <= radius_f:
-			var wall := (dist - floor_r) / maxf(radius_f - floor_r, 0.001)
-			var shaped := wall * wall * (3.0 - 2.0 * wall)
-			drop = lerpf(depth, -rim_h, shaped)
+			drop = lerpf(depth, -rim_h, (dist - floor_r) / maxf(wall_run, 0.001))
 		else:
 			drop = _crater_outer_rim(dist, radius_f, rim_w, rim_h)
 	return Vector2(drop, on_floor)

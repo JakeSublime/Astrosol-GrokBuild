@@ -1,8 +1,10 @@
 # First-person helmet interior for Astrosol.
 # Eye at the origin. Blender +Y is in front of the eye; the glTF exporter
 # swizzles (x, y, z) to (x, z, -y), which is Godot forward (-Z).
-# The shade is posed up. Rotating it on local X by about -170 degrees
-# lowers it over the glass. No skeleton, no animation, no baked lag.
+# The shade sits on a larger sphere, just in front of the glass, parked up.
+# Its origin is the shared sphere center. Rotate it on local X by
+# -slide_down radians to lower it. It stays in front of the pane.
+# No skeleton, no animation, no baked lag.
 
 import math
 import os
@@ -361,43 +363,125 @@ def sd_round_rect(x, z, inner):
     return outside + inside - rad
 
 
-def warp_ring_to_glass(obj, inner, y_near, depth, glass_bounds, curve_r, y_center):
-    """Bend the inner lip out onto the glass so the bezel and the pane meet."""
-    band = 0.005
-    for v in obj.data.vertices:
-        sd = sd_round_rect(v.co.x, v.co.z, inner)
-        if sd > band:
-            continue
-        t = max(sd, 0.0) / band
-        gy = glass_y(v.co.x, v.co.z, y_center, glass_bounds, curve_r)
-        was_back = v.co.y > y_near + depth * 0.45
-        front_y = (1.0 - t) * (gy - 0.0006) + t * y_near
-        back_extra = (1.0 - t) * 0.0016 + t * depth
-        v.co.y = front_y + (back_extra if was_back else 0.0)
-    say("ring lip sealed to glass, Y %.4f .. %.4f" % (min(v.co.y for v in obj.data.vertices), max(v.co.y for v in obj.data.vertices)))
+def sphere_y(x, z, radius, y_at_center, y_min):
+    """Front of a sphere around the eye. The center of the visor is farthest out."""
+    r2 = min(x * x + z * z, radius * radius * 0.98)
+    y = y_at_center - radius + math.sqrt(radius * radius - r2)
+    return max(y_min, y)
 
 
-def build_brow(inner, glass_bounds, curve_r, y_center):
-    """A slim charcoal lip lying on the glass, following its curve."""
-    x0 = inner[0] + inner[4]
-    x1 = inner[1] - inner[4]
-    z_outer = inner[3] + 0.0015
-    z_inner = inner[3] - 0.0055
-    nu, nv = 64, 6
+def build_sphere_shell(hole, hole_rad, curve_r, y_glass, band, thickness, proud):
+    """Front slice of the visor sphere. The hole edge is the glass edge."""
+    x0, x1, z0, z1 = hole
+    cx = (x0 + x1) * 0.5
+    cz = (z0 + z1) * 0.5
+    cy = y_glass - curve_r
+    # Stay in front of the near plane after a couple of centimetres of lag.
+    y_keep = 0.090
+    max_r2 = curve_r * curve_r - (y_keep - cy) ** 2
+    max_r = math.sqrt(max(0.02, max_r2))
+    inner_pts = rounded_loop(x0, x1, z0, z1, hole_rad, 14, 0.0)
+    n = len(inner_pts)
+    rings = 8
+    skin_r = curve_r + proud
+
+    def outward(px, pz, dist):
+        dx, dz = px - cx, pz - cz
+        length = math.hypot(dx, dz) or 1e-6
+        ox = px + dx / length * dist
+        oz = pz + dz / length * dist
+        r = math.hypot(ox, oz)
+        limit = max_r * 0.98
+        if r > limit:
+            scale = limit / r
+            ox *= scale
+            oz *= scale
+        return ox, oz
+
+    def on_sphere(x, z, radius):
+        r = math.hypot(x, z)
+        limit = radius * 0.995
+        if r > limit:
+            scale = limit / r
+            x *= scale
+            z *= scale
+            r = limit
+        y = cy + math.sqrt(max(0.0, radius * radius - r * r))
+        return mathutils.Vector((x, y, z))
+
+    center = mathutils.Vector((0.0, cy, 0.0))
+    grid_out = []
+    grid_in = []
+    for k in range(rings):
+        dist = band * (k / (rings - 1))
+        row_o = []
+        row_i = []
+        for p in inner_pts:
+            x, z = outward(p[0], p[2], dist)
+            outer = on_sphere(x, z, skin_r)
+            direction = outer - center
+            row_o.append(outer)
+            row_i.append(center + direction.normalized() * (direction.length - thickness))
+        grid_out.append(row_o)
+        grid_in.append(row_i)
+
+    bm = bmesh.new()
+    vo = [[bm.verts.new(p) for p in row] for row in grid_out]
+    vi = [[bm.verts.new(p) for p in row] for row in grid_in]
+
+    def quad(a, b, c, d):
+        bm.faces.new((a, b, c, d))
+
+    for k in range(rings - 1):
+        for i in range(n):
+            j = (i + 1) % n
+            quad(vo[k][i], vo[k][j], vo[k + 1][j], vo[k + 1][i])
+            quad(vi[k][i], vi[k + 1][i], vi[k + 1][j], vi[k][j])
+    for i in range(n):
+        j = (i + 1) % n
+        quad(vo[0][i], vi[0][i], vi[0][j], vo[0][j])
+        quad(vo[-1][i], vo[-1][j], vi[-1][j], vi[-1][i])
+    say(
+        "shell sample inner %s outer-ring0 %s cy %.4f max_r %.4f"
+        % (tuple(round(c, 4) for c in inner_pts[n // 8]), tuple(round(c, 4) for c in grid_out[0][n // 8]), cy, max_r)
+    )
+    bm.normal_update()
+    mesh = bpy.data.meshes.new("HelmetRing")
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = new_object("HelmetRing", mesh)
+    ys = [v.co.y for v in obj.data.vertices]
+    say("shell sphere Y %.4f .. %.4f  skin radius %.4f" % (min(ys), max(ys), skin_r))
+    return obj
+
+
+def build_brow(inner, radius, y_at_center):
+    """Forehead cushion, thick enough to read, following the helmet sphere."""
+    x0 = inner[0] + 0.02
+    x1 = inner[1] - 0.02
+    z_outer = inner[3] + 0.002
+    z_inner = inner[3] - 0.016
+    nu, nv = 72, 10
     bm = bmesh.new()
     grid = []
     for j in range(nv):
-        z = z_outer + (z_inner - z_outer) * (j / (nv - 1))
+        along = j / (nv - 1)
+        z = z_outer + (z_inner - z_outer) * along
         row = []
         for i in range(nu):
             x = x0 + (x1 - x0) * (i / (nu - 1))
-            y = glass_y(x, z, y_center, glass_bounds, curve_r) - 0.0011
-            row.append(bm.verts.new((x, y, z)))
+            base = sphere_y(x, z, radius, y_at_center, 0.09)
+            # Stand off the glass toward the eye, fullest through the middle of the pad.
+            bulge = math.sin(along * math.pi) * 0.007
+            row.append(bm.verts.new((x, base - 0.0035 - bulge, z)))
         grid.append(row)
     for j in range(nv - 1):
         for i in range(nu - 1):
             bm.faces.new((grid[j][i], grid[j][i + 1], grid[j + 1][i + 1], grid[j + 1][i]))
     bm.normal_update()
+    for face in bm.faces:
+        if face.normal.y > 0.0:
+            face.normal_flip()
     mesh = bpy.data.meshes.new("BrowPad")
     bm.to_mesh(mesh)
     bm.free()
@@ -452,7 +536,7 @@ def build_pane(name, bounds, rad, y_center, curve_r, y_push):
         for i in range(nu):
             x = x0 + (x1 - x0) * (i / (nu - 1))
             px, pz = project_round(x, z, cx, cz, hx, hz, rad)
-            py = glass_y(px, pz, y_center, bounds, curve_r) + y_push
+            py = sphere_y(px, pz, curve_r, y_center, 0.05) + y_push
             row.append(bm.verts.new((px, py, pz)))
         grid.append(row)
     for j in range(nv - 1):
@@ -488,34 +572,26 @@ def rx_about(co, hinge, angle):
     return (x, y2 + hinge.y, z2 + hinge.z)
 
 
-def build_shade(glass_bounds, rad, y_center, curve_r, hinge):
-    pane = build_pane("VisorShade", glass_bounds, rad, y_center, curve_r, 0.008)
-    angle = math.radians(170.0)
+def rotate_x_about(co, cy, angle):
+    y = co.y - cy
+    z = co.z
+    c = math.cos(angle)
+    s = math.sin(angle)
+    return mathutils.Vector((co.x, cy + y * c - z * s, y * s + z * c))
+
+
+def build_shade(glass_bounds, rad, y_center, curve_r, gap):
+    """Gold visor on a larger sphere, in front of the glass, parked up by a turn."""
+    pane = build_pane("VisorShade", glass_bounds, rad, y_center + gap, curve_r + gap, 0.0)
+    cy = y_center - curve_r
+    angles = [math.atan2(v.co.z, v.co.y - cy) for v in pane.data.vertices]
+    slide = (max(angles) - min(angles)) * 0.96
     for v in pane.data.vertices:
-        v.co = rx_about(v.co, hinge, angle)
-    bpy.ops.mesh.primitive_cylinder_add(
-        vertices=16,
-        radius=0.0026,
-        depth=0.018,
-        location=hinge,
-        rotation=(0.0, math.radians(90.0), 0.0),
-    )
-    barrel = bpy.context.active_object
-    barrel.name = "HingeBarrel"
-    bpy.context.view_layer.objects.active = pane
-    barrel.select_set(True)
-    pane.select_set(True)
-    with bpy.context.temp_override(object=pane, active_object=pane, selected_objects=[pane, barrel], selected_editable_objects=[pane, barrel]):
-        bpy.ops.object.join()
-    pane.select_set(False)
-    bpy.context.scene.cursor.location = hinge
-    pane.select_set(True)
-    bpy.context.view_layer.objects.active = pane
-    with bpy.context.temp_override(object=pane, active_object=pane, selected_objects=[pane], selected_editable_objects=[pane]):
-        bpy.ops.object.origin_set(type="ORIGIN_CURSOR")
-    pane.select_set(False)
-    pane.rotation_euler = (0.0, 0.0, 0.0)
-    say("shade origin %s" % (tuple(round(c, 4) for c in pane.location),))
+        v.co = rotate_x_about(v.co, cy, slide) - mathutils.Vector((0.0, cy, 0.0))
+    pane.location = (0.0, cy, 0.0)
+    pane.rotation_mode = "XYZ"
+    pane["slide_down"] = float(slide)
+    say("shade slide_down %.4f rad (%.1f deg) gap %.4f m" % (slide, math.degrees(slide), gap))
     return pane
 
 
@@ -567,13 +643,6 @@ def make_materials(imgs):
     set_input(bsdf, "Metallic", 0.18)
     set_input(bsdf, "IOR", 1.45)
 
-    brow = bpy.data.materials.new("BrowPad")
-    nt, bsdf = principled(brow)
-    link_image(nt, bsdf, imgs["brow_albedo"], "Base Color", location=(-520, 160))
-    link_image(nt, bsdf, imgs["brow_rough"], "Roughness", True, (-520, -80))
-    set_input(bsdf, "Metallic", 0.0)
-    set_input(bsdf, "IOR", 1.4)
-
     glass = bpy.data.materials.new("VisorGlass")
     nt, bsdf = principled(glass)
     link_image(nt, bsdf, imgs["glass_albedo"], "Base Color", location=(-640, 280))
@@ -624,7 +693,7 @@ def make_materials(imgs):
 
     light = crack_mat("CrackLight", imgs["crack_light"])
     heavy = crack_mat("CrackHeavy", imgs["crack_heavy"])
-    return ring, brow, glass, shade, light, heavy
+    return ring, glass, shade, light, heavy
 
 
 def give_material(obj, mat):
@@ -682,39 +751,31 @@ def main():
     say("view half m: w=%.4f h=%.4f" % (half_w, half_h))
     say("opening X %.4f..%.4f Z %.4f..%.4f" % (inner[0], inner[1], inner[2], inner[3]))
 
-    # Gentle pane. It tucks behind the opening, and the rim bends out to meet it.
-    curve_r = 0.95
-    overlap = 0.005
-    glass_bounds = (inner[0] - overlap, inner[1] + overlap, inner[2] - overlap, inner[3] + overlap)
-    cz = (glass_bounds[2] + glass_bounds[3]) * 0.5
-    edge_dz = inner[3] - cz
-    edge_sag = curve_r - math.sqrt(max(curve_r * curve_r - edge_dz * edge_dz, 0.0))
-    y_edge = 0.112
-    y_glass = y_edge + edge_sag
-    say("glass curve radius %.3f  edge sag %.4f  center Y %.4f" % (curve_r, edge_sag, y_glass))
+    # Glass stays on this sphere. The shell is a slice of the same sphere.
+    curve_r = 0.30
+    y_glass = 0.158
+    glass_bounds = (inner[0] - 0.012, inner[1] + 0.012, inner[2] - 0.030, inner[3] + 0.028)
+    say("glass curve radius %.3f  center Y %.4f" % (curve_r, y_glass))
 
-    ring = build_ring(y_near, depth, outer, inner)
-    warp_ring_to_glass(ring, inner, y_near, depth, glass_bounds, curve_r, y_glass)
+    tuck = 0.0025
+    hole = (
+        glass_bounds[0] + tuck,
+        glass_bounds[1] - tuck,
+        glass_bounds[2] + tuck,
+        glass_bounds[3] - tuck,
+    )
+    ring = build_sphere_shell(hole, 0.012, curve_r, y_glass, band=0.055, thickness=0.007, proud=0.0008)
     assign_tiled_uv(ring, 0.018)
-    brow_obj = build_brow(inner, glass_bounds, curve_r, y_glass)
 
     glass = build_pane("VisorGlass", glass_bounds, 0.014, y_glass, curve_r, 0.0)
-    hinge = mathutils.Vector((0.0, y_edge - 0.001, inner[3] + 0.001))
-    shade = build_shade(glass_bounds, 0.014, y_glass, curve_r, hinge)
+    shade = build_shade(glass_bounds, 0.014, y_glass, curve_r, 0.008)
     crack_l = duplicate_shifted(glass, "CrackLight", 0.0014)
     crack_h = duplicate_shifted(glass, "CrackHeavy", 0.0024)
     crack_l.data.name = "CrackLight"
     crack_h.data.name = "CrackHeavy"
 
-    mat_ring, mat_brow, mat_glass, mat_shade, mat_light, mat_heavy = make_materials(imgs)
+    mat_ring, mat_glass, mat_shade, mat_light, mat_heavy = make_materials(imgs)
     give_material(ring, mat_ring)
-    give_material(brow_obj, mat_brow)
-    bpy.context.view_layer.objects.active = ring
-    ring.select_set(True)
-    brow_obj.select_set(True)
-    with bpy.context.temp_override(object=ring, active_object=ring, selected_objects=[ring, brow_obj], selected_editable_objects=[ring, brow_obj]):
-        bpy.ops.object.join()
-    ring.select_set(False)
     give_material(glass, mat_glass)
     give_material(shade, mat_shade)
     give_material(crack_l, mat_light)
@@ -723,6 +784,20 @@ def main():
         crack["hidden_by_default"] = 1
         crack.hide_render = True
         crack.hide_set(True)
+
+    deps = bpy.context.evaluated_depsgraph_get()
+    tv = math.tan(math.radians(37.5))
+    th = tv * (1600.0 / 900.0)
+    misses = 0
+    for iz in range(-8, 9):
+        for ix in range(-12, 13):
+            direction = mathutils.Vector(((ix / 8.0) * th * 0.98, 1.0, (iz / 8.0) * tv * 0.98))
+            hit, _loc, _n, _i, _obj, _m = scene.ray_cast(deps, mathutils.Vector((0, 0, 0)), direction, distance=0.5)
+            if not hit:
+                misses += 1
+                if misses <= 8:
+                    say("miss ray ix %d iz %d" % (ix, iz))
+    say("view rays miss %d" % misses)
 
     # A check point: the bottom of the shade, stowed, should sit above the view.
     shade_world = [shade.matrix_world @ v.co for v in shade.data.vertices]
@@ -770,10 +845,13 @@ def main():
     render_to(scene, os.path.join(RAW, "helmet_preview_clip.png"))
 
     aim_camera(cam, (0.0, 0.0, 0.0), 0.0)
-    shade.rotation_euler = (math.radians(-170.0), 0.0, 0.0)
-    glass.hide_render = True
+    shade.rotation_euler = (-float(shade["slide_down"]), 0.0, 0.0)
     render_to(scene, os.path.join(RAW, "helmet_preview_shade.png"))
-    glass.hide_render = False
+    cam.location = (0.55, 0.04, 0.02)
+    look = mathutils.Vector((0.0, 0.12, 0.02)) - cam.location
+    cam.rotation_mode = "QUATERNION"
+    cam.rotation_quaternion = look.to_track_quat("-Z", "Z")
+    render_to(scene, os.path.join(RAW, "helmet_preview_side.png"))
     shade.rotation_euler = (0.0, 0.0, 0.0)
 
     glass.hide_render = True
