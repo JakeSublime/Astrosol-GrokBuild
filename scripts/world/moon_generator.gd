@@ -24,22 +24,32 @@ const BEDROCK := 15 # MaterialDB.ID_BEDROCK
 ## set_world_seed clears it so the next world generates again.
 static var shutting_down := false
 
-## Play band and skipped blocks. Workers read this copy. They do not touch the scene tree.
-## VoxelTerrain only requests a box. There is no API to cancel that request, so a block
-## outside the horizontal radius, or farther than that radius above or below the viewer,
-## is remembered here and left as air.
-## A pool task fills it once the center enters. Several fills may run at once. The frame
-## pastes one finished buffer when a task has left one ready, and does not wait on the others.
-## The far ground is a separate surface mesh from sample_surface_column. It is not
-## VoxelLodTerrain's octree, and it does not change this live reach.
+## Viewer copy and the waiting list. Workers read these. They do not touch the scene tree.
+## The frame publishes the viewer and the shelter amount, and later pastes one finished block.
+## It does not walk chunks, rank the list, or sample terrain.
+## Chebyshev steps from the player's chunk. Past 16 chunks a block is not generated and its air is not saved.
+## On the surface the next block is the closest stored chunk step, then surface, then a hole floor, then sky.
+## Once shelter_amount is at least 1, the only blocks are those inside a 112 m sphere around the body.
 static var _view_mutex := Mutex.new()
 static var _view_center := Vector3.ZERO
 static var _view_radius := 0.0
 static var _view_sphere_set := false
-## Key is Vector4i(origin.x, origin.y, origin.z, lod). Value is the block size on X.
-## One entry per key. _inflight is a key whose noise fill is already running.
+## Latest shelter_amount. 1 means exposure has reached underground_c. Workers read this float.
+static var _shelter_amount := 0.0
+## Key is Vector4i(origin.x, origin.y, origin.z, lod).
+## Value stores block size, the block's chunk coordinates, and its band.
+## The band is fixed when the block joins. A chunk cross does not clear it.
+## _inflight is a key whose noise fill is already running.
+## _hole_keys marks a block a worker asked for because an opening continued through the floor.
 static var _skipped := {}
 static var _inflight := {}
+static var _hole_keys := {}
+## Bumps when the waiting list or the reach token changes. An idle scan does not queue more tasks.
+static var _list_serial := 0
+static var _idle_serial := -1
+static var _reach_token := ""
+## Blocks one worker already chose from stored steps. Fill threads take one. No crater walk.
+static var _handoff: Array = []
 ## Buffers a pool task has finished. The frame pastes one when one is already waiting.
 static var _paste_mutex := Mutex.new()
 static var _pending_pastes: Array = []
@@ -48,25 +58,39 @@ static var _epoch := 0
 ## The frame may paste one buffer while these are still running.
 static var _task_mutex := Mutex.new()
 static var _outstanding := 0
-## Lod-0 block origins stored this run. The surface sample reads these columns only.
-## Workers never touch SQLite. The set is the in-memory map, not the scene tree.
-static var _column_mutex := Mutex.new()
-static var _generated_columns := {}
-## Ids of threads inside a voxel fill. A LOD sample inlined onto one of those
-## threads must not take the cache lock or this column lock.
-static var _reenter_mutex := Mutex.new()
-static var _reenter_depth := {}
-static var _main_thread_id := 0
-static var _have_main_thread := false
-const _COLUMN_BLOCK := 16
+## One worker reserves the next few. Static so quit can tear the generator down
+## while a fill thread is still leaving this lock. Not held across a column sample.
+static var _rank_mutex := Mutex.new()
+static var _claim_busy := false
+## Column cache. Static for the same reason: a voxel thread must be able to leave lock().
+static var _land_mutex := Mutex.new()
+## Cave definitions for this run. Cleared with the column cache. Not held across a column sample.
+static var _cave_mutex := Mutex.new()
 
-const _TAKE_SKIP := 0
-const _TAKE_FILL := 1
-const _TAKE_WAIT := 2
 ## How many skipped-block fills may run on the pool together.
 const _MAX_CONCURRENT_FILLS := 4
 ## Extra voxels above column depth, hill amplitude, and the tallest raised crater rim. That high is sky, so the fill writes air.
 const _HILL_SKY_MARGIN := 2.0
+## Chunk edge. Past this many Chebyshev steps the block is not generated.
+const _CHUNK_M := 16
+const _COLUMN_REACH := 16
+## Center chunk and one chunk each way, corners included.
+const _NEAR_STEP := 1
+## 3 by 3 depth, and the underground sphere around the body. Seven chunks of 16 m.
+const _BODY_REACH_M := 112.0
+const _BAND_SURFACE := 0
+const _BAND_HOLE := 1
+const _BAND_SKY := 2
+## Under the surface, inside 112 m, and not the surface block. Filled only in the 3 by 3.
+const _BAND_DEPTH := 3
+## Joined on the gameplay thread. A worker assigns a real band with one column sample.
+const _BAND_UNKNOWN := -1
+## One sample already showed this block is not surface, hole, depth, or sky.
+const _BAND_NONE := -2
+## How many stored winners one worker reserves. Each fill thread takes one.
+const _CLAIM_FEW := 4
+## Column depth + hill amplitude + tallest rim + margin. Published from the balance copy.
+static var _sky_cap_y := 161.0
 ## Cell hashes. Same _hash2(cell + salt, cell - salt) pattern as crater tiers.
 const _ICE_SALT := 101
 const _TUNNEL_SALT := 4001
@@ -87,6 +111,18 @@ const _POCKET_THRESHOLD := 0.82
 const _SessionCache := preload("res://scripts/world/session_cache.gd")
 
 var _cache = null
+## One column's surface and ice flag. A fill reuses the column a band sample already walked.
+var _land_cache := {}
+## Tunnel, ravine, and cavern definitions. Key is Vector3i(kind, cell_x, cell_z).
+var _cave_defs := {}
+## Ore rules copied once from the curves. The voxel loop does not build a fresh lookup.
+var _ore_count := 0
+var _ore_ids := PackedInt32Array()
+var _ore_mins := PackedInt32Array()
+var _ore_maxs := PackedInt32Array()
+var _ore_salts := PackedInt32Array()
+var _ore_spans := PackedInt32Array()
+var _ore_points: Array = []
 var _column_depth := 150
 var _bedrock_thickness := 6
 var _regolith_depth := 3
@@ -142,6 +178,12 @@ func set_world_seed(world_seed: int) -> void:
 	_remember_main_thread()
 	shutting_down = false
 	_clear_view_state()
+	_land_mutex.lock()
+	_land_cache.clear()
+	_land_mutex.unlock()
+	_cave_mutex.lock()
+	_cave_defs.clear()
+	_cave_mutex.unlock()
 	_world_seed = world_seed
 	var cache := _SessionCache.new()
 	if cache.open_session(world_seed):
@@ -168,59 +210,99 @@ func _generate_block_work(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, l
 	if _restore_cached(out_buffer, origin_in_voxels, lod):
 		return
 	var block_size := out_buffer.get_size().x
+	if block_size <= 0:
+		return
+	# Above the cap, and below the world, the engine keeps the air it handed us.
+	# That air is not written into the session map.
+	if _outside_column(origin_in_voxels, block_size, lod):
+		return
+	# The runner also calls this on the gameplay thread when its own pool is busy.
+	# Put the block back with its chunk coordinates and do not sample.
+	# Do not walk the waiting list and do not add_task: a busy pool would fill on this caller.
+	if _on_main_thread():
+		_defer_unsampled(origin_in_voxels, lod, block_size)
+		return
+	if shutting_down:
+		return
+	# The viewer handed this thread one block. A kept block is written here.
+	# An unfinished block is remembered and left as the empty buffer the engine keeps.
+	# Do not add_task: a busy pool would fill on this caller.
 	var key := _block_key(origin_in_voxels, lod)
-	var take := _take_block(origin_in_voxels, lod, block_size)
-	if take == _TAKE_SKIP:
-		# Buffer stays at the air the engine handed us. No mesh, no collision,
-		# and that air is not written into the session map.
+	var took_paste := _drop_paste_for_key(key)
+	if not took_paste and _key_inflight(key):
 		return
-	if take == _TAKE_WAIT:
-		# Another task already owns this key. Copy the cache if it landed.
-		# Otherwise leave the air. Do not block this voxel thread.
-		_restore_cached(out_buffer, origin_in_voxels, lod)
+	if not took_paste and not _try_claim(key):
 		return
+	var result := _fill_block(out_buffer, origin_in_voxels, lod)
 	if shutting_down:
-		_release_inflight(key)
+		_clear_inflight(key)
 		return
-	_fill_block(out_buffer, origin_in_voxels, lod)
-	if shutting_down:
-		_release_inflight(key)
+	if str(result.get("status", "")) == "abort":
+		_publish_unfinished(key, _make_record(block_size, origin_in_voxels, lod, _BAND_UNKNOWN, _is_hole(key)))
 		return
-	_keep_block(origin_in_voxels, lod, out_buffer)
-	_release_inflight(key)
+	if str(result.get("status", "")) == "unfinished":
+		var unfinished: Variant = result.get("record", {})
+		if unfinished is Dictionary:
+			_publish_unfinished(key, unfinished)
+		else:
+			_clear_inflight(key)
+		return
+	if str(result.get("status", "")) == "skip":
+		_forget_skipped(key)
+		_clear_inflight(key)
+		return
+	var raw_bytes: Variant = result.get("bytes", PackedByteArray())
+	if raw_bytes is PackedByteArray and _cache != null:
+		_cache.store_type_bytes(origin_in_voxels, lod, raw_bytes)
+	_forget_skipped(key)
+	_clear_inflight(key)
 
 
-## Stores the viewer copy workers read. Does not touch the scene tree.
+## Stores the viewer copy workers read. Does not touch the scene tree or sample terrain.
 static func set_view_sphere(center: Vector3, radius: float) -> void:
 	_view_mutex.lock()
 	_view_center = center
 	_view_radius = radius
 	_view_sphere_set = true
+	_touch_reach_locked()
 	_view_mutex.unlock()
 
 
-## True when the block center (origin + half the block size on each axis) is inside the
-## horizontal view radius and within that same radius above or below the viewer.
+## Stores the latest shelter amount for workers. Does not sample temperature or touch the tree.
+## shelter_amount >= 1 means fully underground.
+static func set_shelter_amount(amount: float) -> void:
+	_view_mutex.lock()
+	_shelter_amount = amount
+	_touch_reach_locked()
+	_view_mutex.unlock()
+
+
+## Cheap geometry for one block. No noise and no walk of the chunk square.
 ## Until set_view_sphere has been called at least once, returns true so setup requests are not left as air.
+## On the surface this is the 16-chunk square under the sky cap. Underground it is the 112 m sphere.
 static func block_in_view_sphere(origin: Vector3i, block_size: int) -> bool:
-	# One play test for the live sphere. The far surface mesh does not use this path.
 	_view_mutex.lock()
 	var ready := _view_sphere_set
 	var center := _view_center
-	var radius := _view_radius
+	var shelter := _shelter_amount
 	_view_mutex.unlock()
 	if not ready:
 		return true
-	return _block_within(origin, block_size, center, radius)
+	return _geometry_allows(origin, block_size, 0, center, shelter)
 
 
-## Main thread. Queues up to max_count skipped blocks whose centers are now inside the view radius.
-## Each block is filled on WorkerThreadPool. A running fill or paste does not refuse the next.
-## This does not run noise and does not paste.
+## Main thread. Hands the waiting list to the pool. Does not walk keys, rank, sample, or paste.
+## add_task is only called from this gameplay thread, with normal priority.
+## If this thread is already a pool task, or the pool has no free slot, the blocks stay on the list.
 static func schedule_entered_blocks(terrain: VoxelTerrain, max_count: int) -> void:
+	if not _on_main_thread():
+		return
+	# A task id here means add_task would run the fill on this caller and block quit.
+	if WorkerThreadPool.get_caller_task_id() != -1:
+		return
 	if shutting_down or max_count <= 0 or terrain == null or not is_instance_valid(terrain):
 		return
-	if not _has_skipped():
+	if not _work_pending():
 		return
 	if not terrain.has_method(&"get_generator"):
 		return
@@ -234,76 +316,126 @@ static func schedule_entered_blocks(terrain: VoxelTerrain, max_count: int) -> vo
 	if room <= 0:
 		return
 	var epoch := _epoch_now()
-	var claimed := _claim_entered(room)
-	for entry in claimed:
-		if shutting_down or epoch != _epoch_now() or not block_in_view_sphere(entry["origin"], int(entry["block_size"])):
-			if epoch == _epoch_now() and not shutting_down:
-				_restore_skipped(entry)
-			continue
+	var instance_id := moon.get_instance_id()
+	# Static callable. A freed generator is not entered, and a busy pool cannot run this on the caller.
+	var task := Callable(moon.get_script(), &"_fill_task")
+	for _slot in room:
+		if shutting_down or _fill_room() <= 0:
+			return
 		_note_fill_started()
-		WorkerThreadPool.add_task(
-			Callable(moon, &"_fill_skipped_on_worker").bind(
-				entry["origin"],
-				int(entry["lod"]),
-				int(entry["block_size"]),
-				entry["key"],
-				epoch
-			),
-			false,
-			"Moon block fill"
-		)
+		WorkerThreadPool.add_task(task.bind(instance_id, epoch), false, "Moon block fill")
 
 
-## Pool thread. Same fill as a voxel request. Does not paste, does not touch the terrain node,
-## and does not wait on the frame. The frame later pastes the copied bytes.
-func _fill_skipped_on_worker(origin: Vector3i, lod: int, block_size: int, key: Vector4i, epoch: int) -> void:
-	# add_task runs this on the gameplay thread when the pool is busy. A full
-	# block fill must not happen there, and this thread must not wait on LOD.
-	if _runs_on_main_thread():
-		if epoch == _epoch_now() and not shutting_down:
-			_restore_skipped({"key": key, "block_size": block_size})
+## Pool entry. Does not touch the generator when quit has started or the instance is gone.
+static func _fill_task(instance_id: int, epoch: int) -> void:
+	if shutting_down:
 		_note_fill_done()
 		return
-	_enter_fill()
-	_run_skipped_fill(origin, lod, block_size, key, epoch)
-	_leave_fill()
+	var moon = instance_from_id(instance_id)
+	if moon == null or not (moon is Object) or not is_instance_valid(moon) or shutting_down:
+		_note_fill_done()
+		return
+	(moon as Object).call(&"_fill_skipped_on_worker", epoch)
+
+
+## Pool thread. Fills one block a worker already chose from stored chunk steps.
+## Does not paste, does not touch the terrain node, and does not wait on the frame.
+## If this task is running on the gameplay thread, it puts nothing up for a sample.
+func _fill_skipped_on_worker(epoch: int) -> void:
+	# Ran on the caller because the pool was busy, or quit already started. The block stays listed.
+	if shutting_down or _on_main_thread():
+		_note_fill_done()
+		return
+	var claimed := _take_one()
+	if claimed.is_empty():
+		_note_fill_done()
+		return
+	# A new world already dropped this block. Do not put it back and do not sample.
+	if epoch != _epoch_now() or shutting_down:
+		_release_inflight(claimed["key"])
+		_note_fill_done()
+		return
+	if _on_main_thread() or str(claimed.get("token", "")) != _current_token():
+		_restore_skipped(claimed)
+		_note_fill_done()
+		return
+	_run_skipped_fill(
+		claimed["origin"],
+		int(claimed["lod"]),
+		int(claimed["block_size"]),
+		claimed["key"],
+		epoch,
+		claimed["record"]
+	)
 	_note_fill_done()
 
 
-func _run_skipped_fill(origin: Vector3i, lod: int, block_size: int, key: Vector4i, epoch: int) -> void:
+func _run_skipped_fill(origin: Vector3i, lod: int, block_size: int, key: Vector4i, epoch: int, record: Dictionary) -> void:
+	var packed := {"key": key, "block_size": block_size, "record": record}
+	if _on_main_thread():
+		_restore_skipped(packed)
+		return
 	if epoch != _epoch_now():
 		return
 	if shutting_down or block_size <= 0:
 		_release_inflight(key)
 		return
 	if not block_in_view_sphere(origin, block_size):
-		_restore_skipped({"key": key, "block_size": block_size})
+		_restore_skipped(packed)
 		return
-	var buffer := VoxelBuffer.new()
-	buffer.create(block_size, block_size, block_size)
-	if not _restore_cached(buffer, origin, lod):
-		if shutting_down or epoch != _epoch_now():
-			if epoch == _epoch_now():
-				_release_inflight(key)
-			return
-		_fill_block(buffer, origin, lod)
+	var saved := PackedByteArray()
+	if _cache != null:
+		saved = _cache.peek_type_bytes(origin, lod)
+	if not saved.is_empty():
 		if shutting_down or epoch != _epoch_now():
 			if epoch == _epoch_now():
 				_release_inflight(key)
 			return
 		if not block_in_view_sphere(origin, block_size):
-			_restore_skipped({"key": key, "block_size": block_size})
+			_restore_skipped(packed)
 			return
-		_keep_block(origin, lod, buffer)
+		_enqueue_paste(origin, block_size, key, saved, epoch, record)
+		return
+	var buffer := VoxelBuffer.new()
+	buffer.create(block_size, block_size, block_size)
+	if shutting_down or epoch != _epoch_now() or _on_main_thread():
+		if epoch == _epoch_now():
+			if _on_main_thread():
+				_restore_skipped(packed)
+			else:
+				_release_inflight(key)
+		return
+	var result := _fill_block(buffer, origin, lod)
 	if shutting_down or epoch != _epoch_now():
 		if epoch == _epoch_now():
 			_release_inflight(key)
 		return
-	var bytes := buffer.get_channel_as_byte_array(VoxelBuffer.CHANNEL_TYPE)
-	_enqueue_paste(origin, block_size, key, bytes, epoch)
+	if _on_main_thread() or str(result.get("status", "")) == "abort":
+		_restore_skipped(packed)
+		return
+	if str(result.get("status", "")) == "unfinished":
+		var unfinished: Variant = result.get("record", {})
+		if unfinished is Dictionary:
+			_publish_unfinished(key, unfinished)
+		else:
+			_release_inflight(key)
+		return
+	if str(result.get("status", "")) == "skip":
+		_forget_skipped(key)
+		_release_inflight(key)
+		return
+	if not block_in_view_sphere(origin, block_size):
+		_restore_skipped(packed)
+		return
+	var raw_bytes: Variant = result.get("bytes", PackedByteArray())
+	if not (raw_bytes is PackedByteArray):
+		_restore_skipped(packed)
+		return
+	# Bytes stay off the session map until the frame pastes them onto the placeholder.
+	_enqueue_paste(origin, block_size, key, raw_bytes, epoch, record)
 
 
-func _enqueue_paste(origin: Vector3i, block_size: int, key: Vector4i, bytes: PackedByteArray, epoch: int) -> void:
+func _enqueue_paste(origin: Vector3i, block_size: int, key: Vector4i, bytes: PackedByteArray, epoch: int, record: Dictionary) -> void:
 	if epoch != _epoch_now() or shutting_down:
 		if epoch == _epoch_now():
 			_release_inflight(key)
@@ -315,6 +447,7 @@ func _enqueue_paste(origin: Vector3i, block_size: int, key: Vector4i, bytes: Pac
 		"key": key,
 		"bytes": bytes,
 		"epoch": epoch,
+		"record": record,
 	})
 	_paste_mutex.unlock()
 
@@ -352,6 +485,19 @@ static func _note_fill_done() -> void:
 	_task_mutex.unlock()
 
 
+## Quit only. Workers are already returning. This does not run during play.
+## A delay here re-enters the engine while the tree is leaving, so this only spins.
+static func wait_for_fills() -> void:
+	var spins := 0
+	while spins < 2000000:
+		_task_mutex.lock()
+		var left := _outstanding
+		_task_mutex.unlock()
+		if left <= 0:
+			return
+		spins += 1
+
+
 static func _pop_pending_paste() -> Dictionary:
 	_paste_mutex.lock()
 	var job := {}
@@ -385,6 +531,8 @@ static func _commit_paste(terrain: VoxelTerrain, job: Dictionary) -> void:
 		return
 	var buffer: Variant = _buffer_from_bytes(block_size, raw_bytes)
 	if buffer is VoxelBuffer and _paste_type_channel(terrain, origin, buffer as VoxelBuffer):
+		_store_pasted_bytes(terrain, origin, int(key.w), raw_bytes)
+		_forget_skipped(key)
 		_release_inflight(key)
 		return
 	if shutting_down or epoch != _epoch_now():
@@ -437,13 +585,6 @@ static func _drop_pending_pastes(release_inflight: bool) -> void:
 			_release_inflight(job["key"])
 
 
-static func _has_skipped() -> bool:
-	_view_mutex.lock()
-	var any := not _skipped.is_empty()
-	_view_mutex.unlock()
-	return any
-
-
 static func _epoch_now() -> int:
 	_view_mutex.lock()
 	var epoch := _epoch
@@ -451,53 +592,96 @@ static func _epoch_now() -> int:
 	return epoch
 
 
-func _fill_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> void:
+## status is "store", "unfinished", "skip", or "abort".
+## "store" carries the type-channel bytes already applied to out_buffer.
+## "unfinished" carries the remembered record and does not write voxels.
+func _fill_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> Dictionary:
+	if shutting_down or _on_main_thread():
+		return {"status": "abort"}
 	var step := 1 << lod
 	var size := out_buffer.get_size()
-	var channel := VoxelBuffer.CHANNEL_TYPE
 	var bottom := origin_in_voxels.y
-	# Above every hill and raised crater rim the column can grow. No crater walk and no ore test.
-	if float(bottom) > float(_column_depth) + _hill_amplitude + float(_crater_rim_height_max) + _HILL_SKY_MARGIN:
-		out_buffer.fill(AIR, channel)
-		return
+	var bpp := _channel_bpp(out_buffer)
+	if bpp <= 0 or size.x <= 0 or size.y <= 0 or size.z <= 0:
+		return {"status": "abort"}
+	var voxel_count := size.x * size.y * size.z
+	# Above every hill and raised crater rim. Permanent air, not a placeholder.
+	if float(bottom) > _sky_cap_y:
+		var sky_bytes := _bytes_uniform(voxel_count, bpp, AIR)
+		if not _apply_type_bytes(out_buffer, sky_bytes):
+			return {"status": "abort"}
+		return {"status": "skip", "bytes": sky_bytes}
 	# The whole block sits in the flat bedrock floor. No ore test.
-	if size.y > 0 and bottom >= 0:
-		var top := bottom + (size.y - 1) * step
-		if top < _bedrock_thickness:
-			out_buffer.fill(BEDROCK, channel)
-			return
-	var count := size.x * size.z
-	var surfaces := PackedInt32Array()
-	surfaces.resize(count)
-	var ice_at := PackedByteArray()
-	ice_at.resize(count)
+	if bottom >= 0:
+		var top_voxel := bottom + (size.y - 1) * step
+		if top_voxel < _bedrock_thickness:
+			var rock_bytes := _bytes_uniform(voxel_count, bpp, BEDROCK)
+			if not _apply_type_bytes(out_buffer, rock_bytes):
+				return {"status": "abort"}
+			return {"status": "store", "bytes": rock_bytes}
+	var key := _block_key(origin_in_voxels, lod)
+	var hole := _is_hole(key)
+	var span := _world_span(size.x, lod)
+	var snap := _read_view()
+	var ready := bool(snap["ready"])
+	var center: Vector3 = snap["center"]
+	var shelter := float(snap["shelter"])
+	# Outside the underground sphere the block is unfinished. Band stays unknown so a later
+	# surface visit can classify it from columns. On the surface, columns decide.
+	if ready and not hole and shelter >= 1.0:
+		if _aabb_dist_sq(origin_in_voxels, span, center) > _BODY_REACH_M * _BODY_REACH_M:
+			return _unfinished_result(size.x, origin_in_voxels, lod, _BAND_UNKNOWN, false)
+	var columns := _load_block_columns(origin_in_voxels, size, step)
+	if not bool(columns.get("ok", false)):
+		return {"status": "abort"}
+	var surfaces: PackedInt32Array = columns["surfaces"]
+	var ice_at: PackedByteArray = columns["ice"]
+	var band := _terrain_band(bottom, span, surfaces)
+	if hole:
+		band = _BAND_HOLE
+	var kept := hole or not ready or shelter >= 1.0 or _band_is_kept(band, origin_in_voxels, span, center)
+	if not kept:
+		return _unfinished_result(size.x, origin_in_voxels, lod, band, false)
 	var any_solid := false
+	for surface in surfaces:
+		if int(surface) > bottom:
+			any_solid = true
+			break
+	# Air from the local surface up. No ore test and no cave test.
+	if not any_solid:
+		var air_bytes := _bytes_uniform(voxel_count, bpp, AIR)
+		if not _apply_type_bytes(out_buffer, air_bytes):
+			return {"status": "abort"}
+		return {"status": "store", "bytes": air_bytes}
+	if shutting_down:
+		return {"status": "abort"}
+	var y_top := bottom + (size.y - 1) * step
+	var block_caves := _gather_block_caves(origin_in_voxels, size, step, bottom, y_top)
+	if shutting_down:
+		return {"status": "abort"}
+	var bytes := _bytes_uniform(voxel_count, bpp, AIR)
+	var passed := PackedInt32Array()
+	passed.resize(maxi(_ore_count, 1))
+	var open := false
+	var bedrock_top := _bedrock_thickness
+	var sx := size.x
+	var sy := size.y
 	var index := 0
 	for z in size.z:
+		if shutting_down:
+			return {"status": "abort"}
 		var wz := origin_in_voxels.z + z * step
 		for x in size.x:
-			var wx := origin_in_voxels.x + x * step
-			var column := _column_land(wx, wz)
-			surfaces[index] = column.x
-			ice_at[index] = column.y
-			if column.x > bottom:
-				any_solid = true
-			index += 1
-	# Every column's first empty voxel is at or below this block. The block is air. No ore test.
-	if not any_solid:
-		out_buffer.fill(AIR, channel)
-		return
-	var bedrock_top := _bedrock_thickness
-	var cave_cache := {}
-	index = 0
-	for z in size.z:
-		var wz := origin_in_voxels.z + z * step
-		for x in size.x:
+			if shutting_down:
+				return {"status": "abort"}
 			var wx := origin_in_voxels.x + x * step
 			var surface := int(surfaces[index])
 			var ice_top := ice_at[index] != 0
 			index += 1
-			var caves := _caves_near(wx, wz, surface, cave_cache)
+			var caves := _caves_for_column(block_caves, wx, wz, surface, bottom, y_top)
+			if shutting_down:
+				return {"status": "abort"}
+			var column_base := sy * (x + sx * z)
 			for y in size.y:
 				var wy := origin_in_voxels.y + y * step
 				var id := AIR
@@ -505,10 +689,142 @@ func _fill_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) 
 				if wy >= 0 and wy < bedrock_top:
 					id = BEDROCK
 				elif wy >= bedrock_top and wy < surface:
-					id = _solid_id(wx, wy, wz, surface, ice_top)
+					id = _solid_id(wx, wy, wz, surface, ice_top, passed)
 					if id != BEDROCK and _voxel_in_cave(caves, wx, wy, wz):
 						id = AIR
-				out_buffer.set_voxel(id, x, y, z, channel)
+				if id != AIR:
+					_write_type(bytes, (column_base + y) * bpp, bpp, id)
+				if y == 0 and id == AIR and origin_in_voxels.y < surface:
+					open = true
+	if shutting_down:
+		return {"status": "abort"}
+	if not _apply_type_bytes(out_buffer, bytes):
+		return {"status": "abort"}
+	_queue_open_floors(origin_in_voxels, lod, size.x, step, open)
+	return {"status": "store", "bytes": bytes}
+
+
+func _unfinished_result(block_size: int, origin: Vector3i, lod: int, band: int, hole: bool) -> Dictionary:
+	return {
+		"status": "unfinished",
+		"record": _make_record(block_size, origin, lod, band, hole),
+	}
+
+
+func _terrain_band(bottom: int, span: int, surfaces: PackedInt32Array) -> int:
+	var top := bottom + span
+	var any_surface := false
+	var all_sky := true
+	var within := false
+	var reach := int(_BODY_REACH_M)
+	for surface_value in surfaces:
+		var surface := int(surface_value)
+		var ground := surface - 1
+		if bottom <= ground and ground < top:
+			any_surface = true
+		if bottom < surface or float(bottom) > _sky_cap_y:
+			all_sky = false
+		if bottom < surface and top > surface - reach:
+			within = true
+	if any_surface:
+		return _BAND_SURFACE
+	if all_sky:
+		return _BAND_SKY
+	if within:
+		return _BAND_DEPTH
+	return _BAND_NONE
+
+
+func _band_is_kept(band: int, origin: Vector3i, span: int, center: Vector3) -> bool:
+	if band == _BAND_SURFACE or band == _BAND_SKY or band == _BAND_HOLE:
+		return true
+	if band == _BAND_DEPTH and _chunk_step(origin, span, center) <= _NEAR_STEP:
+		return true
+	return false
+
+
+static func _is_hole(key: Vector4i) -> bool:
+	_view_mutex.lock()
+	var hole := _hole_keys.has(key)
+	_view_mutex.unlock()
+	return hole
+
+
+func _channel_bpp(buffer: VoxelBuffer) -> int:
+	var depth := buffer.get_channel_depth(VoxelBuffer.CHANNEL_TYPE)
+	if depth == VoxelBuffer.DEPTH_8_BIT:
+		return 1
+	if depth == VoxelBuffer.DEPTH_16_BIT:
+		return 2
+	if depth == VoxelBuffer.DEPTH_32_BIT:
+		return 4
+	if depth == VoxelBuffer.DEPTH_64_BIT:
+		return 8
+	return 0
+
+
+func _bytes_uniform(count: int, bpp: int, id: int) -> PackedByteArray:
+	var bytes := PackedByteArray()
+	if count <= 0 or bpp <= 0:
+		return bytes
+	bytes.resize(count * bpp)
+	if id == AIR:
+		return bytes
+	for i in count:
+		_write_type(bytes, i * bpp, bpp, id)
+	return bytes
+
+
+func _write_type(bytes: PackedByteArray, offset: int, bpp: int, id: int) -> void:
+	if bpp == 1:
+		bytes[offset] = id
+	elif bpp == 2:
+		bytes.encode_u16(offset, id)
+	elif bpp == 4:
+		bytes.encode_u32(offset, id)
+	else:
+		bytes.encode_u64(offset, id)
+
+
+func _apply_type_bytes(buffer: VoxelBuffer, bytes: PackedByteArray) -> bool:
+	var size := buffer.get_size()
+	var count := size.x * size.y * size.z
+	if count <= 0 or bytes.size() != count * _channel_bpp(buffer):
+		return false
+	buffer.set_channel_from_byte_array(VoxelBuffer.CHANNEL_TYPE, bytes)
+	return true
+
+
+## An opening through the bottom of this block asks for the block directly below.
+## A closed floor, and air at or above the walkable surface, do not pull the column down.
+func _queue_open_floors(origin: Vector3i, lod: int, block_size: int, step: int, open: bool) -> void:
+	if not open:
+		return
+	var span := block_size * step
+	if span <= 0:
+		return
+	var below := Vector3i(origin.x, origin.y - span, origin.z)
+	if below.y + span <= 0:
+		return
+	var key := _block_key(below, lod)
+	# The fill already walked these columns. The block below is a hole floor. No second crater walk.
+	var record := _make_record(block_size, below, lod, _BAND_HOLE, true)
+	_view_mutex.lock()
+	var was_hole := _hole_keys.has(key)
+	_hole_keys[key] = true
+	if not _inflight.has(key):
+		if _skipped.has(key) and _skipped[key] is Dictionary:
+			var existing: Dictionary = _skipped[key]
+			var band := int(existing["band"])
+			if band != _BAND_SURFACE:
+				existing["band"] = _BAND_HOLE
+			existing["hole"] = true
+			_skipped[key] = existing
+		else:
+			_skipped[key] = record
+		if not was_hole:
+			_list_serial += 1
+	_view_mutex.unlock()
 
 
 static func _paste_type_channel(terrain: VoxelTerrain, origin: Vector3i, buffer: VoxelBuffer) -> bool:
@@ -551,9 +867,15 @@ static func _clear_view_state() -> void:
 	_view_center = Vector3.ZERO
 	_view_radius = 0.0
 	_view_sphere_set = false
+	_shelter_amount = 0.0
 	_epoch += 1
 	_skipped.clear()
 	_inflight.clear()
+	_hole_keys.clear()
+	_handoff.clear()
+	_list_serial += 1
+	_idle_serial = -1
+	_reach_token = ""
 	_view_mutex.unlock()
 	_drop_pending_pastes(false)
 	_clear_generated_columns()
@@ -563,61 +885,71 @@ static func _block_key(origin: Vector3i, lod: int) -> Vector4i:
 	return Vector4i(origin.x, origin.y, origin.z, lod)
 
 
-static func _block_within(origin: Vector3i, block_size: int, center: Vector3, radius: float) -> bool:
-	var half := float(block_size) * 0.5
-	var block_center := Vector3(origin) + Vector3(half, half, half)
-	var dx := block_center.x - center.x
-	var dz := block_center.z - center.z
-	if dx * dx + dz * dz > radius * radius:
-		return false
-	var dy := block_center.y - center.y
-	return absf(dy) <= radius
+static func _on_main_thread() -> bool:
+	return OS.get_thread_caller_id() == OS.get_main_thread_id()
 
 
-## Caller holds no lock. SKIP leaves the key in _skipped. FILL owns _inflight for this key.
-static func _take_block(origin: Vector3i, lod: int, block_size: int) -> int:
+static func _view_is_ready() -> bool:
+	_view_mutex.lock()
+	var ready := _view_sphere_set
+	_view_mutex.unlock()
+	return ready
+
+
+static func _work_pending() -> bool:
+	_view_mutex.lock()
+	var pending := (not _skipped.is_empty() or not _handoff.is_empty()) and (_idle_serial != _list_serial or not _handoff.is_empty())
+	_view_mutex.unlock()
+	return pending
+
+
+## Caller holds _view_mutex. Wakes a scan when the chunk or the underground sphere moves.
+## Stored bands and chunk coordinates stay. This does not walk columns or the waiting list.
+static func _touch_reach_locked() -> void:
+	var token := _reach_token_of(_view_center, _shelter_amount)
+	if token == _reach_token:
+		return
+	_reach_token = token
+	_list_serial += 1
+
+
+static func _reach_token_of(center: Vector3, shelter: float) -> String:
+	if shelter >= 1.0:
+		return "u:%s:%s:%s" % [floori(center.x), floori(center.y), floori(center.z)]
+	var cx := _floor_div(floori(center.x), _CHUNK_M)
+	var cz := _floor_div(floori(center.z), _CHUNK_M)
+	return "s:%s:%s" % [cx, cz]
+
+
+static func _defer_unsampled(origin: Vector3i, lod: int, block_size: int) -> void:
 	var key := _block_key(origin, lod)
+	_view_mutex.lock()
+	if not _inflight.has(key) and not _skipped.has(key):
+		var hole := _hole_keys.has(key)
+		var band := _BAND_UNKNOWN
+		if hole:
+			band = _BAND_HOLE
+		_skipped[key] = _make_record(block_size, origin, lod, band, hole)
+		_list_serial += 1
+	_view_mutex.unlock()
+
+
+static func _try_claim(key: Vector4i) -> bool:
 	_view_mutex.lock()
 	if _inflight.has(key):
 		_view_mutex.unlock()
-		return _TAKE_WAIT
-	if _view_sphere_set and not _block_within(origin, block_size, _view_center, _view_radius):
-		_skipped[key] = block_size
-		_view_mutex.unlock()
-		return _TAKE_SKIP
+		return false
 	_skipped.erase(key)
 	_inflight[key] = true
 	_view_mutex.unlock()
-	return _TAKE_FILL
+	return true
 
 
-static func _claim_entered(max_count: int) -> Array:
-	var claimed: Array = []
+static func _key_inflight(key: Vector4i) -> bool:
 	_view_mutex.lock()
-	if _view_sphere_set:
-		var center := _view_center
-		var radius := _view_radius
-		for key in _skipped.keys():
-			if claimed.size() >= max_count:
-				break
-			if _inflight.has(key):
-				continue
-			var packed: Vector4i = key
-			var origin := Vector3i(packed.x, packed.y, packed.z)
-			var block_size := int(_skipped[key])
-			if not _block_within(origin, block_size, center, radius):
-				continue
-			var lod := int(packed.w)
-			_skipped.erase(key)
-			_inflight[key] = true
-			claimed.append({
-				"key": key,
-				"origin": origin,
-				"lod": lod,
-				"block_size": block_size,
-			})
+	var busy := _inflight.has(key)
 	_view_mutex.unlock()
-	return claimed
+	return busy
 
 
 static func _restore_skipped(entry: Dictionary) -> void:
@@ -625,25 +957,507 @@ static func _restore_skipped(entry: Dictionary) -> void:
 	_view_mutex.lock()
 	_inflight.erase(key)
 	if not _skipped.has(key):
-		_skipped[key] = int(entry["block_size"])
+		var record: Variant = entry.get("record", null)
+		if record is Dictionary:
+			var copy: Dictionary = (record as Dictionary).duplicate()
+			if _hole_keys.has(key) or bool(copy.get("hole", false)):
+				copy["hole"] = true
+				_hole_keys[key] = true
+				if int(copy.get("band", _BAND_UNKNOWN)) != _BAND_SURFACE:
+					copy["band"] = _BAND_HOLE
+			_skipped[key] = copy
+		else:
+			var origin := Vector3i(key.x, key.y, key.z)
+			var hole := _hole_keys.has(key)
+			var band := _BAND_UNKNOWN
+			if hole:
+				band = _BAND_HOLE
+			_skipped[key] = _make_record(int(entry["block_size"]), origin, int(key.w), band, hole)
+		_list_serial += 1
 	_view_mutex.unlock()
 
 
 static func _forget_skipped(key: Vector4i) -> void:
 	_view_mutex.lock()
 	_skipped.erase(key)
+	_hole_keys.erase(key)
 	_view_mutex.unlock()
 
 
 static func _release_inflight(key: Vector4i) -> void:
 	_view_mutex.lock()
 	_inflight.erase(key)
+	_hole_keys.erase(key)
 	_view_mutex.unlock()
+
+
+static func _clear_inflight(key: Vector4i) -> void:
+	_view_mutex.lock()
+	_inflight.erase(key)
+	_view_mutex.unlock()
+
+
+## Puts an unfinished origin back. Clears the in-flight flag in the same lock.
+## The record is origin, lod, and block size, plus the terrain band and chunk steps.
+static func _publish_unfinished(key: Vector4i, record: Dictionary) -> void:
+	if record.is_empty():
+		_clear_inflight(key)
+		return
+	var copy := record.duplicate()
+	_view_mutex.lock()
+	_inflight.erase(key)
+	if _hole_keys.has(key) or bool(copy.get("hole", false)):
+		copy["hole"] = true
+		_hole_keys[key] = true
+		if int(copy.get("band", _BAND_UNKNOWN)) != _BAND_SURFACE:
+			copy["band"] = _BAND_HOLE
+	_skipped[key] = copy
+	_list_serial += 1
+	_view_mutex.unlock()
+
+
+static func _drop_paste_for_key(key: Vector4i) -> bool:
+	_paste_mutex.lock()
+	var found := false
+	var kept: Array = []
+	for job in _pending_pastes:
+		if job is Dictionary and (job as Dictionary).get("key", null) == key:
+			found = true
+			continue
+		kept.append(job)
+	if found:
+		_pending_pastes = kept
+	_paste_mutex.unlock()
+	return found
+
+
+static func _store_pasted_bytes(terrain: VoxelTerrain, origin: Vector3i, lod: int, bytes: PackedByteArray) -> void:
+	if shutting_down or terrain == null or not is_instance_valid(terrain):
+		return
+	if not terrain.has_method(&"get_generator"):
+		return
+	var generator: Variant = terrain.call(&"get_generator")
+	if generator is Object and (generator as Object).has_method(&"_store_type_bytes"):
+		(generator as Object).call(&"_store_type_bytes", origin, lod, bytes)
+
+
+func _store_type_bytes(origin: Vector3i, lod: int, bytes: PackedByteArray) -> void:
+	if shutting_down or _cache == null:
+		return
+	_cache.store_type_bytes(origin, lod, bytes)
+
+
+static func _note_idle(serial: int) -> void:
+	_view_mutex.lock()
+	if _list_serial == serial:
+		_idle_serial = serial
+	_view_mutex.unlock()
+
+
+static func _outside_column(origin: Vector3i, block_size: int, lod: int) -> bool:
+	var span := _world_span(block_size, lod)
+	if span <= 0 or origin.y + span <= 0:
+		return true
+	return float(origin.y) > _sky_cap_y
+
+
+static func _world_span(block_size: int, lod: int) -> int:
+	return block_size << lod
+
+
+static func _geometry_allows(origin: Vector3i, block_size: int, lod: int, center: Vector3, shelter: float) -> bool:
+	var span := _world_span(block_size, lod)
+	if span <= 0 or origin.y + span <= 0:
+		return false
+	if float(origin.y) > _sky_cap_y:
+		return false
+	if _chunk_step(origin, span, center) > _COLUMN_REACH:
+		return false
+	if shelter >= 1.0 and _aabb_dist_sq(origin, span, center) > _BODY_REACH_M * _BODY_REACH_M:
+		return false
+	return true
+
+
+static func _chunk_step(origin: Vector3i, span: int, center: Vector3) -> int:
+	var pcx := _floor_div(floori(center.x), _CHUNK_M)
+	var pcz := _floor_div(floori(center.z), _CHUNK_M)
+	var x0 := _floor_div(origin.x, _CHUNK_M)
+	var x1 := _floor_div(origin.x + span - 1, _CHUNK_M)
+	var z0 := _floor_div(origin.z, _CHUNK_M)
+	var z1 := _floor_div(origin.z + span - 1, _CHUNK_M)
+	var best := 1 << 30
+	for cx in range(x0, x1 + 1):
+		for cz in range(z0, z1 + 1):
+			best = mini(best, maxi(absi(cx - pcx), absi(cz - pcz)))
+	return best
+
+
+static func _horiz_dist_sq(origin: Vector3i, span: int, center: Vector3) -> float:
+	var x0 := float(origin.x)
+	var z0 := float(origin.z)
+	var x1 := x0 + float(span)
+	var z1 := z0 + float(span)
+	var cx := clampf(center.x, x0, x1)
+	var cz := clampf(center.z, z0, z1)
+	var dx := cx - center.x
+	var dz := cz - center.z
+	return dx * dx + dz * dz
+
+
+static func _aabb_dist_sq(origin: Vector3i, span: int, point: Vector3) -> float:
+	var x0 := float(origin.x)
+	var y0 := float(origin.y)
+	var z0 := float(origin.z)
+	var x1 := x0 + float(span)
+	var y1 := y0 + float(span)
+	var z1 := z0 + float(span)
+	var cx := clampf(point.x, x0, x1)
+	var cy := clampf(point.y, y0, y1)
+	var cz := clampf(point.z, z0, z1)
+	var dx := cx - point.x
+	var dy := cy - point.y
+	var dz := cz - point.z
+	return dx * dx + dy * dy + dz * dz
+
+
+static func _score_before(a: Array, b: Array) -> bool:
+	var count := mini(a.size(), b.size())
+	for i in count:
+		if a[i] < b[i]:
+			return true
+		if a[i] > b[i]:
+			return false
+	return false
+
+
+static func _read_view() -> Dictionary:
+	_view_mutex.lock()
+	var snap := {
+		"ready": _view_sphere_set,
+		"center": _view_center,
+		"shelter": _shelter_amount,
+		"serial": _list_serial,
+	}
+	_view_mutex.unlock()
+	return snap
+
+
+static func _current_token() -> String:
+	_view_mutex.lock()
+	var token := _reach_token
+	_view_mutex.unlock()
+	return token
+
+
+static func _make_record(block_size: int, origin: Vector3i, lod: int, band: int, hole: bool) -> Dictionary:
+	var span := _world_span(block_size, lod)
+	if span < 1:
+		span = 1
+	return {
+		"block_size": block_size,
+		"cx0": _floor_div(origin.x, _CHUNK_M),
+		"cz0": _floor_div(origin.z, _CHUNK_M),
+		"cx1": _floor_div(origin.x + span - 1, _CHUNK_M),
+		"cz1": _floor_div(origin.z + span - 1, _CHUNK_M),
+		"y": origin.y,
+		"band": band,
+		"hole": hole,
+	}
+
+
+## Chunk step from coordinates stored on the block. Does not read a column.
+static func _stored_step(record: Dictionary, center: Vector3) -> int:
+	var pcx := _floor_div(floori(center.x), _CHUNK_M)
+	var pcz := _floor_div(floori(center.z), _CHUNK_M)
+	var best := 1 << 30
+	for cx in range(int(record["cx0"]), int(record["cx1"]) + 1):
+		for cz in range(int(record["cz0"]), int(record["cz1"]) + 1):
+			best = mini(best, maxi(absi(cx - pcx), absi(cz - pcz)))
+	return best
+
+
+static func _band_priority(band: int, step: int, hole: bool) -> int:
+	if band == _BAND_SURFACE:
+		return 0
+	if hole or band == _BAND_HOLE:
+		return 1
+	if band == _BAND_DEPTH and step <= _NEAR_STEP:
+		return 1
+	if band == _BAND_SKY:
+		return 2
+	return -1
+
+
+static func _band_y_key(priority: int, y: int) -> int:
+	if priority == 1:
+		return -y
+	if priority == 2:
+		return y
+	return 0
+
+
+## Stored band and stored chunk coordinates only. No crater walk.
+func _score_stored(record: Dictionary, origin: Vector3i, lod: int, block_size: int, snap: Dictionary) -> Array:
+	if _on_main_thread() or not bool(snap["ready"]):
+		return []
+	var center: Vector3 = snap["center"]
+	var shelter := float(snap["shelter"])
+	var span := _world_span(block_size, lod)
+	if not _geometry_allows(origin, block_size, lod, center, shelter):
+		return []
+	if shelter >= 1.0:
+		return [_aabb_dist_sq(origin, span, center)]
+	var band := int(record["band"])
+	if band == _BAND_UNKNOWN:
+		return []
+	var step := _stored_step(record, center)
+	var priority := _band_priority(band, step, bool(record["hole"]))
+	if priority < 0:
+		return []
+	# Closest stored chunk step, then surface, then a hole floor, then sky.
+	return [step, priority, _band_y_key(priority, int(record["y"])), _horiz_dist_sq(origin, span, center)]
+
+
+## One column, once. The result is stored on the waiting block and reused after a chunk cross.
+## Terrain band for one waiting block. Uses the block's columns, not a single center sample.
+func _band_from_block(origin: Vector3i, lod: int, block_size: int) -> int:
+	if _on_main_thread() or shutting_down or block_size <= 0:
+		return _BAND_UNKNOWN
+	if _is_hole(_block_key(origin, lod)):
+		return _BAND_HOLE
+	var columns := _load_block_columns(origin, Vector3i(block_size, block_size, block_size), 1 << lod)
+	if shutting_down or not bool(columns.get("ok", false)):
+		return _BAND_UNKNOWN
+	var surfaces: PackedInt32Array = columns["surfaces"]
+	return _terrain_band(origin.y, _world_span(block_size, lod), surfaces)
+
+
+func _take_one() -> Dictionary:
+	if shutting_down or _on_main_thread():
+		return {}
+	# A block already reserved from stored steps. This thread does not score the list.
+	var ready := _pop_handoff()
+	if not ready.is_empty():
+		return ready
+	# try_lock: a fill thread must not sit inside lock() while quit tears the runner down.
+	if not _rank_mutex.try_lock():
+		return {}
+	if _claim_busy or shutting_down or _on_main_thread():
+		ready = _pop_handoff()
+		_rank_mutex.unlock()
+		return ready
+	ready = _pop_handoff()
+	if not ready.is_empty():
+		_rank_mutex.unlock()
+		return ready
+	_claim_busy = true
+	# The claim samples and scores outside this lock. Holding it there kept voxel threads
+	# out of the view mutex, so they never returned to pick tasks.
+	_rank_mutex.unlock()
+	var claimed := {}
+	if not shutting_down and not _on_main_thread():
+		claimed = _claim_next_few()
+	_rank_mutex.lock()
+	_claim_busy = false
+	_rank_mutex.unlock()
+	return claimed
+
+
+static func _pop_handoff() -> Dictionary:
+	_view_mutex.lock()
+	var item := {}
+	if not _handoff.is_empty():
+		var next: Variant = _handoff.pop_front()
+		if next is Dictionary:
+			item = next
+	_view_mutex.unlock()
+	return item
+
+
+static func _push_handoff(entry: Dictionary) -> void:
+	_view_mutex.lock()
+	_handoff.append(entry)
+	_view_mutex.unlock()
+
+
+## One worker. Recomputes chunk steps from stored coordinates and reserves the next few.
+## Samples columns only for the closest unknown blocks, a few per claim.
+func _claim_next_few() -> Dictionary:
+	if shutting_down or _on_main_thread():
+		return {}
+	var snap := _read_view()
+	var token := _current_token()
+	var pending := _snapshot_skipped()
+	_prepare_bands(pending, snap)
+	if shutting_down or _on_main_thread():
+		return {}
+	if _current_token() != token:
+		return {}
+	snap = _read_view()
+	var ranked: Array = []
+	var band_pending := false
+	for entry in pending:
+		if shutting_down:
+			return {}
+		var record: Dictionary = entry["record"]
+		var origin: Vector3i = entry["origin"]
+		var lod := int(entry["lod"])
+		var block_size := int(entry["block_size"])
+		var score := _score_stored(record, origin, lod, block_size, snap)
+		if score.is_empty():
+			# A column still needs its one sample. Do not treat the list as idle.
+			if int(record["band"]) == _BAND_UNKNOWN and float(snap["shelter"]) < 1.0:
+				if _geometry_allows(origin, block_size, lod, snap["center"], float(snap["shelter"])):
+					band_pending = true
+			continue
+		entry["score"] = score
+		ranked.append(entry)
+	if ranked.is_empty():
+		if not band_pending:
+			_note_idle(int(snap["serial"]))
+		return {}
+	var picked: Array = []
+	var few := mini(_CLAIM_FEW, ranked.size())
+	for _slot in few:
+		if shutting_down:
+			return {}
+		var best_i := 0
+		for i in range(1, ranked.size()):
+			if _score_before(ranked[i]["score"], ranked[best_i]["score"]):
+				best_i = i
+		picked.append(ranked[best_i])
+		ranked.remove_at(best_i)
+	if _current_token() != token:
+		return {}
+	var claimed_rows: Array = []
+	for entry in picked:
+		if not _try_claim(entry["key"]):
+			continue
+		entry["token"] = token
+		claimed_rows.append(entry)
+	if claimed_rows.is_empty():
+		return {}
+	if _current_token() != token or shutting_down or _on_main_thread():
+		for entry in claimed_rows:
+			_restore_skipped(entry)
+		return {}
+	var first: Dictionary = claimed_rows[0]
+	for i in range(1, claimed_rows.size()):
+		_push_handoff(claimed_rows[i])
+	return first
+
+
+func _prepare_bands(entries: Array, snap: Dictionary) -> void:
+	if _on_main_thread() or shutting_down or float(snap["shelter"]) >= 1.0:
+		return
+	var center: Vector3 = snap["center"]
+	var shelter := float(snap["shelter"])
+	var unknown: Array = []
+	for entry in entries:
+		if shutting_down or _on_main_thread():
+			return
+		var record: Dictionary = entry["record"]
+		if int(record["band"]) != _BAND_UNKNOWN:
+			continue
+		var origin: Vector3i = entry["origin"]
+		var lod := int(entry["lod"])
+		var block_size := int(entry["block_size"])
+		if not _geometry_allows(origin, block_size, lod, center, shelter):
+			continue
+		if bool(record["hole"]):
+			record["band"] = _BAND_HOLE
+			_write_band(entry["key"], _BAND_HOLE)
+			continue
+		entry["step"] = _stored_step(record, center)
+		entry["dist"] = _horiz_dist_sq(origin, _world_span(block_size, lod), center)
+		unknown.append(entry)
+	var few := mini(_CLAIM_FEW, unknown.size())
+	for _slot in few:
+		if shutting_down or _on_main_thread():
+			return
+		var best_i := 0
+		for i in range(1, unknown.size()):
+			if _waiting_closer(unknown[i], unknown[best_i]):
+				best_i = i
+		var chosen: Dictionary = unknown[best_i]
+		unknown.remove_at(best_i)
+		var band := _band_from_block(chosen["origin"], int(chosen["lod"]), int(chosen["block_size"]))
+		if band == _BAND_UNKNOWN:
+			continue
+		var chosen_record: Dictionary = chosen["record"]
+		chosen_record["band"] = band
+		_write_band(chosen["key"], band)
+
+
+func _waiting_closer(a: Dictionary, b: Dictionary) -> bool:
+	if int(a["step"]) != int(b["step"]):
+		return int(a["step"]) < int(b["step"])
+	return float(a["dist"]) < float(b["dist"])
+
+
+func _write_band(key: Vector4i, band: int) -> void:
+	_view_mutex.lock()
+	if _skipped.has(key) and _skipped[key] is Dictionary:
+		var rec: Dictionary = _skipped[key]
+		rec["band"] = band
+		_skipped[key] = rec
+	_view_mutex.unlock()
+
+
+func _snapshot_skipped() -> Array:
+	var out: Array = []
+	if shutting_down or _on_main_thread():
+		return out
+	# Copy keys, then one record at a time. Holding this mutex across the whole list
+	# left a voxel-runner thread inside _generate_block until quit tore that thread down.
+	_view_mutex.lock()
+	var keys: Array = _skipped.keys()
+	_view_mutex.unlock()
+	for key in keys:
+		if shutting_down or _on_main_thread():
+			return out
+		_view_mutex.lock()
+		if shutting_down or not _skipped.has(key) or _inflight.has(key):
+			_view_mutex.unlock()
+			if shutting_down:
+				return out
+			continue
+		var packed: Vector4i = key
+		var origin := Vector3i(packed.x, packed.y, packed.z)
+		var lod := int(packed.w)
+		var raw: Variant = _skipped[key]
+		var record: Dictionary
+		if raw is Dictionary:
+			record = (raw as Dictionary).duplicate()
+		else:
+			var hole := _hole_keys.has(packed)
+			var band := _BAND_UNKNOWN
+			if hole:
+				band = _BAND_HOLE
+			record = _make_record(int(raw), origin, lod, band, hole)
+		if bool(record.get("hole", false)) or _hole_keys.has(packed):
+			record["hole"] = true
+		var block_size := int(record["block_size"])
+		_view_mutex.unlock()
+		out.append({
+			"key": packed,
+			"origin": origin,
+			"lod": lod,
+			"block_size": block_size,
+			"record": record,
+		})
+	return out
+
+
+func _remember_sky_cap() -> void:
+	_sky_cap_y = float(_column_depth) + _hill_amplitude + float(_crater_rim_height_max) + _HILL_SKY_MARGIN
 
 
 ## Y of the first empty voxel above the solid column. Spawn on this Y.
 func surface_height(x: int, z: int) -> int:
-	return _surface_from_hill(x, z, _hills(x, z))
+	if shutting_down:
+		return _bedrock_thickness + 1
+	return _column_land(x, z).x
 
 
 ## Far-ground height. Hills, craters, and rims, then lower where an open mouth, ravine,
@@ -866,6 +1680,83 @@ func _surface_from_drop(hill: float, drop: float) -> int:
 ## Surface in x, ice flag in y. One crater walk supplies the drop and the floor flag.
 ## Ice is the surface voxel of a deep crater floor inside a winning sheet cell.
 func _column_land(x: int, z: int) -> Vector2i:
+	if shutting_down:
+		return Vector2i(_bedrock_thickness + 1, 0)
+	var key := Vector2i(x, z)
+	_land_mutex.lock()
+	if _land_cache.has(key):
+		var cached: Vector2i = _land_cache[key]
+		_land_mutex.unlock()
+		return cached
+	_land_mutex.unlock()
+	var found := _sample_column(x, z)
+	if shutting_down:
+		return found
+	_land_mutex.lock()
+	if _land_cache.has(key):
+		found = _land_cache[key]
+	else:
+		_land_cache[key] = found
+	_land_mutex.unlock()
+	return found
+
+
+## Hits are copied under one lock. Misses are sampled outside it, then stored under one lock.
+func _load_block_columns(origin: Vector3i, size: Vector3i, step: int) -> Dictionary:
+	var count := size.x * size.z
+	var surfaces := PackedInt32Array()
+	var ice_at := PackedByteArray()
+	surfaces.resize(count)
+	ice_at.resize(count)
+	var miss_at := PackedInt32Array()
+	var miss_x := PackedInt32Array()
+	var miss_z := PackedInt32Array()
+	_land_mutex.lock()
+	var index := 0
+	for z in size.z:
+		var wz := origin.z + z * step
+		for x in size.x:
+			var wx := origin.x + x * step
+			var key := Vector2i(wx, wz)
+			if _land_cache.has(key):
+				var cached: Vector2i = _land_cache[key]
+				surfaces[index] = cached.x
+				ice_at[index] = cached.y
+			else:
+				miss_at.append(index)
+				miss_x.append(wx)
+				miss_z.append(wz)
+			index += 1
+	_land_mutex.unlock()
+	var found_s := PackedInt32Array()
+	var found_i := PackedByteArray()
+	found_s.resize(miss_at.size())
+	found_i.resize(miss_at.size())
+	for i in miss_at.size():
+		if shutting_down:
+			return {"ok": false}
+		var column := _sample_column(miss_x[i], miss_z[i])
+		found_s[i] = column.x
+		found_i[i] = column.y
+	if shutting_down:
+		return {"ok": false}
+	_land_mutex.lock()
+	for i in miss_at.size():
+		var key := Vector2i(miss_x[i], miss_z[i])
+		var column: Vector2i
+		if _land_cache.has(key):
+			column = _land_cache[key]
+		else:
+			column = Vector2i(int(found_s[i]), int(found_i[i]))
+			_land_cache[key] = column
+		var at := int(miss_at[i])
+		surfaces[at] = column.x
+		ice_at[at] = column.y
+	_land_mutex.unlock()
+	return {"ok": true, "surfaces": surfaces, "ice": ice_at}
+
+
+func _sample_column(x: int, z: int) -> Vector2i:
 	var hill := _hills(x, z)
 	var sample := _crater_sample(x, z)
 	var surface := _surface_from_drop(hill, sample.x)
@@ -903,6 +1794,8 @@ func _copy_balance() -> void:
 	var balance := _balance_node()
 	if balance == null:
 		_ore_curves = _default_ore_curves()
+		_bind_ore_tables()
+		_remember_sky_cap()
 		return
 	_column_depth = maxi(int(balance.get("column_depth")), 8)
 	_bedrock_thickness = clampi(int(balance.get("bedrock_thickness")), 1, _column_depth - 2)
@@ -932,6 +1825,41 @@ func _copy_balance() -> void:
 		_tier(balance, "huge", 120, 22, 40, 0.32, 613),
 		_tier(balance, "basin", 280, 90, 150, 0.24, 809, true, 10),
 	]
+	_remember_sky_cap()
+	_bind_ore_tables()
+
+
+func _bind_ore_tables() -> void:
+	var ids := PackedInt32Array()
+	var mins := PackedInt32Array()
+	var maxs := PackedInt32Array()
+	var salts := PackedInt32Array()
+	var spans := PackedInt32Array()
+	var points: Array = []
+	for curve in _ore_curves:
+		if not (curve is Dictionary):
+			continue
+		var entry: Dictionary = curve
+		var ore_id := int(entry.get("id", 0))
+		if ore_id <= AIR:
+			continue
+		ids.append(ore_id)
+		mins.append(int(entry.get("min_depth", 0)))
+		maxs.append(int(entry.get("max_depth", -1)))
+		salts.append(_ore_salt(ore_id))
+		spans.append(_ore_host_span(ore_id))
+		var raw_points: Variant = entry.get("points", PackedVector2Array())
+		if raw_points is PackedVector2Array:
+			points.append(raw_points)
+		else:
+			points.append(PackedVector2Array())
+	_ore_ids = ids
+	_ore_mins = mins
+	_ore_maxs = maxs
+	_ore_salts = salts
+	_ore_spans = spans
+	_ore_points = points
+	_ore_count = ids.size()
 
 
 func _tier(balance: Node, name: String, cell: int, radius_min: int, radius_max: int, rarity: float, salt: int, flat: bool = false, rim: int = 0) -> Dictionary:
@@ -1037,6 +1965,8 @@ func _tier_drop(x: int, z: int, tier: Dictionary) -> Vector2:
 	var drop := 0.0
 	var on_floor := 0.0
 	for dz in range(-1, 2):
+		if shutting_down:
+			return Vector2(drop, on_floor)
 		for dx in range(-1, 2):
 			var part := _tier_bowl(x, z, cell_x + dx, cell_z + dz, tier)
 			drop += part.x
@@ -1061,7 +1991,7 @@ func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> V
 	var depth := maxf(float(radius) * _crater_depth_scale, _crater_min_depth)
 	var dx := float(x - cx)
 	var dz := float(z - cz)
-	var dist := sqrt(dx * dx + dz * dz)
+	var dist_sq := dx * dx + dz * dz
 	if radius <= 0:
 		return Vector2.ZERO
 	var radius_f := float(radius)
@@ -1072,8 +2002,10 @@ func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> V
 	var rim_w := 0.0
 	if rim_h > 0.0:
 		rim_w = clampf(radius_f * _crater_rim_width_scale, float(_crater_rim_width_min), float(_crater_rim_width_max))
-	if dist >= radius_f + rim_w:
+	var limit := radius_f + rim_w
+	if dist_sq >= limit * limit:
 		return Vector2.ZERO
+	var dist := sqrt(dist_sq)
 	var drop := 0.0
 	var on_floor := 0.0
 	if bool(tier.get("flat", false)):
@@ -1114,36 +2046,76 @@ func _crater_outer_rim(dist: float, radius_f: float, rim_w: float, rim_h: float)
 	return -rim_h * (1.0 - outer)
 
 
-## Nearby tunnels, ravines, and caverns for one column. The cache is local to this block fill.
-## A feature is hashed from its cell, so the same cave is rebuilt on the far side of a chunk edge.
-func _caves_near(x: int, z: int, surface: int, cache: Dictionary) -> Array:
-	var found: Array = []
+## Definitions that can touch this block. Built once per block from the run cache.
+func _gather_block_caves(origin: Vector3i, size: Vector3i, step: int, y_bottom: int, y_top: int) -> Array:
+	var defs: Array = []
+	if size.x <= 0 or size.z <= 0:
+		return defs
+	var x0 := origin.x
+	var x1 := origin.x + (size.x - 1) * step
+	var z0 := origin.z
+	var z1 := origin.z + (size.z - 1) * step
 	var tunnel_reach := _cave_tunnel_length_max + _cave_tunnel_radius_max
 	var ravine_reach := _cave_ravine_length_max + int(ceili(float(_cave_ravine_width_max) * 0.5))
-	_collect_caves(found, x, z, surface, cache, _CAVE_TUNNEL, _cave_tunnel_cell, tunnel_reach)
-	_collect_caves(found, x, z, surface, cache, _CAVE_RAVINE, _cave_ravine_cell, ravine_reach)
-	_collect_caves(found, x, z, surface, cache, _CAVE_CAVERN, _cave_cavern_cell, _cave_cavern_radius_max)
-	return found
+	_gather_cave_kind(defs, x0, x1, z0, z1, y_bottom, y_top, _CAVE_TUNNEL, _cave_tunnel_cell, tunnel_reach)
+	_gather_cave_kind(defs, x0, x1, z0, z1, y_bottom, y_top, _CAVE_RAVINE, _cave_ravine_cell, ravine_reach)
+	_gather_cave_kind(defs, x0, x1, z0, z1, y_bottom, y_top, _CAVE_CAVERN, _cave_cavern_cell, _cave_cavern_radius_max)
+	return defs
 
 
-func _collect_caves(found: Array, x: int, z: int, surface: int, cache: Dictionary, kind: int, cell: int, reach: int) -> void:
+func _gather_cave_kind(defs: Array, x0: int, x1: int, z0: int, z1: int, y_bottom: int, y_top: int, kind: int, cell: int, reach: int) -> void:
 	var used := maxi(cell, 1)
-	# Cross-section reach is shorter than the cell. Length still crosses cells, so the square
-	# covers every origin cell whose segment or radius can enter this column.
 	var span := _cell_span(used, reach)
-	var cx0 := _floor_div(x, used)
-	var cz0 := _floor_div(z, used)
-	for dz in range(-span, span + 1):
-		for dx in range(-span, span + 1):
-			var defn := _cave_def(cache, kind, cx0 + dx, cz0 + dz)
+	var cx0 := _floor_div(x0, used) - span
+	var cx1 := _floor_div(x1, used) + span
+	var cz0 := _floor_div(z0, used) - span
+	var cz1 := _floor_div(z1, used) + span
+	for cz in range(cz0, cz1 + 1):
+		if shutting_down:
+			return
+		for cx in range(cx0, cx1 + 1):
+			if shutting_down:
+				return
+			var defn := _cave_def(kind, cx, cz)
 			if not bool(defn.get("on", false)):
 				continue
-			if kind == _CAVE_TUNNEL:
-				_bind_tunnel(found, defn, x, z, surface)
-			elif kind == _CAVE_RAVINE:
-				_bind_ravine(found, defn, x, z, surface)
-			else:
-				_bind_cavern(found, defn, x, z, surface)
+			if not _cave_height_may_hit(defn, y_bottom, y_top):
+				continue
+			defs.append(defn)
+
+
+func _cave_height_may_hit(defn: Dictionary, y_bottom: int, y_top: int) -> bool:
+	var kind := int(defn.get("kind", -1))
+	if kind == _CAVE_TUNNEL:
+		var span: Vector2i = defn["span"]
+		return span.y >= y_bottom and span.x <= y_top
+	if kind == _CAVE_CAVERN:
+		var cy := float(defn["cy"])
+		var rv := float(defn["rv"])
+		return ceili(cy + rv) >= y_bottom and floori(cy - rv) <= y_top
+	return true
+
+
+func _caves_for_column(block_defs: Array, x: int, z: int, surface: int, y_bottom: int, y_top: int) -> Array:
+	var found: Array = []
+	for defn in block_defs:
+		if shutting_down:
+			return found
+		var kind := int(defn.get("kind", -1))
+		if kind == _CAVE_TUNNEL:
+			_bind_tunnel(found, defn, x, z, surface)
+		elif kind == _CAVE_RAVINE:
+			_bind_ravine(found, defn, x, z, surface)
+		elif kind == _CAVE_CAVERN:
+			_bind_cavern(found, defn, x, z, surface)
+	if found.is_empty():
+		return found
+	var kept: Array = []
+	for feature in found:
+		if int(feature["y1"]) < y_bottom or int(feature["y0"]) > y_top:
+			continue
+		kept.append(feature)
+	return kept
 
 
 func _cell_span(cell: int, reach: int) -> int:
@@ -1152,10 +2124,16 @@ func _cell_span(cell: int, reach: int) -> int:
 	return 1 + int((reach - 1) / cell)
 
 
-func _cave_def(cache: Dictionary, kind: int, cell_x: int, cell_z: int) -> Dictionary:
+func _cave_def(kind: int, cell_x: int, cell_z: int) -> Dictionary:
 	var key := Vector3i(kind, cell_x, cell_z)
-	if cache.has(key):
-		return cache[key] as Dictionary
+	_cave_mutex.lock()
+	if _cave_defs.has(key):
+		var cached := _copy_cave_def(_cave_defs[key])
+		_cave_mutex.unlock()
+		return cached
+	_cave_mutex.unlock()
+	if shutting_down:
+		return {"on": false}
 	var made := {"on": false}
 	if kind == _CAVE_TUNNEL:
 		made = _make_tunnel(cell_x, cell_z)
@@ -1163,8 +2141,47 @@ func _cave_def(cache: Dictionary, kind: int, cell_x: int, cell_z: int) -> Dictio
 		made = _make_ravine(cell_x, cell_z)
 	else:
 		made = _make_cavern(cell_x, cell_z)
-	cache[key] = made
+	made["kind"] = kind
+	if shutting_down:
+		return _copy_cave_def(made)
+	_cave_mutex.lock()
+	if _cave_defs.has(key):
+		made = _copy_cave_def(_cave_defs[key])
+	else:
+		_cave_defs[key] = _copy_cave_def(made)
+		made = _copy_cave_def(_cave_defs[key])
+	_cave_mutex.unlock()
 	return made
+
+
+## Own copy of the packed arrays so two fill threads do not share one buffer.
+func _copy_cave_def(src: Dictionary) -> Dictionary:
+	var copy := {"on": bool(src.get("on", false)), "kind": int(src.get("kind", -1))}
+	if not bool(copy["on"]):
+		return copy
+	var kind := int(copy["kind"])
+	if kind == _CAVE_TUNNEL:
+		var points: PackedVector3Array = src.get("points", PackedVector3Array())
+		copy["points"] = points.duplicate()
+		copy["radius"] = float(src.get("radius", 0.0))
+		copy["span"] = src.get("span", Vector2i.ZERO)
+		copy["mouth_segment"] = int(src.get("mouth_segment", -1))
+	elif kind == _CAVE_RAVINE:
+		copy["ax"] = float(src.get("ax", 0.0))
+		copy["az"] = float(src.get("az", 0.0))
+		copy["bx"] = float(src.get("bx", 0.0))
+		copy["bz"] = float(src.get("bz", 0.0))
+		copy["half_w"] = float(src.get("half_w", 0.0))
+		copy["depth"] = int(src.get("depth", 0))
+		copy["open"] = bool(src.get("open", false))
+	else:
+		copy["cx"] = float(src.get("cx", 0.0))
+		copy["cy"] = float(src.get("cy", 0.0))
+		copy["cz"] = float(src.get("cz", 0.0))
+		copy["rh"] = float(src.get("rh", 0.0))
+		copy["rv"] = float(src.get("rv", 0.0))
+		copy["open"] = bool(src.get("open", false))
+	return copy
 
 
 func _make_tunnel(cell_x: int, cell_z: int) -> Dictionary:
@@ -1478,7 +2495,7 @@ func _xz_dist_sq(x: float, z: float, ax: float, az: float, bx: float, bz: float)
 
 
 func _surface_at(x: int, z: int) -> int:
-	return _surface_from_hill(x, z, _hills(x, z))
+	return _column_land(x, z).x
 
 
 func _cell_hash(cell_x: int, cell_z: int, salt: int) -> int:
@@ -1502,7 +2519,7 @@ func _bend_from(h: int) -> float:
 	return sign * lerpf(0.4, 1.15, _hash_unit(h))
 
 
-func _solid_id(x: int, y: int, z: int, surface: int, ice_top: bool) -> int:
+func _solid_id(x: int, y: int, z: int, surface: int, ice_top: bool, passed: PackedInt32Array) -> int:
 	if y < _bedrock_thickness:
 		return BEDROCK
 	var depth := surface - y
@@ -1511,28 +2528,26 @@ func _solid_id(x: int, y: int, z: int, surface: int, ice_top: bool) -> int:
 			return ICE
 		return REGOLITH
 	# Each ore keeps its own cells. Depth min/max and a positive curve still gate it.
-	# The curve percent does not fill a shared blob.
-	var passed: Array[int] = []
-	for curve in _ore_curves:
-		if not (curve is Dictionary):
+	# The curve percent does not fill a shared blob. A failed site hash does not sample noise.
+	var n := 0
+	for i in _ore_count:
+		if depth < _ore_mins[i] or depth > _ore_maxs[i]:
 			continue
-		var entry: Dictionary = curve
-		var ore_id := int(entry.get("id", 0))
-		if ore_id <= AIR:
+		if _curve_percent(_ore_points[i], depth) <= 0.0:
 			continue
-		if depth < int(entry.get("min_depth", 0)) or depth > int(entry.get("max_depth", -1)):
+		var salt := _ore_salts[i]
+		if not _ore_site_hit(x, y, z, salt, _ore_spans[i]):
 			continue
-		var percent := _curve_percent(entry.get("points", PackedVector2Array()), depth)
-		if percent <= 0.0:
+		if _noise3(x + salt, y - salt, z + salt, _POCKET_PERIOD) < _POCKET_THRESHOLD:
 			continue
-		if _ore_pocket(x, y, z, ore_id):
-			passed.append(ore_id)
-	if passed.is_empty():
+		passed[n] = _ore_ids[i]
+		n += 1
+	if n == 0:
 		return _host_id(depth)
-	if passed.size() == 1:
-		return passed[0]
+	if n == 1:
+		return int(passed[0])
 	# Stable world hash so a chunk border repeats the same ore.
-	return passed[posmod(_hash3(x + 503, y + 911, z + 127), passed.size())]
+	return int(passed[posmod(_hash3(x + 503, y + 911, z + 127), n)])
 
 
 func _host_id(depth: int) -> int:
@@ -1622,15 +2637,14 @@ func _ore_curve(id: int, min_depth: int, max_depth: int, points: Array) -> Dicti
 	}
 
 
-func _ore_pocket(x: int, y: int, z: int, ore_id: int) -> bool:
-	var salt := _ore_salt(ore_id)
+func _ore_site_hit(x: int, y: int, z: int, salt: int, span: int) -> bool:
+	if span <= 0:
+		return false
 	var cx := _floor_div(x, _ORE_SITE)
 	var cy := _floor_div(y, _ORE_SITE)
 	var cz := _floor_div(z, _ORE_SITE)
 	var host := _hash3(cx + salt, cy - salt, cz + salt * 3)
-	if posmod(host, _ore_host_span(ore_id)) != 0:
-		return false
-	return _noise3(x + salt, y - salt, z + salt, _POCKET_PERIOD) >= _POCKET_THRESHOLD
+	return posmod(host, span) == 0
 
 
 func _ore_salt(ore_id: int) -> int:

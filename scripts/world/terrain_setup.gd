@@ -6,8 +6,15 @@ extends Node
 const MESH_BLOCK_SIZE := 16
 ## Spawn view is 16 voxels. That radius does not load a block on every side of the camera.
 const _SPAWN_VIEW_VOXELS := MESH_BLOCK_SIZE
-## A few meters per frame after the spawn ring exists. Not a jump to the full radius.
+## A few meters per frame after the start gate opens. Not a jump to the full radius.
 const _VIEW_GROW_VOXELS := 4
+## Fully underground, the viewer is this radius on every axis.
+## The start gate still waits on this vertical half-extent. The 3 by 3 depth stays in the generator.
+const _UNDERGROUND_RADIUS := 112
+## Sky cap margin above column depth, hill amplitude, and the tallest rim.
+const _SKY_MARGIN_M := 2.0
+## is_area_meshed calls on one frame. The square is not scanned in one pass.
+const _GATE_PROBES := 4
 ## Idle gap between autosave waves. The wave itself is a handful of chunks per frame.
 const _AUTOSAVE_SEC := 300.0
 const _AUTOSAVE_BATCH := 4
@@ -22,8 +29,31 @@ var _player: Node
 var _lod: Node
 var _spawn_xz := Vector2.ZERO
 var _full_view := 0
-var _spawn_unlocked := false
-var _load_gate_open := false
+## Play distance on the surface. Starts at 16 m and grows only after the gate opens.
+var _surface_view := _SPAWN_VIEW_VOXELS
+var _gate_open := false
+## The first process frame keeps the spawn distance. The square reach is the frame after.
+var _held_spawn_frame := true
+var _underground := false
+var _spawn_locked := false
+var _spawn_chunk := Vector2i.ZERO
+var _spawn_local := Vector3.ZERO
+var _chunk_origin := Vector2i.ZERO
+var _gate_side := 0
+var _gate_count := 0
+var _gate_task_started := false
+var _gate_list_installed := false
+var _gate_walk: _GateWalk = null
+var _chunk_listed: Array[bool] = []
+var _chunk_total: Array[int] = []
+var _chunk_meshed: Array[int] = []
+var _probe_blocks: Array[Vector3i] = []
+var _probe_cursor := 0
+var _meshed := {}
+var _meshed_count := 0
+var _origin_chunk := {}
+var _sim: Node
+var _sim_ready := false
 var _autosave_wait := 0.0
 var _autosave_writing := false
 ## Block origins in the start disk. Rebuilt when the viewer moves. Probes are cached.
@@ -48,6 +78,7 @@ const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 const _LightShell := preload("res://scripts/world/light_shell.gd")
 const _LodTerrain := preload("res://scripts/world/lod_terrain.gd")
 const _SessionCache := preload("res://scripts/world/session_cache.gd")
+const _LoadingBar := preload("res://scripts/ui/loading_bar.gd")
 const _BLOCK_FACE_SHADER := preload("res://scripts/world/block_face.gdshader")
 
 ## The 12-chunk start disk is on screen. Live blocks in that disk and in the
@@ -79,12 +110,14 @@ func _ready() -> void:
 	terrain.collision_layer = 1
 	terrain.collision_mask = 1
 	terrain.mesh_block_size = MESH_BLOCK_SIZE
-	# VoxelTerrain keeps an axis-aligned box (horizontal, vertical, horizontal), not a sphere.
-	# Both axes use the same distance. That distance is shrunk so a corner of the box stays
-	# inside Balance.chunk_sphere_radius. Digging down moves the box, so far horizon chunks
-	# unload once their centers leave it. The full column is not kept loaded.
+	# VoxelTerrain keeps an axis-aligned box. The horizontal axis is shrunk so a corner
+	# of that reach stays inside Balance.chunk_sphere_radius. On the surface the vertical
+	# half-extent is the sky cap. Underground it is the 112 m sphere. Digging down moves
+	# the box, so far horizon chunks unload once their centers leave it. The full column
+	# is not kept loaded.
 	var axis := _box_axis_voxels(maxi(Balance.chunk_sphere_radius, MESH_BLOCK_SIZE))
 	_full_view = axis
+	_surface_view = mini(_SPAWN_VIEW_VOXELS, axis)
 	_terrain = terrain
 	terrain.max_view_distance = axis
 
@@ -94,7 +127,9 @@ func _ready() -> void:
 	_player = _player_node()
 	if _player != null and _player.has_method(&"set_world_ready"):
 		_player.call(&"set_world_ready", false)
-	_attach_lod(terrain, generator)
+	var loading := _LoadingBar.new()
+	loading.name = &"LoadingBar"
+	add_child(loading)
 
 	var camera := _player_camera()
 	if camera == null:
@@ -102,30 +137,48 @@ func _ready() -> void:
 		return
 	var viewer := VoxelViewer.new()
 	viewer.name = &"VoxelViewer"
-	viewer.view_distance = mini(_SPAWN_VIEW_VOXELS, axis)
-	viewer.view_distance_vertical_ratio = 1.0
+	viewer.view_distance = _surface_view
+	viewer.view_distance_vertical_ratio = _viewer_vertical_m(0.0) / float(maxi(_surface_view, 1))
 	viewer.requires_visuals = true
 	viewer.requires_collisions = true
 	camera.add_child(viewer)
 	_viewer = viewer
-	_publish_view_sphere()
+	_publish_view_sphere(_shelter_amount())
+
+
+## Quit. Set the flag before VoxelTerrain waits on its runner. No frame wait and no world walk.
+func _exit_tree() -> void:
+	_MoonGenerator.shutting_down = true
+	_MoonGenerator.hand_off_ready_block(null)
+	_MoonGenerator.wait_for_fills()
 
 
 func _process(delta: float) -> void:
-	# One finished buffer, then more fills. A paste does not stop fills already running.
+	# One finished buffer. A paste does not generate and does not wait on a worker.
 	if _terrain != null:
 		_MoonGenerator.hand_off_ready_block(_terrain)
-	_publish_view_sphere()
+	var shelter := _shelter_amount()
+	if _viewer != null and not _gate_open:
+		_apply_viewer(shelter, false)
+		if _advance_gate():
+			# The open frame is the 16 m play distance. Growth starts the frame after.
+			_apply_viewer(shelter, false)
+	else:
+		_apply_viewer(shelter, true)
+	_publish_view_sphere(shelter)
 	_pace_autosave(delta)
-	_pace_spawn_view()
+	_held_spawn_frame = false
 
 
-## Current viewer position and view_distance. Entered blocks are queued to a worker.
-## This does not fill noise and does not paste.
-func _publish_view_sphere() -> void:
+## Viewer position, plus the shelter float EnvironmentSim already computed.
+## The radius covers the vertical band as well as the horizontal axis, because the
+## generator tests both against one radius. This does not fill noise and does not paste.
+func _publish_view_sphere(shelter: float) -> void:
 	if _viewer == null:
 		return
-	_MoonGenerator.set_view_sphere(_viewer.global_position, float(_viewer.view_distance))
+	var radius := maxf(float(_viewer.view_distance), _viewer_vertical_m(shelter))
+	_MoonGenerator.set_view_sphere(_viewer.global_position, radius)
+	_MoonGenerator.set_shelter_amount(shelter)
 	if _terrain != null:
 		_MoonGenerator.schedule_entered_blocks(_terrain, 2)
 
@@ -150,278 +203,258 @@ func _pace_autosave(delta: float) -> void:
 		_autosave_writing = false
 
 
-## Grow view_distance toward the play radius after the spawn ring is meshed.
-## The load gate stays shut until the 12-chunk start disk is rendered.
-func _pace_spawn_view() -> void:
+func is_load_gate_ready() -> bool:
+	return _gate_open
+
+
+## Share of the start square whose wanted blocks are already meshed.
+func load_progress() -> float:
+	if _gate_open:
+		return 1.0
+	if _gate_count <= 0:
+		return 0.0
+	if _gate_list_installed and _probe_blocks.is_empty():
+		return 0.0
+	var done := 0
+	for i in _gate_count:
+		if not bool(_chunk_listed[i]):
+			continue
+		var total := int(_chunk_total[i])
+		if total == 0 or int(_chunk_meshed[i]) >= total:
+			done += 1
+	return float(done) / float(_gate_count)
+
+
+## Surface play distance, the closed-gate square, or the underground sphere.
+## allow_growth is false on the frame the gate opens, so that frame stays at 16 m.
+func _apply_viewer(shelter: float, allow_growth: bool) -> void:
 	if _viewer == null:
 		return
-	if not _spawn_unlocked:
-		if not _spawn_ring_ready():
-			return
-		_spawn_unlocked = true
-	if _viewer.view_distance < _full_view:
-		_viewer.view_distance = mini(_viewer.view_distance + _VIEW_GROW_VOXELS, _full_view)
-	_try_open_load_gate()
+	_underground = shelter >= 1.0
+	var distance := _SPAWN_VIEW_VOXELS
+	if _underground:
+		distance = _UNDERGROUND_RADIUS
+	elif not _gate_open:
+		if _held_spawn_frame:
+			distance = mini(_SPAWN_VIEW_VOXELS, maxi(_full_view, 1))
+		else:
+			distance = mini(_square_reach(), maxi(_full_view, 1))
+	else:
+		if allow_growth and _surface_view < _full_view:
+			_surface_view = mini(_surface_view + _VIEW_GROW_VOXELS, _full_view)
+		distance = mini(_surface_view, maxi(_full_view, 1))
+	distance = maxi(distance, 1)
+	_viewer.view_distance = distance
+	_viewer.view_distance_vertical_ratio = _viewer_vertical_m(shelter) / float(distance)
 
 
-func is_load_gate_ready() -> bool:
-	return _load_gate_open
-
-
-## Share of the 12-chunk start disk that is already on screen.
-## 0 before any of it is ready, 1 when that disk is rendered and the gate can open.
-func load_progress() -> float:
-	if _load_gate_open:
-		return 1.0
+## True on the frame the gate opens. A few remembered blocks are probed, not the whole square.
+func _advance_gate() -> bool:
 	if _viewer == null or _terrain == null:
-		return 0.0
-	var done := 0
-	var total := 0
-	var live := _count_start_live()
-	done += live.x
-	total += live.y
-	var lod_counts := _lod_start_counts()
-	done += lod_counts.x
-	total += lod_counts.y
-	if total <= 0:
-		return 0.0
-	if done >= total:
-		return 1.0
-	return float(done) / float(total)
-
-
-func _try_open_load_gate() -> void:
-	if _load_gate_open or not _spawn_unlocked:
-		return
-	if load_progress() < 1.0:
-		return
-	_load_gate_open = true
-	if _lod != null and is_instance_valid(_lod) and _lod.has_method(&"set_gate_open"):
-		_lod.call(&"set_gate_open")
+		return false
+	if not _lock_spawn():
+		return false
+	_start_gate_list()
+	_install_finished_list()
+	_probe_gate()
+	if not _gate_list_installed:
+		return false
+	if _probe_blocks.is_empty() or _meshed_count < _probe_blocks.size():
+		return false
+	_gate_open = true
+	_surface_view = mini(_SPAWN_VIEW_VOXELS, maxi(_full_view, 1))
 	if _player != null and is_instance_valid(_player) and _player.has_method(&"set_world_ready"):
 		_player.call(&"set_world_ready", true)
-	load_gate_ready.emit()
+	return true
 
 
-func _start_disk_chunks() -> int:
-	if "lod_preload_chunks" in Balance:
-		return maxi(int(Balance.lod_preload_chunks), 0)
-	return 12
-
-
-## Live 16 m blocks whose centers sit in the start disk and in the full live reach.
-## x is how many of those are meshed. y is how many belong in the set.
-## The set is remembered. One frame asks is_area_meshed for a handful of blocks
-## that are already inside the viewer, and never while a LOD sample is running.
-func _count_start_live() -> Vector2i:
-	if _terrain == null or _viewer == null:
-		return Vector2i(0, 0)
-	if not _terrain.has_method(&"is_area_meshed"):
-		return Vector2i(0, 0)
-	_rebuild_live_blocks()
-	_probe_live_blocks()
-	var done := 0
-	for origin in _live_blocks:
-		if _live_meshed.has(origin):
-			done += 1
-	return Vector2i(done, _live_blocks.size())
-
-
-func _lod_is_sampling() -> bool:
-	if _lod == null or not is_instance_valid(_lod) or not _lod.is_inside_tree():
-		return false
-	if not _lod.has_method(&"is_sampling"):
-		return false
-	return bool(_lod.call(&"is_sampling"))
-
-
-func _rebuild_live_blocks() -> void:
-	var reach := float(_full_view)
-	if reach <= 0.0:
-		_live_blocks = []
-		_live_meshed = {}
-		_live_key = ""
-		return
-	var local := _terrain.to_local(_viewer.global_position)
-	var key := "%d,%d,%d,%d" % [
-		_voxel_to_block(floori(local.x)),
-		_voxel_to_block(floori(local.y)),
-		_voxel_to_block(floori(local.z)),
-		_full_view,
-	]
-	if key == _live_key:
-		return
-	var vertical := reach * float(_viewer.view_distance_vertical_ratio)
-	var disk := float(_start_disk_chunks() * MESH_BLOCK_SIZE)
-	var disk2 := disk * disk
-	var reach2 := reach * reach
-	var min_voxel := Vector3i(floori(local.x - reach), floori(local.y - vertical), floori(local.z - reach))
-	var max_voxel := Vector3i(floori(local.x + reach), floori(local.y + vertical), floori(local.z + reach))
-	var block_min := Vector3i(_voxel_to_block(min_voxel.x), _voxel_to_block(min_voxel.y), _voxel_to_block(min_voxel.z))
-	var block_max := Vector3i(_voxel_to_block(max_voxel.x), _voxel_to_block(max_voxel.y), _voxel_to_block(max_voxel.z))
-	var next: Array[Vector3i] = []
-	if block_max.x > block_min.x and block_max.y > block_min.y and block_max.z > block_min.z:
-		var half := float(MESH_BLOCK_SIZE) * 0.5
-		for bz in range(block_min.z, block_max.z):
-			for by in range(block_min.y, block_max.y):
-				for bx in range(block_min.x, block_max.x):
-					var origin := Vector3i(bx, by, bz) * MESH_BLOCK_SIZE
-					var mid := Vector3(origin) + Vector3(half, half, half)
-					var sx := mid.x - _spawn_xz.x
-					var sz := mid.z - _spawn_xz.y
-					if sx * sx + sz * sz > disk2:
-						continue
-					var lx := mid.x - local.x
-					var ly := mid.y - local.y
-					var lz := mid.z - local.z
-					if lx * lx + lz * lz > reach2:
-						continue
-					if absf(ly) > vertical:
-						continue
-					next.append(origin)
-	var keep := {}
-	for origin in next:
-		if _live_meshed.has(origin):
-			keep[origin] = true
-	_live_blocks = next
-	_live_meshed = keep
-	_live_probe = 0
-	_live_key = key
-
-
-func _probe_live_blocks() -> void:
-	var frame := Engine.get_process_frames()
-	if frame != _live_probe_frame:
-		_live_probe_frame = frame
-		_live_probes_left = _LIVE_PROBES_PER_FRAME
-	if _live_probes_left <= 0 or _live_blocks.is_empty():
-		return
-	if _lod_is_sampling():
-		return
-	var extent := Vector3(MESH_BLOCK_SIZE, MESH_BLOCK_SIZE, MESH_BLOCK_SIZE) - Vector3.ONE
-	var n := _live_blocks.size()
-	var attempts := 0
-	while _live_probes_left > 0 and attempts < n:
-		attempts += 1
-		var origin: Vector3i = _live_blocks[_live_probe % n]
-		_live_probe = (_live_probe + 1) % n
-		if _live_meshed.has(origin):
-			continue
-		if not _MoonGenerator.block_in_view_sphere(origin, MESH_BLOCK_SIZE):
-			continue
-		_live_probes_left -= 1
-		var area := AABB(Vector3(origin), extent)
-		if bool(_terrain.call(&"is_area_meshed", area)):
-			_live_meshed[origin] = true
-
-
-func _lod_start_counts() -> Vector2i:
-	if _lod == null or not is_instance_valid(_lod) or not _lod.is_inside_tree():
-		return Vector2i(0, 1)
-	if not _lod.has_method(&"start_disk_counts"):
-		return Vector2i(0, 1)
-	var counts: Variant = _lod.call(&"start_disk_counts")
-	if counts is Vector2i:
-		return counts
-	return Vector2i(0, 1)
-
-
-func _attach_lod(terrain: VoxelTerrain, generator: Object) -> void:
-	var world := terrain.get_parent()
-	if world == null:
-		return
-	var lod := _LodTerrain.new()
-	lod.name = &"LodTerrain"
-	var spawn := Vector2.ZERO
-	if _player is Node3D:
-		var local := terrain.to_local((_player as Node3D).global_position)
-		spawn = Vector2(local.x, local.z)
-	_spawn_xz = spawn
-	lod.configure(generator, spawn, terrain)
-	_lod = lod
-	# World is still entering the tree here, so a direct add_child is rejected.
-	world.add_child.call_deferred(lod)
-
-
-## Blocks of the viewer box whose centers pass the play test (horizontal radius and vertical band).
-## is_area_meshed does not generate. Diagonal corners and blocks outside that band are left out.
-## A few blocks per frame. The whole box used to wait on one frame.
-func _spawn_ring_ready() -> bool:
-	if _terrain == null or _viewer == null:
-		return false
-	# The 1 m sample holds the generator. is_area_meshed waits on that same
-	# terrain lock, so the frame never returns. Ask again once the sample is done.
-	if _lod_is_sampling():
-		return false
+func _lock_spawn() -> bool:
+	if _spawn_locked:
+		return true
 	if _player == null or not is_instance_valid(_player):
 		return false
 	if not ("world_spawn_ready" in _player) or not bool(_player.get(&"world_spawn_ready")):
 		return false
-	if not _terrain.has_method(&"is_area_meshed"):
+	if _viewer == null or _terrain == null:
 		return false
-	_rebuild_ring_blocks()
-	_probe_ring_blocks()
-	if _ring_blocks.is_empty():
-		return false
-	for origin in _ring_blocks:
-		if not _ring_meshed.has(origin):
-			return false
+	var body := _viewer.global_position
+	var marked: Variant = _player.get(&"world_spawn")
+	if marked is Vector3:
+		body = marked
+	var body_local := _terrain.to_local(body)
+	_spawn_chunk = Vector2i(_voxel_to_block(floori(body_local.x)), _voxel_to_block(floori(body_local.z)))
+	_spawn_local = _terrain.to_local(_viewer.global_position)
+	_gate_side = _start_square_chunks()
+	var half := _gate_side >> 1
+	_chunk_origin = _spawn_chunk - Vector2i(half, half)
+	_gate_count = _gate_side * _gate_side
+	_chunk_listed.resize(_gate_count)
+	_chunk_listed.fill(false)
+	_chunk_total.resize(_gate_count)
+	_chunk_total.fill(0)
+	_chunk_meshed.resize(_gate_count)
+	_chunk_meshed.fill(0)
+	_spawn_locked = true
 	return true
 
 
-func _rebuild_ring_blocks() -> void:
-	var local := _terrain.to_local(_viewer.global_position)
-	var reach := float(_viewer.view_distance)
-	var vertical := reach * float(_viewer.view_distance_vertical_ratio)
-	var key := "%d,%d,%d,%d" % [
-		_voxel_to_block(floori(local.x)),
-		_voxel_to_block(floori(local.y)),
-		_voxel_to_block(floori(local.z)),
-		int(reach),
-	]
-	if key == _ring_key:
+## Hands the square to one pool task. Returns immediately. Does not walk columns.
+## If the pool runs the task on this caller, it is rejected and tried on a later frame.
+func _start_gate_list() -> void:
+	if _gate_task_started or _MoonGenerator.shutting_down:
 		return
-	var min_voxel := Vector3i(floori(local.x - reach), floori(local.y - vertical), floori(local.z - reach))
-	var max_voxel := Vector3i(floori(local.x + reach), floori(local.y + vertical), floori(local.z + reach))
-	var block_min := Vector3i(_voxel_to_block(min_voxel.x), _voxel_to_block(min_voxel.y), _voxel_to_block(min_voxel.z))
-	var block_max := Vector3i(_voxel_to_block(max_voxel.x), _voxel_to_block(max_voxel.y), _voxel_to_block(max_voxel.z))
-	var next: Array[Vector3i] = []
-	if block_max.x > block_min.x and block_max.y > block_min.y and block_max.z > block_min.z:
-		for bz in range(block_min.z, block_max.z):
-			for by in range(block_min.y, block_max.y):
-				for bx in range(block_min.x, block_max.x):
-					var origin := Vector3i(bx, by, bz) * MESH_BLOCK_SIZE
-					if not _MoonGenerator.block_in_view_sphere(origin, MESH_BLOCK_SIZE):
-						continue
-					next.append(origin)
-	var keep := {}
-	for origin in next:
-		if _ring_meshed.has(origin):
-			keep[origin] = true
-	_ring_blocks = next
-	_ring_meshed = keep
-	_ring_probe = 0
-	_ring_key = key
+	if WorkerThreadPool.get_caller_task_id() != -1:
+		return
+	var generator := _surface_generator()
+	if generator == null:
+		return
+	var walk := _GateWalk.new()
+	_gate_walk = walk
+	_gate_task_started = true
+	WorkerThreadPool.add_task(
+		Callable(walk, &"run").bind(
+			generator,
+			_gate_side,
+			_chunk_origin,
+			_spawn_chunk,
+			_spawn_local,
+			_gate_horizontal(),
+			_sky_cap_block(),
+			float(_UNDERGROUND_RADIUS),
+			MESH_BLOCK_SIZE
+		),
+		false,
+		"Start square blocks"
+	)
+	walk.mutex.lock()
+	var dropped := walk.finished and walk.rejected
+	walk.mutex.unlock()
+	if dropped:
+		_gate_task_started = false
+		_gate_walk = null
 
 
-func _probe_ring_blocks() -> void:
-	if _ring_blocks.is_empty():
+## Copies the block list only after the worker has stored it. Does not wait and does not sample.
+func _install_finished_list() -> void:
+	if _gate_list_installed or _gate_walk == null or _MoonGenerator.shutting_down:
 		return
-	# One voxel short of the next block, so the test does not require a neighbor that stays unloaded.
+	var walk := _gate_walk
+	walk.mutex.lock()
+	var ready := walk.finished and not walk.rejected
+	var blocks := walk.blocks
+	var owners := walk.owners
+	walk.mutex.unlock()
+	if not ready:
+		return
+	_gate_list_installed = true
+	_probe_blocks = blocks
+	var totals: Array[int] = []
+	totals.resize(_gate_count)
+	totals.fill(0)
+	var count := mini(blocks.size(), owners.size())
+	for i in count:
+		var chunk := owners[i]
+		if chunk < 0 or chunk >= _gate_count:
+			continue
+		_origin_chunk[blocks[i]] = chunk
+		totals[chunk] = int(totals[chunk]) + 1
+	for i in _gate_count:
+		_chunk_total[i] = int(totals[i])
+		_chunk_listed[i] = true
+
+
+func _probe_gate() -> void:
+	var count := _probe_blocks.size()
+	if count == 0 or _terrain == null or not _terrain.has_method(&"is_area_meshed"):
+		return
+	# One voxel short of the next block, so the test does not require an unloaded neighbor.
 	var extent := Vector3(MESH_BLOCK_SIZE, MESH_BLOCK_SIZE, MESH_BLOCK_SIZE) - Vector3.ONE
-	var n := _ring_blocks.size()
-	var probes := _RING_PROBES_PER_FRAME
+	var probes := _GATE_PROBES
 	var attempts := 0
-	while probes > 0 and attempts < n:
+	while probes > 0 and attempts < count and _meshed_count < count:
 		attempts += 1
-		var origin: Vector3i = _ring_blocks[_ring_probe % n]
-		_ring_probe = (_ring_probe + 1) % n
-		if _ring_meshed.has(origin):
+		var origin := _probe_blocks[_probe_cursor]
+		_probe_cursor = (_probe_cursor + 1) % count
+		if _meshed.has(origin):
 			continue
 		probes -= 1
 		var area := AABB(Vector3(origin), extent)
 		if bool(_terrain.call(&"is_area_meshed", area)):
-			_ring_meshed[origin] = true
+			_meshed[origin] = true
+			_meshed_count += 1
+			var chunk := int(_origin_chunk[origin])
+			_chunk_meshed[chunk] = int(_chunk_meshed[chunk]) + 1
+
+
+func _gate_horizontal() -> float:
+	return float(mini(_square_reach(), maxi(_full_view, 1)))
+
+
+## Far edge of the outer chunk when the body sits on the near edge of the spawn chunk.
+func _square_reach() -> int:
+	var side := _gate_side if _spawn_locked else _start_square_chunks()
+	var half := side >> 1
+	return maxi((half + 1) * MESH_BLOCK_SIZE, _SPAWN_VIEW_VOXELS)
+
+
+func _start_square_chunks() -> int:
+	var value: Variant = Balance.get(&"start_square_chunks")
+	if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
+		return 5
+	return maxi(int(value), 1)
+
+
+## Column depth, hill amplitude, tallest raised rim, and the margin. Same sum the generator publishes.
+func _sky_cap_m() -> float:
+	return (
+		float(Balance.column_depth)
+		+ float(Balance.hill_amplitude)
+		+ float(Balance.crater_rim_height_max)
+		+ _SKY_MARGIN_M
+	)
+
+
+## Surface half-extent is the sky cap. At full shelter the viewer is the 112 m sphere.
+func _viewer_vertical_m(shelter: float) -> float:
+	if shelter >= 1.0:
+		return float(_UNDERGROUND_RADIUS)
+	return _sky_cap_m()
+
+
+func _sky_cap_block() -> int:
+	return _voxel_to_block(floori(_sky_cap_m()))
+
+
+func _surface_generator() -> Object:
+	if _terrain == null or not _terrain.has_method(&"get_generator"):
+		return null
+	var generator: Variant = _terrain.call(&"get_generator")
+	if generator is Object and (generator as Object).has_method(&"surface_height"):
+		return generator
+	return null
+
+
+func _shelter_amount() -> float:
+	var sim := _environment_sim()
+	if sim == null:
+		return 0.0
+	return clampf(float(sim.call(&"shelter_amount")), 0.0, 1.0)
+
+
+func _environment_sim() -> Node:
+	if is_instance_valid(_sim) and _sim_ready:
+		return _sim
+	_sim = null
+	_sim_ready = false
+	var tree := get_tree()
+	if tree == null:
+		return null
+	var found := tree.get_first_node_in_group(&"environment_sim")
+	if found == null or not found.has_method(&"shelter_amount"):
+		return null
+	_sim = found
+	_sim_ready = true
+	return _sim
 
 
 func _voxel_to_block(voxel: int) -> int:
@@ -731,3 +764,119 @@ static func _hash01(x: int, y: int, salt: int) -> float:
 	n = (n ^ (n >> 13)) * 1274126177
 	n = n ^ (n >> 16)
 	return float(absi(n % 1000003)) / 1000002.0
+
+
+## Start-square walk. RefCounted, not a node, so quitting can free TerrainSetup while this returns.
+class _GateWalk extends RefCounted:
+	const _Moon := preload("res://scripts/world/moon_generator.gd")
+	var mutex := Mutex.new()
+	var finished := false
+	var rejected := false
+	var blocks: Array[Vector3i] = []
+	var owners: Array[int] = []
+
+	func run(
+		generator: Object,
+		side: int,
+		chunk_origin: Vector2i,
+		spawn_chunk: Vector2i,
+		spawn_local: Vector3,
+		reach: float,
+		cap_block: int,
+		vertical_m: float,
+		block_size: int
+	) -> void:
+		if _stop(generator):
+			return
+		var found_blocks: Array[Vector3i] = []
+		var found_owners: Array[int] = []
+		var columns := block_size * block_size
+		var count := side * side
+		for chunk in count:
+			if _stop(generator):
+				return
+			var cx := chunk_origin.x + (chunk % side)
+			var cz := chunk_origin.y + int(chunk / float(side))
+			var deep := maxi(absi(cx - spawn_chunk.x), absi(cz - spawn_chunk.y)) <= 1
+			var block_x := cx * block_size
+			var block_z := cz * block_size
+			var pending := {}
+			for column in columns:
+				if _stop(generator):
+					return
+				var x := block_x + (column % block_size)
+				var z := block_z + int(column / float(block_size))
+				_remember_column(
+					generator,
+					x,
+					z,
+					block_x,
+					block_z,
+					deep,
+					spawn_local,
+					reach,
+					cap_block,
+					vertical_m,
+					block_size,
+					pending
+				)
+			for key in pending.keys():
+				var origin: Vector3i = key
+				found_blocks.append(origin)
+				found_owners.append(chunk)
+		mutex.lock()
+		blocks = found_blocks
+		owners = found_owners
+		rejected = false
+		finished = true
+		mutex.unlock()
+
+	func _stop(generator: Object) -> bool:
+		if (
+			_Moon.shutting_down
+			or OS.get_thread_caller_id() == OS.get_main_thread_id()
+			or not is_instance_valid(generator)
+		):
+			_finish(true)
+			return true
+		return false
+
+	func _finish(did_reject: bool) -> void:
+		mutex.lock()
+		rejected = did_reject
+		finished = true
+		mutex.unlock()
+
+	func _remember_column(
+		generator: Object,
+		x: int,
+		z: int,
+		block_x: int,
+		block_z: int,
+		deep: bool,
+		spawn_local: Vector3,
+		reach: float,
+		cap_block: int,
+		vertical_m: float,
+		block_size: int,
+		pending: Dictionary
+	) -> void:
+		if _Moon.shutting_down or not is_instance_valid(generator):
+			return
+		var surface := int(generator.call(&"surface_height", x, z))
+		var ground_block := int(floor(float(surface - 1) / float(block_size)))
+		var low_block := ground_block
+		if deep:
+			low_block = int(floor(float(surface - int(vertical_m)) / float(block_size)))
+		low_block = maxi(low_block, 0)
+		var high_block := maxi(ground_block, cap_block)
+		var half := float(block_size) * 0.5
+		for by in range(low_block, high_block + 1):
+			var origin := Vector3i(block_x, by * block_size, block_z)
+			var center := Vector3(origin) + Vector3(half, half, half)
+			if (
+				absf(center.x - spawn_local.x) <= reach
+				and absf(center.z - spawn_local.z) <= reach
+				and absf(center.y - spawn_local.y) <= vertical_m
+			):
+				pending[origin] = true

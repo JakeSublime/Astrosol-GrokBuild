@@ -3,6 +3,7 @@ extends MeshInstance3D
 ## A ray onto the real surface passes over a wall. A ray into a buried room hits one.
 ## Open pits stay lit: those rays come through the dug opening, not this distant wall.
 ## No collision and no voxel edits. The mesh is not drawn in the color pass.
+## A worker samples the rim. The frame installs at most one finished mesh.
 
 ## One mesh block. The shell is rebuilt after the camera moves about this far.
 const REBUILD_DISTANCE := 16.0
@@ -16,12 +17,185 @@ const FLOOR_THICKNESS := 1.0
 
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 
-var _box_tris := PackedInt32Array()
 var _anchor := Vector2(INF, INF)
 var _half := -1.0
 var _has_shell := false
 var _camera: Camera3D
 var _generator: RefCounted
+var _box_tris := PackedInt32Array()
+
+
+## The pool task holds this, not the mesh node. Quit can free the node while a walk is still leaving.
+## The mutex is process-lifetime and is never freed.
+class _ShellTask extends RefCounted:
+	const _Moon := preload("res://scripts/world/moon_generator.gd")
+	static var _mutex := Mutex.new()
+	static var _busy := false
+	static var _pending_ready := false
+	static var _pending_verts := PackedVector3Array()
+	static var _pending_indices := PackedInt32Array()
+	static var _pending_flat := Vector2.ZERO
+	static var _pending_half := 0.0
+
+	var generator: RefCounted
+	var center := Vector3.ZERO
+	var half := 0.0
+	var tris := PackedInt32Array()
+
+	static func try_begin() -> bool:
+		_mutex.lock()
+		if _busy:
+			_mutex.unlock()
+			return false
+		_busy = true
+		_mutex.unlock()
+		return true
+
+	static func release_worker() -> void:
+		_mutex.lock()
+		_busy = false
+		_mutex.unlock()
+
+	static func take_job() -> Dictionary:
+		_mutex.lock()
+		if not _pending_ready:
+			_mutex.unlock()
+			return {}
+		var job := {
+			"verts": _pending_verts,
+			"indices": _pending_indices,
+			"flat": _pending_flat,
+			"half": _pending_half,
+		}
+		_pending_verts = PackedVector3Array()
+		_pending_indices = PackedInt32Array()
+		_pending_ready = false
+		_mutex.unlock()
+		return job
+
+	static func _publish(verts: PackedVector3Array, indices: PackedInt32Array, flat: Vector2, shell_half: float) -> void:
+		_mutex.lock()
+		if _Moon.shutting_down:
+			_busy = false
+			_mutex.unlock()
+			return
+		_pending_verts = verts
+		_pending_indices = indices
+		_pending_flat = flat
+		_pending_half = shell_half
+		_pending_ready = true
+		_busy = false
+		_mutex.unlock()
+
+	## Pool thread. surface_height only. No scene tree, no ArrayMesh, no mutex across the walk.
+	## A run on the main thread means the pool executed this on the caller. Leave the shell stale.
+	func run(spacing: float, wall: float, floor_top: float, floor_thick: float) -> void:
+		if _Moon.shutting_down or _on_main_thread():
+			release_worker()
+			return
+		if generator == null or not is_instance_valid(generator):
+			release_worker()
+			return
+		var min_x := center.x - half
+		var max_x := center.x + half
+		var min_z := center.z - half
+		var max_z := center.z + half
+		var verts := PackedVector3Array()
+		var indices := PackedInt32Array()
+		var ok := _fill_slab(verts, indices, max_x - wall, max_x, min_z, max_z, spacing)
+		ok = ok and _fill_slab(verts, indices, min_x, min_x + wall, min_z, max_z, spacing)
+		ok = ok and _fill_slab(verts, indices, min_x + wall, max_x - wall, max_z - wall, max_z, spacing)
+		ok = ok and _fill_slab(verts, indices, min_x + wall, max_x - wall, min_z, min_z + wall, spacing)
+		if not ok or _Moon.shutting_down:
+			release_worker()
+			return
+		_add_box(
+			verts,
+			indices,
+			Vector3(min_x, floor_top, min_z),
+			Vector3(max_x - min_x, floor_thick, max_z - min_z)
+		)
+		if _Moon.shutting_down:
+			release_worker()
+			return
+		_publish(verts, indices, Vector2(center.x, center.z), half)
+
+	func _fill_slab(
+		verts: PackedVector3Array,
+		indices: PackedInt32Array,
+		x0: float,
+		x1: float,
+		z0: float,
+		z1: float,
+		spacing: float
+	) -> bool:
+		if _Moon.shutting_down:
+			return false
+		if x1 <= x0 or z1 <= z0:
+			return true
+		var x := x0
+		while x < x1:
+			var cell_x1 := minf(x + spacing, x1)
+			var z := z0
+			while z < z1:
+				if _Moon.shutting_down:
+					return false
+				var cell_z1 := minf(z + spacing, z1)
+				var top := _highest_surface(x, cell_x1, z, cell_z1)
+				if top < 0.0:
+					return false
+				if top > 0.0:
+					_add_box(verts, indices, Vector3(x, 0.0, z), Vector3(cell_x1 - x, top, cell_z1 - z))
+				z = cell_z1
+			x = cell_x1
+		return true
+
+	func _highest_surface(x0: float, x1: float, z0: float, z1: float) -> float:
+		if _Moon.shutting_down or generator == null or not is_instance_valid(generator):
+			return -1.0
+		var ix0 := floori(x0)
+		var iz0 := floori(z0)
+		var ix1 := maxi(ceili(x1) - 1, ix0)
+		var iz1 := maxi(ceili(z1) - 1, iz0)
+		var mid_x := clampi(floori((x0 + x1) * 0.5), ix0, ix1)
+		var mid_z := clampi(floori((z0 + z1) * 0.5), iz0, iz1)
+		var points := PackedVector2Array([
+			Vector2(ix0, iz0),
+			Vector2(ix1, iz0),
+			Vector2(ix0, iz1),
+			Vector2(ix1, iz1),
+			Vector2(mid_x, mid_z),
+		])
+		var best := 0.0
+		for point in points:
+			if _Moon.shutting_down or not is_instance_valid(generator):
+				return -1.0
+			best = maxf(best, float(generator.call(&"surface_height", int(point.x), int(point.y))))
+		return best
+
+	func _add_box(verts: PackedVector3Array, indices: PackedInt32Array, origin: Vector3, size: Vector3) -> void:
+		if size.x <= 0.0 or size.y <= 0.0 or size.z <= 0.0:
+			return
+		var base := verts.size()
+		var x0 := origin.x
+		var y0 := origin.y
+		var z0 := origin.z
+		var x1 := origin.x + size.x
+		var y1 := origin.y + size.y
+		var z1 := origin.z + size.z
+		verts.push_back(Vector3(x0, y0, z0))
+		verts.push_back(Vector3(x1, y0, z0))
+		verts.push_back(Vector3(x1, y1, z0))
+		verts.push_back(Vector3(x0, y1, z0))
+		verts.push_back(Vector3(x0, y0, z1))
+		verts.push_back(Vector3(x1, y0, z1))
+		verts.push_back(Vector3(x1, y1, z1))
+		verts.push_back(Vector3(x0, y1, z1))
+		for offset in tris:
+			indices.push_back(base + int(offset))
+
+	static func _on_main_thread() -> bool:
+		return OS.get_thread_caller_id() == OS.get_main_thread_id()
 
 
 func _ready() -> void:
@@ -43,6 +217,9 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
+	if _MoonGenerator.shutting_down:
+		return
+	_install_ready_shell()
 	var terrain := get_parent() as VoxelTerrain
 	if terrain == null:
 		return
@@ -51,7 +228,7 @@ func _process(_delta: float) -> void:
 	if camera == null or generator == null:
 		return
 	var extents := _box_half_extents(terrain, camera)
-	# Walls stand on the horizontal edges. Vertical is the same axis (ratio 1).
+	# Horizontal rim only. Vertical reach is the sky cap, not the height of this mesh.
 	var half := extents.x
 	if half < 1.0 or extents.y <= 0.0:
 		return
@@ -59,15 +236,57 @@ func _process(_delta: float) -> void:
 	var flat := Vector2(local.x, local.z)
 	if _has_shell and is_equal_approx(_half, half) and flat.distance_to(_anchor) < REBUILD_DISTANCE:
 		return
-	_rebuild(generator, local, half)
-	_anchor = flat
-	_half = half
+	_start_shell_worker(generator, local, half)
+
+
+func _install_ready_shell() -> void:
+	var job := _ShellTask.take_job()
+	if job.is_empty():
+		return
+	var verts: PackedVector3Array = job["verts"]
+	var indices: PackedInt32Array = job["indices"]
+	if verts.is_empty():
+		mesh = null
+	else:
+		var arrays: Array = []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = verts
+		arrays[Mesh.ARRAY_INDEX] = indices
+		var built := ArrayMesh.new()
+		built.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		mesh = built
+	_anchor = job["flat"]
+	_half = float(job["half"])
 	_has_shell = true
 
 
+func _start_shell_worker(generator: _MoonGenerator, center: Vector3, half: float) -> void:
+	if _MoonGenerator.shutting_down:
+		return
+	# add_task from a pool thread runs on that caller when the pool is busy.
+	if WorkerThreadPool.get_caller_task_id() != -1:
+		return
+	if OS.get_thread_caller_id() != OS.get_main_thread_id():
+		return
+	if not _ShellTask.try_begin():
+		return
+	var task := _ShellTask.new()
+	task.generator = generator
+	task.center = center
+	task.half = half
+	task.tris = _box_tris
+	var task_id := WorkerThreadPool.add_task(
+		Callable(task, &"run").bind(COLUMN_SPACING, WALL_THICKNESS, FLOOR_TOP, FLOOR_THICKNESS),
+		false,
+		"Shadow shell"
+	)
+	if task_id == -1:
+		_ShellTask.release_worker()
+
+
 func _box_half_extents(terrain: VoxelTerrain, camera: Camera3D) -> Vector2:
-	# terrain_setup stores one axis on max_view_distance and on the viewer.
-	# view_distance_vertical_ratio is 1, so both half-extents are that axis.
+	# Horizontal half-extent is the loaded view and the shell's rim.
+	# Vertical reach is the sky cap on the viewer. The shell is not that tall.
 	var horizontal := float(terrain.max_view_distance)
 	var ratio := 1.0
 	var viewer := camera.get_node_or_null(^"VoxelViewer") as VoxelViewer
@@ -101,108 +320,3 @@ func _terrain_generator(terrain: Node) -> _MoonGenerator:
 		_generator = found
 		return _generator as _MoonGenerator
 	return null
-
-
-func _rebuild(generator: _MoonGenerator, center: Vector3, half: float) -> void:
-	var min_x := center.x - half
-	var max_x := center.x + half
-	var min_z := center.z - half
-	var max_z := center.z + half
-	var thick := WALL_THICKNESS
-	var verts := PackedVector3Array()
-	var indices := PackedInt32Array()
-	# Thickness sits inside the view box so the outer face is the loaded boundary.
-	_fill_slab(generator, verts, indices, max_x - thick, max_x, min_z, max_z)
-	_fill_slab(generator, verts, indices, min_x, min_x + thick, min_z, max_z)
-	_fill_slab(generator, verts, indices, min_x + thick, max_x - thick, max_z - thick, max_z)
-	_fill_slab(generator, verts, indices, min_x + thick, max_x - thick, min_z, min_z + thick)
-	_add_box(
-		verts,
-		indices,
-		Vector3(min_x, FLOOR_TOP, min_z),
-		Vector3(max_x - min_x, FLOOR_THICKNESS, max_z - min_z)
-	)
-	if verts.is_empty():
-		mesh = null
-		return
-	var arrays: Array = []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = verts
-	arrays[Mesh.ARRAY_INDEX] = indices
-	var built := ArrayMesh.new()
-	built.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	mesh = built
-
-
-## Columns from bedrock (y = 0) up to the highest surface in each ~8 m cell.
-## The max keeps a dip from opening a gap between the wall and taller ground beside it.
-func _fill_slab(
-	generator: _MoonGenerator,
-	verts: PackedVector3Array,
-	indices: PackedInt32Array,
-	x0: float,
-	x1: float,
-	z0: float,
-	z1: float
-) -> void:
-	if x1 <= x0 or z1 <= z0:
-		return
-	var x := x0
-	while x < x1:
-		var cell_x1 := minf(x + COLUMN_SPACING, x1)
-		var z := z0
-		while z < z1:
-			var cell_z1 := minf(z + COLUMN_SPACING, z1)
-			var top := _highest_surface(generator, x, cell_x1, z, cell_z1)
-			if top > 0.0:
-				_add_box(
-					verts,
-					indices,
-					Vector3(x, 0.0, z),
-					Vector3(cell_x1 - x, top, cell_z1 - z)
-				)
-			z = cell_z1
-		x = cell_x1
-
-
-## Four corners and the center. surface_height is the first empty voxel, so the tallest sample closes the wall.
-func _highest_surface(generator: _MoonGenerator, x0: float, x1: float, z0: float, z1: float) -> float:
-	var ix0 := floori(x0)
-	var iz0 := floori(z0)
-	var ix1 := maxi(ceili(x1) - 1, ix0)
-	var iz1 := maxi(ceili(z1) - 1, iz0)
-	var mid_x := clampi(floori((x0 + x1) * 0.5), ix0, ix1)
-	var mid_z := clampi(floori((z0 + z1) * 0.5), iz0, iz1)
-	var points := PackedVector2Array([
-		Vector2(ix0, iz0),
-		Vector2(ix1, iz0),
-		Vector2(ix0, iz1),
-		Vector2(ix1, iz1),
-		Vector2(mid_x, mid_z),
-	])
-	var best := 0.0
-	for point in points:
-		best = maxf(best, float(generator.surface_height(int(point.x), int(point.y))))
-	return best
-
-
-func _add_box(verts: PackedVector3Array, indices: PackedInt32Array, origin: Vector3, size: Vector3) -> void:
-	if size.x <= 0.0 or size.y <= 0.0 or size.z <= 0.0:
-		return
-	var base := verts.size()
-	var x0 := origin.x
-	var y0 := origin.y
-	var z0 := origin.z
-	var x1 := origin.x + size.x
-	var y1 := origin.y + size.y
-	var z1 := origin.z + size.z
-	verts.push_back(Vector3(x0, y0, z0))
-	verts.push_back(Vector3(x1, y0, z0))
-	verts.push_back(Vector3(x1, y1, z0))
-	verts.push_back(Vector3(x0, y1, z0))
-	verts.push_back(Vector3(x0, y0, z1))
-	verts.push_back(Vector3(x1, y0, z1))
-	verts.push_back(Vector3(x1, y1, z1))
-	verts.push_back(Vector3(x0, y1, z1))
-	for offset in _box_tris:
-		indices.push_back(base + int(offset))

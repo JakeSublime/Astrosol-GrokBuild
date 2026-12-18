@@ -8,8 +8,8 @@ extends RefCounted
 ## Desktop debug and release libraries are in addons/godot-sqlite/bin/.
 ##
 ## _mutex guards the in-memory chunk map, the pending list, and _db.
-## Voxel workers call try_restore and store_type_channel. Those only copy bytes
-## under the mutex. They do not call SQLite.
+## Voxel workers call try_restore, peek_type_bytes, and store_type_bytes. Those only
+## copy bytes under the mutex. They do not call SQLite.
 ##
 ## flush_pending runs on the main thread and holds _mutex for the whole write.
 ## A worker therefore cannot be inside try_restore or store_type_channel while
@@ -114,6 +114,31 @@ func store_type_channel(origin_in_voxels: Vector3i, lod: int, out_buffer: VoxelB
 		_pending_set[key] = true
 		_pending_order.append(key)
 	_mutex.unlock()
+
+
+## Stores type-channel bytes the generator already built. Does not read a buffer.
+func store_type_bytes(origin_in_voxels: Vector3i, lod: int, bytes: PackedByteArray) -> void:
+	if bytes.is_empty():
+		return
+	var stored := bytes.duplicate()
+	var key := _chunk_key(origin_in_voxels, lod)
+	_mutex.lock()
+	_chunks[key] = stored
+	if not _pending_set.has(key):
+		_pending_set[key] = true
+		_pending_order.append(key)
+	_mutex.unlock()
+
+
+## A copy of stored bytes, or empty when this run has not filled that block.
+func peek_type_bytes(origin_in_voxels: Vector3i, lod: int) -> PackedByteArray:
+	var key := _chunk_key(origin_in_voxels, lod)
+	_mutex.lock()
+	var bytes := PackedByteArray()
+	if _chunks.has(key):
+		bytes = (_chunks[key] as PackedByteArray).duplicate()
+	_mutex.unlock()
+	return bytes
 
 
 ## Main thread. Writes up to max_count pending chunks and retires those keys.

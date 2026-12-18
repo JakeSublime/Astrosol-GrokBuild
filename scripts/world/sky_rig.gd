@@ -13,6 +13,10 @@ const GIANT_LEGACY_DISTANCE := 400.0
 const GIANT_TILT_DEG := 25.0
 ## t=0 is about +10° on the western horizon. Angle increases, so the giant sets.
 const GIANT_PHASE := -10.0 * PI / 180.0
+## Mesh blocks are 16 m. The surface axis is how many of those fit inside chunk_sphere_radius.
+const _MESH_BLOCK_M := 16.0
+## Sky cap margin above column depth, hill amplitude, and the tallest rim. Not a balance.cfg key.
+const _SKY_MARGIN_M := 2.0
 
 var _elapsed: float = 0.0
 var _clock_cycle: float = 2400.0
@@ -106,11 +110,38 @@ func clock_text() -> String:
 	minute_of_day = posmod(minute_of_day, 24 * 60)
 	return "%02d:%02d" % [minute_of_day / 60, minute_of_day % 60]
 
+## Far corner of the full surface box. Set when the light is built, not from a walk of the world.
+## Splits, bias, pancake, and map size stay on the engine defaults.
+func _directional_shadow_distance() -> float:
+	var horizontal := _surface_axis_m()
+	var vertical := _sky_cap_m()
+	return sqrt(horizontal * horizontal + vertical * vertical + horizontal * horizontal)
+
+
+## Same axis the surface viewer uses: the cube of 16 m blocks that still fits in the sphere.
+func _surface_axis_m() -> float:
+	var sphere := maxi(Balance.chunk_sphere_radius, int(_MESH_BLOCK_M))
+	var blocks := int(floor(float(sphere) / (_MESH_BLOCK_M * sqrt(3.0))))
+	blocks = maxi(blocks, 1)
+	return float(blocks) * _MESH_BLOCK_M
+
+
+## Column depth, plus hill amplitude, plus the tallest crater rim, plus the 2 m margin.
+func _sky_cap_m() -> float:
+	return (
+		float(Balance.column_depth)
+		+ float(Balance.hill_amplitude)
+		+ float(Balance.crater_rim_height_max)
+		+ _SKY_MARGIN_M
+	)
+
+
 func _build_sun() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.name = "Sun"
 	sun.light_color = Color(1.0, 0.94, 0.82)
 	sun.light_energy = 0.0
+	sun.directional_shadow_max_distance = _directional_shadow_distance()
 	sun.shadow_enabled = false
 	sun.visible = false
 	add_child(sun)
@@ -142,6 +173,7 @@ func _build_gas_giant() -> void:
 	light.name = "GasGiantLight"
 	light.light_color = _balance_color(&"giant_light_color", Color(0.16, 0.34, 0.24, 1.0))
 	light.light_energy = 0.0
+	light.directional_shadow_max_distance = _directional_shadow_distance()
 	light.shadow_enabled = false
 	light.visible = false
 	add_child(light)

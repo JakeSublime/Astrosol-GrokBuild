@@ -356,7 +356,6 @@ func _player_world_ready() -> bool:
 		return false
 	return bool(player.call(&"is_world_ready"))
 
-
 func _player() -> Node:
 	if is_instance_valid(_player_node) and _player_node.is_in_group(&"player"):
 		return _player_node
