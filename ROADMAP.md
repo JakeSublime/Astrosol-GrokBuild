@@ -29,8 +29,20 @@ Super night: both down. The starfield is the sky. No body light, warmth, or radi
 ### Radiation events
 Rare environmental events spike radiation above the normal sun and gas-giant rates, then fade.
 
-### Dust
-Fine regolith and electrostatic charge settle on equipment. Solar output drops and unsealed gear misbehaves until the player mitigates it.
+### Airborne dust
+The local star's radiation and static lift dust into the air. While the gas giant is up and the star is not, the air is almost clear. At night there is no airborne dust.
+
+### Dust cover
+Dust clings to the suit while you are exposed. A faint coat shows on the visor. It is not a bar. The same depth measure that knows when you are fully underground slows the buildup as you go deeper. Fully underground, it stops.
+
+### Dust and integrity
+Cover does not harm the suit until it passes 50%. Above 50% integrity falls very slowly. Above 75% the loss is severe. Above 90% the dust rips the suit quickly. Fully underground, dust does not touch integrity.
+
+### Destatic
+Spending suit energy knocks the charge off and the dust falls away.
+
+### Cleaning room
+A placed block clears the suit more thoroughly than the personal destatic.
 
 ### Deep anomalies
 Deeper ground holds better materials. Below the current ore bands: voids, crystal formations, geothermal features, and materials that exist only at extreme depth. Some radioactive deposits are extreme enough that they need research before they become an RTG.
@@ -176,7 +188,7 @@ Display, audio, and controls from the main menu.
 A splash screen comes before the main menu.
 
 ### Readouts
-Grox keeps a dialogue log. The pack can show its energy list. Research status and the power readout sit with the other suit readouts.
+Grox keeps a dialogue log. The pack can show its energy list. Research status stays on a readout. Suit vitals move to the arm device.
 
 ## Progression
 
@@ -196,3 +208,87 @@ Extreme depths, the ultimate compute level, and advanced fabrication. Full memor
 
 ### Native modules
 Heavy generation and simulation can move into C++ modules. The world keeps streaming in chunks.
+
+## Helmet and visor
+
+### Framing
+A soft helmet edge darkens the corners and the top. The center stays clear.
+
+### Glass
+The visor is clear glass with faint fixed scratches and smudges that catch the light. At some angles the sun glints and flares on it.
+
+### Shade
+The shade flips down over the glass, cuts glare, plays a short mechanical sound, and moves with a short animation. The tint can shift color slightly while it is down.
+
+### Cracks
+Below 50% suit integrity a crack shows on the visor. Below 20% the glass is badly broken and oxygen starts leaking, seen and heard.
+
+## Suit audio
+
+### Breathing
+Helmet breathing is close-mic. It is slow and calm at rest, faster and labored under exertion or low oxygen, and strained when oxygen is very low.
+
+### Suit presence
+A quick head turn rubs fabric. Life support hums faintly. The interface clicks now and then.
+
+### Body
+Thirst brings a dry mouth. Hunger growls. Low health grunts.
+
+### Radiation tone
+A strange noise grows as radiation rises.
+
+### Leak
+Below 20% suit integrity, the oxygen leak hisses.
+
+## Suit state
+
+### Edge lights
+A soft light runs along the inside edge of the helmet. Past about half power, it dims as power falls.
+
+### Visor ice
+Low power, or a falling temperature, forms ice on the inside of the visor.
+
+### Felt, not barred
+Oxygen and power are read from the suit's sights and sounds. The permanent stat bars go away.
+
+## World feel
+
+### Edge fog
+A very faint dust fog builds with distance, a little stronger near the ground, enough to hide the 16-chunk edge.
+
+### Step dust
+Walking and jumping kick small puffs that hang in the low gravity.
+
+### Harsh sun
+Sunlit ground is bright and shadows are nearly black. The visor is what cuts that glare.
+
+### Suit camera
+Moving has a light low-gravity bob. A fast look or jump lags a little, so the camera feels attached to the suit.
+
+## Arm device
+
+### Readout
+A button raises a device on the arm. It shows oxygen, radiation, health, power, and the rest. No permanent stat HUD.
+
+### Heart line
+A wave on that device. Healthy is green and large. As health falls it shifts yellow, then orange, then red, beats faster, and shrinks. A percentage is shown.
+
+### Radiation view
+Near the damage threshold the view shifts yellow and wavers.
+
+### Wrist alarms
+When a resource runs low, or a harmful stat runs high, the arm device sounds an alarm.
+
+### Alert levels
+Minor, then major, then critical, as that stat gets worse.
+
+## Look
+
+### Voxel textures
+World block faces are high quality.
+
+### Item textures
+Equipment, tools, and other items are high quality.
+
+### Sky
+The starfield, the sun, and the gas giant are lively and realistic.

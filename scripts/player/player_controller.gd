@@ -18,8 +18,8 @@ const SPAWN_ATTEMPT_LIMIT: int = 40
 const HOVER_CLEARANCE: float = 50.0
 const STRIDE_SPEED: float = 0.2
 const STRIDE_RETURN: float = 8.0
-## VoxelTerrain mesh blocks are 16 m. The gate tests that size and does not generate.
-const MESH_BLOCK_SIZE := 16
+## VoxelTerrain mesh blocks are 32 m. The gate tests that size and does not generate.
+const MESH_BLOCK_SIZE := 32
 
 var alive: bool = true
 ## First successful surface snap. Respawn returns here. Later items may move this.

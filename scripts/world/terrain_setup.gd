@@ -3,9 +3,10 @@ extends Node
 ## Must be a child of VoxelTerrain and earlier in the tree than the player, so the
 ## generator exists before the player tries to spawn.
 
-const MESH_BLOCK_SIZE := 16
-## Spawn view is 16 voxels. That radius does not load a block on every side of the camera.
-const _SPAWN_VIEW_VOXELS := MESH_BLOCK_SIZE
+## Spawn view and start-square cells stay 16 m. The mesh edge is 32 m, not the spawn distance.
+const MESH_BLOCK_SIZE := 32
+const _SPAWN_VIEW_VOXELS := 16
+const _SQUARE_CHUNK_M := 16
 ## A few meters per frame after the start gate opens. Not a jump to the full radius.
 const _VIEW_GROW_VOXELS := 4
 ## Fully underground, the viewer is this radius on every axis.
@@ -86,6 +87,21 @@ const _BLOCK_FACE_SHADER := preload("res://scripts/world/block_face.gdshader")
 ## live reach are meshed, and the LOD cells in that disk are attached.
 signal load_gate_ready
 
+
+## The terrain sizes its blocks when it enters the tree. This runs while the
+## parent exists and is still outside the tree, so the 32 m edge is in place
+## before any 16 m buffer is allocated. Assigning it later crashes.
+func _notification(what: int) -> void:
+	if what != NOTIFICATION_PARENTED:
+		return
+	var terrain := get_parent() as VoxelTerrain
+	if terrain == null or terrain.is_inside_tree():
+		return
+	if int(terrain.mesh_block_size) == MESH_BLOCK_SIZE:
+		return
+	terrain.mesh_block_size = MESH_BLOCK_SIZE
+
+
 func _ready() -> void:
 	var terrain := get_parent() as VoxelTerrain
 	if terrain == null:
@@ -110,7 +126,11 @@ func _ready() -> void:
 	terrain.generate_collisions = true
 	terrain.collision_layer = 1
 	terrain.collision_mask = 1
-	terrain.mesh_block_size = MESH_BLOCK_SIZE
+	# Already 32 from the scene and from _notification before enter_tree.
+	# Setting it again here rebuilds buffers the engine sized at 16 and crashes.
+	if int(terrain.mesh_block_size) != MESH_BLOCK_SIZE:
+		push_warning("VoxelTerrain entered the tree with a %d m mesh block. It has to be 32 m before enter, or the engine keeps 16 m buffers and crashes." % int(terrain.mesh_block_size))
+		return
 	# VoxelTerrain keeps an axis-aligned box. The horizontal axis is shrunk so a corner
 	# of that reach stays inside Balance.chunk_sphere_radius. On the surface the vertical
 	# half-extent is the sky cap. Underground it is the 112 m sphere. Digging down moves
@@ -327,6 +347,7 @@ func _start_gate_list() -> void:
 			_gate_horizontal(),
 			_sky_cap_block(),
 			float(_UNDERGROUND_RADIUS),
+			_SQUARE_CHUNK_M,
 			MESH_BLOCK_SIZE
 		),
 		false,
@@ -406,7 +427,7 @@ func _gate_horizontal() -> float:
 func _square_reach() -> int:
 	var side := _gate_side if _spawn_locked else _start_square_chunks()
 	var half := side >> 1
-	return maxi((half + 1) * MESH_BLOCK_SIZE, _SPAWN_VIEW_VOXELS)
+	return maxi((half + 1) * _SQUARE_CHUNK_M, _SPAWN_VIEW_VOXELS)
 
 
 func _start_square_chunks() -> int:
@@ -470,7 +491,7 @@ func _environment_sim() -> Node:
 
 
 func _voxel_to_block(voxel: int) -> int:
-	return int(floor(float(voxel) / float(MESH_BLOCK_SIZE)))
+	return int(floor(float(voxel) / float(_SQUARE_CHUNK_M)))
 
 
 func _attach_light_shell(terrain: VoxelTerrain) -> void:
@@ -796,12 +817,14 @@ class _GateWalk extends RefCounted:
 		reach: float,
 		cap_block: int,
 		vertical_m: float,
-		block_size: int
+		block_size: int,
+		mesh_size: int
 	) -> void:
 		if _stop(generator):
 			return
 		var found_blocks: Array[Vector3i] = []
 		var found_owners: Array[int] = []
+		var seen := {}
 		var columns := block_size * block_size
 		var count := side * side
 		for chunk in count:
@@ -830,10 +853,14 @@ class _GateWalk extends RefCounted:
 					cap_block,
 					vertical_m,
 					block_size,
+					mesh_size,
 					pending
 				)
 			for key in pending.keys():
 				var origin: Vector3i = key
+				if seen.has(origin):
+					continue
+				seen[origin] = true
 				found_blocks.append(origin)
 				found_owners.append(chunk)
 		mutex.lock()
@@ -859,6 +886,13 @@ class _GateWalk extends RefCounted:
 		finished = true
 		mutex.unlock()
 
+	static func _mesh_origin(origin: Vector3i, mesh_size: int) -> Vector3i:
+		return Vector3i(
+			origin.x - posmod(origin.x, mesh_size),
+			origin.y - posmod(origin.y, mesh_size),
+			origin.z - posmod(origin.z, mesh_size)
+		)
+
 	func _remember_column(
 		generator: Object,
 		x: int,
@@ -871,6 +905,7 @@ class _GateWalk extends RefCounted:
 		cap_block: int,
 		vertical_m: float,
 		block_size: int,
+		mesh_size: int,
 		pending: Dictionary
 	) -> void:
 		if _Moon.shutting_down or not is_instance_valid(generator):
@@ -891,4 +926,4 @@ class _GateWalk extends RefCounted:
 				and absf(center.z - spawn_local.z) <= reach
 				and absf(center.y - spawn_local.y) <= vertical_m
 			):
-				pending[origin] = true
+				pending[_mesh_origin(origin, mesh_size)] = true

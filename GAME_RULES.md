@@ -6,7 +6,7 @@ Rates live in `balance.cfg` and are read through the Balance autoload. Hardcoded
 
 ## What the game is
 
-Astrosol is a first-person moon survival game in Godot 4.8, Forward Plus. The world is a blocky voxel moon from Zylann Voxel Tools. One voxel is one meter. Mesh blocks are 16 m. The player wears a survival suit, mines with a matter converter, crafts at the suit, and deals with hunger, thirst, oxygen, heat, cold, radiation, and suit integrity.
+Astrosol is a first-person moon survival game in Godot 4.8, Forward Plus. The world is a blocky voxel moon from Zylann Voxel Tools. One voxel is one meter. Mesh blocks are 32 m. The player wears a survival suit, mines with a matter converter, crafts at the suit, and deals with hunger, thirst, oxygen, heat, cold, radiation, and suit integrity.
 
 Godot for this project is `C:\Users\Jacob\# Utilities\@@@LocalInstall\Godot\Godot_v4.8.exe`. A script change is not done until this exits 0:
 
@@ -34,7 +34,7 @@ A day is 480 seconds. The sun starts at -6 degrees and rises. The gas giant has 
 
 Discs are drawn 2500 m from the camera along the orbital ray and scaled to keep their apparent size. The star field is a shader. There is no panorama. A midday basis guard uses a fallback forward when the sun is nearly straight up or down, so the light basis cannot collapse.
 
-Block materials are one seamless tiled texture per face, not a flat color. Specular is off, because glints exaggerated underground light leaks. Air does not hide neighboring faces. Solid cubes do. The blocky mesher has occlusion on, so faces between two solid blocks are not in the mesh. Godot frustum-culls each 16 m mesh. There is no extra frustum pass.
+Block materials are one seamless tiled texture per face, not a flat color. Specular is off, because glints exaggerated underground light leaks. Air does not hide neighboring faces. Solid cubes do. The blocky mesher has occlusion on, so faces between two solid blocks are not in the mesh. Godot frustum-culls each 32 m mesh. There is no extra frustum pass.
 
 ## The frame
 
@@ -46,11 +46,11 @@ Code written from now on writes a readable line to `temp/game.log` when it fails
 
 ## World streaming
 
-The voxel viewer requests a box. The surface view is 16 chunks (256 m) across. On the surface the vertical reach is the sky cap, so the surface block is generated however far below the body it sits. The 3 by 3 is still 112 m down. Every column out to 16 chunks has the surface block plus the air up through the cap. An opening through the bottom of a block generates the block below until the hole has a floor. Once shelter_amount() is 1, generation is still only the 112 m sphere. That is when exposure has reached underground_c (-20 C). Fills run nearest column first, from where the player is now. The top block of a column comes before the blocks under it. Unfinished depth under a column that already has its top block does not hold the next column's top block. The frame does not rank that list and does not sample. There is no far mesh. Directional shadows reach the far corner of that surface box. Splits, bias, pancake, and map size stay on the engine defaults.
+The voxel viewer requests a box. Mesh blocks are 32 m, the surface view stays 256 m across, and the 3 by 3 is still 112 m down, counted in 16 m columns. On the surface the vertical reach is the sky cap, so the surface block is generated however far below the body it sits. Every column out to 256 m has the surface block plus the air up through the cap. An opening through the bottom of a block generates the block below until the hole has a floor. Once shelter_amount() is 1, generation is still only the 112 m sphere. That is when exposure has reached underground_c (-20 C). Fills run nearest column first, from where the player is now. The top block of a column comes before the blocks under it. Unfinished depth under a column that already has its top block does not hold the next column's top block. The frame does not rank that list and does not sample. There is no far mesh. Directional shadows reach the far corner of that surface box. Splits, bias, pancake, and map size stay on the engine defaults.
 
-Play starts with the viewer at 16 voxels. Input stays locked until the player has snapped to the surface and the 16 m blocks inside that view, and inside the view sphere, are meshed. The check uses `is_area_meshed`. It does not call `get_voxel` or a raycast. Those can generate on the thread that asks. Diagonal corners of the box are not part of the wait. After the start square is meshed, view distance grows by about 4 voxels a frame until the surface view is 16 chunks (256 m) across and the vertical reach is the sky cap. The first frame stays at the spawn distance.
+Play starts with the viewer at 16 voxels. Input stays locked until the player has snapped to the surface and the 32 m mesh blocks inside that view, and inside the view sphere, are meshed. The check uses `is_area_meshed`. It does not call `get_voxel` or a raycast. Those can generate on the thread that asks. Diagonal corners of the box are not part of the wait. After the start square is meshed, view distance grows by about 4 voxels a frame until the surface view is 256 m across and the vertical reach is the sky cap. The first frame stays at the spawn distance.
 
-The start gate is a square of start_square_chunks (5) in `balance.cfg`, centered on the spawn chunk. The loading bar finishes when that square is on screen. Distances stay in `balance.cfg`. A chunk is 16 m. Until the gate opens, the screen is blank except a loading bar, the mouse cannot look, world time does not change, and survival stats do not tick. The tree is not paused. Corners outside the horizontal circle stay ungenerated.
+The start gate is a square of start_square_chunks (5) in `balance.cfg`, centered on the spawn chunk. The loading bar finishes when that square is on screen. Distances stay in `balance.cfg`. The column step is 16 m. Until the gate opens, the screen is blank except a loading bar, the mouse cannot look, world time does not change, and survival stats do not tick. The tree is not paused. Corners outside the horizontal circle stay ungenerated.
 
 The sky cap is column depth, plus hill amplitude, plus the tallest crater rim, plus the 2 m margin. Blocks above that cap stay ungenerated.
 

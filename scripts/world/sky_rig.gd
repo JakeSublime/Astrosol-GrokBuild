@@ -13,8 +13,8 @@ const GIANT_LEGACY_DISTANCE := 400.0
 const GIANT_TILT_DEG := 25.0
 ## t=0 is about +10° on the western horizon. Angle increases, so the giant sets.
 const GIANT_PHASE := -10.0 * PI / 180.0
-## Mesh blocks are 16 m. The surface axis is how many of those fit inside chunk_sphere_radius.
-const _MESH_BLOCK_M := 16.0
+## Mesh blocks are 32 m. The surface axis is how many of those fit inside chunk_sphere_radius.
+const _MESH_BLOCK_M := 32.0
 ## Sky cap margin above column depth, hill amplitude, and the tallest rim. Not a balance.cfg key.
 const _SKY_MARGIN_M := 2.0
 
@@ -132,7 +132,7 @@ func _directional_shadow_distance() -> float:
 	return sqrt(horizontal * horizontal + vertical * vertical + horizontal * horizontal)
 
 
-## Same axis the surface viewer uses: the cube of 16 m blocks that still fits in the sphere.
+## Same axis the surface viewer uses: the cube of 32 m blocks that still fits in the sphere.
 func _surface_axis_m() -> float:
 	var sphere := maxi(Balance.chunk_sphere_radius, int(_MESH_BLOCK_M))
 	var blocks := int(floor(float(sphere) / (_MESH_BLOCK_M * sqrt(3.0))))

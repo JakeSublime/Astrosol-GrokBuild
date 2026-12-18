@@ -13,6 +13,7 @@
 [node name="World" type="Node3D"]
 
 [node name="VoxelTerrain" type="VoxelTerrain" parent="." groups=["voxel_terrain"]]
+mesh_block_size = 32
 
 [node name="TerrainSetup" type="Node" parent="VoxelTerrain"]
 script = ExtResource("3_setup")

@@ -55,6 +55,10 @@ static var _paste_mutex := Mutex.new()
 static var _pending_pastes: Array = []
 ## Set when a ready block is pasted. The frame log consumes it. Not a generation signal.
 static var _pasted_ready_block := false
+## One session line per rejected blob. Not a second world cache.
+static var _reject_log_mutex := Mutex.new()
+static var _reject_logged := {}
+static var _cached_type_bpp := 0
 static var _epoch := 0
 ## WorkerThreadPool fills in flight. Capped so the pool is not flooded.
 ## The frame may paste one buffer while these are still running.
@@ -404,8 +408,12 @@ func _run_skipped_fill(origin: Vector3i, lod: int, block_size: int, key: Vector4
 		if not block_in_view_sphere(origin, block_size):
 			_restore_skipped(packed)
 			return
-		_enqueue_paste(origin, block_size, key, saved, epoch, record)
-		return
+		# A 16 m session blob is not this block. Leave it and fill the block.
+		if not _type_bytes_fit_block(block_size, saved):
+			_note_cache_reject(origin, saved.size())
+		else:
+			_enqueue_paste(origin, block_size, key, saved, epoch, record)
+			return
 	var buffer := VoxelBuffer.new()
 	buffer.create(block_size, block_size, block_size)
 	if shutting_down or epoch != _epoch_now() or _on_main_thread():
@@ -546,9 +554,20 @@ static func _commit_paste(terrain: VoxelTerrain, job: Dictionary) -> void:
 	if not (raw_bytes is PackedByteArray):
 		_restore_skipped(job)
 		return
-	var buffer: Variant = _buffer_from_bytes(block_size, raw_bytes)
-	if buffer is VoxelBuffer and _paste_type_channel(terrain, origin, buffer as VoxelBuffer):
-		_store_pasted_bytes(terrain, origin, int(key.w), raw_bytes)
+	var block_bytes: PackedByteArray = raw_bytes
+	# Wrong length is not a world block. Do not retry it on the next frame.
+	if block_bytes.is_empty() or not _type_bytes_fit_block(block_size, block_bytes):
+		if not block_bytes.is_empty():
+			_note_cache_reject(origin, block_bytes.size())
+		_restore_skipped(job)
+		return
+	var buffer: Variant = _buffer_from_bytes(block_size, block_bytes)
+	if not (buffer is VoxelBuffer):
+		_note_cache_reject(origin, block_bytes.size())
+		_restore_skipped(job)
+		return
+	if _paste_type_channel(terrain, origin, buffer as VoxelBuffer):
+		_store_pasted_bytes(terrain, origin, int(key.w), block_bytes)
 		_forget_skipped(key)
 		_release_inflight(key)
 		_pasted_ready_block = true
@@ -563,12 +582,56 @@ static func _commit_paste(terrain: VoxelTerrain, job: Dictionary) -> void:
 	_paste_mutex.unlock()
 
 
+static func _block_type_volume(block_size: int) -> int:
+	if block_size <= 0:
+		return 0
+	return block_size * block_size * block_size
+
+
+## Type-channel width of a fresh block buffer. Cached once. Not a world sample.
+static func _fresh_type_bpp() -> int:
+	if _cached_type_bpp > 0:
+		return _cached_type_bpp
+	var probe := VoxelBuffer.new()
+	probe.create(1, 1, 1)
+	var bpp := _channel_bpp(probe)
+	if bpp > 0:
+		_cached_type_bpp = bpp
+	return bpp
+
+
+## True when the blob is this block's volume times the type channel's byte width.
+static func _type_bytes_fit_block(block_size: int, bytes: PackedByteArray) -> bool:
+	var volume := _block_type_volume(block_size)
+	var bpp := _fresh_type_bpp()
+	return volume > 0 and bpp > 0 and bytes.size() == volume * bpp
+
+
+static func _type_bytes_fit_buffer(buffer: VoxelBuffer, bytes: PackedByteArray) -> bool:
+	var size := buffer.get_size()
+	var volume := size.x * size.y * size.z
+	var bpp := _channel_bpp(buffer)
+	return volume > 0 and bpp > 0 and bytes.size() == volume * bpp
+
+
+static func _note_cache_reject(origin: Vector3i, length: int) -> void:
+	var id := "%d,%d,%d,%d" % [origin.x, origin.y, origin.z, length]
+	_reject_log_mutex.lock()
+	var seen: bool = _reject_logged.has(id)
+	if not seen:
+		_reject_logged[id] = true
+	_reject_log_mutex.unlock()
+	if seen:
+		return
+	# The session logger copies warnings. It has no public one-shot write.
+	push_warning("Cache reject at block origin (%d, %d, %d), length %d." % [origin.x, origin.y, origin.z, length])
+
+
 static func _buffer_from_bytes(block_size: int, bytes: PackedByteArray) -> Variant:
-	var count := block_size * block_size * block_size
-	if block_size <= 0 or bytes.is_empty() or bytes.size() % count != 0:
-		return null
-	var depth := _depth_for_bytes(int(bytes.size() / count))
-	if depth < 0:
+	var bpp := _fresh_type_bpp()
+	var depth := _depth_for_bytes(bpp)
+	# Same width the block is filled with. A shorter blob is not pasted at another depth.
+	if depth < 0 or not _type_bytes_fit_block(block_size, bytes):
 		return null
 	var buffer := VoxelBuffer.new()
 	buffer.create(block_size, block_size, block_size)
@@ -768,7 +831,7 @@ static func _is_hole(key: Vector4i) -> bool:
 	return hole
 
 
-func _channel_bpp(buffer: VoxelBuffer) -> int:
+static func _channel_bpp(buffer: VoxelBuffer) -> int:
 	var depth := buffer.get_channel_depth(VoxelBuffer.CHANNEL_TYPE)
 	if depth == VoxelBuffer.DEPTH_8_BIT:
 		return 1
@@ -873,7 +936,16 @@ static func _paste_type_channel(terrain: VoxelTerrain, origin: Vector3i, buffer:
 
 
 func _restore_cached(out_buffer: VoxelBuffer, origin: Vector3i, lod: int) -> bool:
-	if _cache == null or not _cache.try_restore(out_buffer, origin, lod):
+	if _cache == null or out_buffer == null:
+		return false
+	var saved: PackedByteArray = _cache.peek_type_bytes(origin, lod)
+	if saved.is_empty():
+		return false
+	# Length has to be this block. A shorter cached blob is not the world.
+	if not _type_bytes_fit_buffer(out_buffer, saved):
+		_note_cache_reject(origin, saved.size())
+		return false
+	if not _apply_type_bytes(out_buffer, saved):
 		return false
 	# Saved bytes win over a later refill, including when the block is outside the play radius.
 	_forget_skipped(_block_key(origin, lod))
@@ -896,6 +968,9 @@ static func _clear_view_state() -> void:
 	_reach_token = ""
 	_view_mutex.unlock()
 	_drop_pending_pastes(false)
+	_reject_log_mutex.lock()
+	_reject_logged.clear()
+	_reject_log_mutex.unlock()
 	_clear_generated_columns()
 
 

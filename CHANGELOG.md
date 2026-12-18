@@ -1,5 +1,13 @@
 ﻿# Astrosol changelog
 
+## 32 m mesh blocks
+
+The mesh block is 32 m, so a full view submits fewer draws. Spawn stays 16 m. The surface box stays 256 m across. A stale 16 m cache blob is refused. Shadows are unchanged. The 32 m size is set on the terrain before it enters the tree. Assigning it afterward rebuilt buffers the engine had already sized at 16 m and crashed.
+
+A window must confirm the spawn distance, the box, and that shadows still reach the far corner.
+
+Headless res://scenes/world.tscn --quit-after 500 exited 0 on its own. The log has no script error and no access violation.
+
 ## Readable session log
 
 Slow frames and real failures go to temp/game.log in sentences. A slow frame starts with "Warning: low frame rate." and names the frames per second, the frame time, whether the body moved, whether the camera turned, whether each shadow was on, the view distance, the draw calls, and the triangles. A script time is named only when it took at least 1 millisecond. The file stays open for the session, so a later slow frame is not thrown away. Engine errors and warnings are written when they are raised. The old spike log was removed. New code writes a readable line when it fails or when something unexpected happens. The existing scripts are not swept for those lines in this pass.
