@@ -442,3 +442,7 @@ flashlight={
 [physics]
 
 3d/default_gravity=5.0
+
+[rendering]
+
+lights_and_shadows/directional_shadow/size=16384

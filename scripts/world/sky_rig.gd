@@ -10,7 +10,10 @@ const BODY_DRAW_DISTANCE := 2500.0
 const SUN_DISC_RADIUS := BODY_DRAW_DISTANCE * (16.0 / 480.0)
 ## Balance.giant_radius is the size the giant had at 400 m.
 const GIANT_LEGACY_DISTANCE := 400.0
-const GIANT_TILT_DEG := 25.0
+## Noon sits this many degrees off straight up, toward +Z. Not a balance.cfg key.
+const SUN_TILT_DEG := 8.0
+## Orbital plane tilted toward the same +Z side as the sun. Not a balance.cfg key.
+const GIANT_TILT_DEG := 15.0
 ## t=0 is about +10° on the western horizon. Angle increases, so the giant sets.
 const GIANT_PHASE := -10.0 * PI / 180.0
 ## Mesh blocks are 32 m. The surface axis is how many of those fit inside chunk_sphere_radius.
@@ -28,18 +31,9 @@ var _sun_disc: MeshInstance3D
 var _giant_light: DirectionalLight3D
 var _giant: MeshInstance3D
 var _world_env: WorldEnvironment
-## Index 0 is the sun, 1 is the gas giant. Fraction is the eased share of configured energy.
-const _LAMP_SUN := 0
-const _LAMP_GIANT := 1
-## Below this many degrees per second the set window falls back to 2°.
-const _MIN_SET_SPEED := 0.05
-var _lamp_fraction: Array[float] = [0.0, 0.0]
-var _lamp_prev_elev: Array[float] = [0.0, 0.0]
-## Degrees of travel mapped onto the sunset fade. 2° until a real rate is measured.
-var _lamp_window: Array[float] = [2.0, 2.0]
-var _lamp_have_prev: Array[bool] = [false, false]
-## True after this ascent has reached full energy. Sunset uses the elevation map only then.
-var _lamp_full: Array[bool] = [false, false]
+## One warning per lamp when that lamp's full elevation is not above its start.
+static var _bad_sun_span_warned := false
+static var _bad_giant_span_warned := false
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 var _player: Node3D
@@ -58,7 +52,7 @@ func _ready() -> void:
 	_build_gas_giant()
 	_build_stars()
 	_elapsed = 0.0
-	_apply_bodies(0.0)
+	_apply_bodies()
 	_update_ambient_from_shelter()
 	_was_day = is_day()
 
@@ -80,7 +74,7 @@ func _tick_sky(delta: float) -> void:
 	var step := delta if _world_clock_running() else 0.0
 	if step > 0.0:
 		_elapsed = fposmod(_elapsed + step, _clock_cycle)
-	_apply_bodies(step)
+	_apply_bodies()
 	_update_ambient_from_shelter()
 	if step <= 0.0:
 		return
@@ -125,7 +119,8 @@ func clock_text() -> String:
 	return "%02d:%02d" % [minute_of_day / 60, minute_of_day % 60]
 
 ## Far corner of the full surface box. Set when the light is built, not from a walk of the world.
-## Splits, bias, pancake, and map size stay on the engine defaults.
+## Splits, bias, and pancake stay on the engine defaults, so normal bias stays 2 and depth bias stays 0.1.
+## The directional shadow map is 16384. Shadow blur is 0.4, set once when each light is built.
 func _directional_shadow_distance() -> float:
 	var horizontal := _surface_axis_m()
 	var vertical := _sky_cap_m()
@@ -156,6 +151,7 @@ func _build_sun() -> void:
 	sun.light_color = Color(1.0, 0.94, 0.82)
 	sun.light_energy = 0.0
 	sun.directional_shadow_max_distance = _directional_shadow_distance()
+	sun.shadow_blur = 0.4
 	sun.shadow_enabled = false
 	sun.visible = false
 	add_child(sun)
@@ -188,6 +184,7 @@ func _build_gas_giant() -> void:
 	light.light_color = _balance_color(&"giant_light_color", Color(0.16, 0.34, 0.24, 1.0))
 	light.light_energy = 0.0
 	light.directional_shadow_max_distance = _directional_shadow_distance()
+	light.shadow_blur = 0.4
 	light.shadow_enabled = false
 	light.visible = false
 	add_child(light)
@@ -216,11 +213,13 @@ func _build_stars() -> void:
 	add_child(world_env)
 	_world_env = world_env
 
-func _apply_bodies(delta: float) -> void:
+func _apply_bodies() -> void:
 	var day_length := maxf(Balance.day_length, 0.001)
 	var sun_angle := deg_to_rad(Balance.sun_start_elevation) + TAU * (_elapsed / day_length)
-	# Eastern horizon is +X. Negative elevation sits just under that horizon.
-	_sun_dir = Vector3(cos(sun_angle), sin(sun_angle), 0.0).normalized()
+	# Eastern horizon is +X. The path leans toward +Z, so noon is SUN_TILT_DEG off straight up.
+	var sun_tilt := deg_to_rad(SUN_TILT_DEG)
+	var sun_sin := sin(sun_angle)
+	_sun_dir = Vector3(cos(sun_angle), sun_sin * cos(sun_tilt), sun_sin * sin(sun_tilt)).normalized()
 	_giant_offset = _gas_giant_offset(_elapsed)
 
 	var camera := get_viewport().get_camera_3d()
@@ -228,8 +227,9 @@ func _apply_bodies(delta: float) -> void:
 	_sun_disc.global_position = _draw_position(camera, _sun_dir)
 	_giant.global_position = _draw_position(camera, giant_dir)
 
-	_drive_visible_light(_sun, _sun_disc.global_position, _sun_dir, Balance.sun_light_energy, camera, _LAMP_SUN, delta)
-	_drive_visible_light(_giant_light, _giant.global_position, giant_dir, Balance.giant_light_energy, camera, _LAMP_GIANT, delta)
+	var sun_cover := _sun_cover_factor(_sun_dir, giant_dir)
+	_drive_visible_light(_sun, _sun_disc.global_position, _sun_dir, Balance.sun_light_energy, camera, &"sun", sun_cover)
+	_drive_visible_light(_giant_light, _giant.global_position, giant_dir, Balance.giant_light_energy, camera, &"giant", 1.0)
 
 func _draw_position(camera: Camera3D, orbital_dir: Vector3) -> Vector3:
 	var direction := orbital_dir
@@ -241,17 +241,19 @@ func _draw_position(camera: Camera3D, orbital_dir: Vector3) -> Vector3:
 		return direction * BODY_DRAW_DISTANCE
 	return camera.global_position + direction * BODY_DRAW_DISTANCE
 
-func _drive_visible_light(light: DirectionalLight3D, disc_global: Vector3, orbital_dir: Vector3, full_energy: float, camera: Camera3D, body_index: int, delta: float) -> void:
-	# Aim stays on the orbital ray (the camera-to-disc ray). The noon basis guard uses that aim.
+func _drive_visible_light(light: DirectionalLight3D, disc_global: Vector3, orbital_dir: Vector3, full_energy: float, camera: Camera3D, lamp_name: StringName, cover_factor: float) -> void:
+	# The disc stays on the live orbital ray. Lamp energy uses that ray's elevation.
 	# Exposure, heat, and radiation keep using orbital elevation, not this lamp fraction.
+	# The sun cover factor is how much of the sun disc is still outside the giant.
 	var aim := orbital_dir
 	if camera != null:
 		aim = disc_global - camera.global_position
 	var elev := _surface_elevation_degrees(disc_global)
 	var fraction := 0.0
 	if not is_nan(elev):
-		fraction = _fade_lamp(body_index, elev, delta)
-	# Energy is always the configured value times the fade. A zero-energy lamp can still cast.
+		fraction = _lamp_fraction(elev, lamp_name)
+	fraction *= cover_factor
+	# Energy is the configured value times the elevation fraction and the cover factor.
 	_drive_light(light, aim, full_energy, fraction)
 	var energy := light.light_energy
 	light.visible = energy > 0.0
@@ -280,74 +282,66 @@ func _surface_elevation_degrees(disc_global: Vector3) -> float:
 	return rad_to_deg(asin(clampf(delta.normalized().y, -1.0, 1.0)))
 
 
-## Rise: hold at 0 until horizon_rise_margin_deg, then ease toward 1 over horizon_light_fade_sec.
-## Set: the last (angular speed * fade seconds) degrees before that same margin map onto 1..0.
-## At or below the margin the fraction is already 0. A reversal eases back along the same curve.
-func _fade_lamp(index: int, elev: float, delta: float) -> float:
-	var fade_sec := maxf(_balance_float(&"horizon_light_fade_sec", 2.0), 0.001)
-	var rise_margin := _balance_float(&"horizon_rise_margin_deg", 2.0)
-	if not _lamp_have_prev[index]:
-		var fraction := 0.0
-		var full := false
-		if elev >= rise_margin:
-			fraction = 1.0
-			full = true
-		_lamp_fraction[index] = fraction
-		_lamp_full[index] = full
-		_lamp_prev_elev[index] = elev
-		_lamp_have_prev[index] = true
-		return fraction
-	if delta <= 0.0:
-		_lamp_prev_elev[index] = elev
-		return _lamp_fraction[index]
-	var prev := _lamp_prev_elev[index]
-	var rising := elev >= prev
-	var speed := absf(elev - prev) / delta
-	if speed >= _MIN_SET_SPEED:
-		_lamp_window[index] = speed * fade_sec
-	var window := maxf(_lamp_window[index], 0.0001)
-	var step := delta / fade_sec
-	var fraction := _step_lamp(index, _lamp_fraction[index], elev, rising, window, rise_margin, step)
-	_lamp_prev_elev[index] = elev
-	_lamp_fraction[index] = fraction
-	return fraction
-
-
-func _step_lamp(index: int, fraction: float, elev: float, rising: bool, window: float, rise_margin: float, step: float) -> float:
-	# Below the rise margin the lamp is already dark, going up or coming down.
-	if elev <= rise_margin:
-		_lamp_full[index] = false
+## Same line rising and setting. No timer and no ease.
+## The sun's own pair is -4 to 4. The gas giant's own pair is -8 to 8.
+## A span that does not rise warns once, names that lamp, and uses that lamp's own pair.
+func _lamp_fraction(elev: float, lamp_name: StringName) -> float:
+	var sun := lamp_name == &"sun"
+	var own_start := -4.0 if sun else -8.0
+	var own_full := 4.0 if sun else 8.0
+	var start_key := &"sun_horizon_light_start_deg" if sun else &"giant_horizon_light_start_deg"
+	var full_key := &"sun_horizon_light_full_deg" if sun else &"giant_horizon_light_full_deg"
+	var start := _balance_float(start_key, own_start)
+	var full := _balance_float(full_key, own_full)
+	if full <= start:
+		if sun:
+			if not _bad_sun_span_warned:
+				_bad_sun_span_warned = true
+				push_warning(
+					"Sky sun lamp span does not rise: sun_horizon_light_full_deg (%s) is not above sun_horizon_light_start_deg (%s). Using -4 and 4."
+					% [full, start]
+				)
+		elif not _bad_giant_span_warned:
+			_bad_giant_span_warned = true
+			push_warning(
+				"Sky gas giant lamp span does not rise: giant_horizon_light_full_deg (%s) is not above giant_horizon_light_start_deg (%s). Using -8 and 8."
+				% [full, start]
+			)
+		start = own_start
+		full = own_full
+	if elev <= start:
 		return 0.0
-	if not rising and (_lamp_full[index] or elev < rise_margin + window):
-		return _follow_set(fraction, elev, window, rise_margin, step)
-	if _lamp_full[index]:
-		return move_toward(fraction, 1.0, step)
-	# Still on the way up, above the margin.
-	fraction = move_toward(fraction, 1.0, step)
-	if fraction >= 1.0 - 0.0001:
-		_lamp_full[index] = true
-		fraction = 1.0
-	return fraction
-
-
-func _follow_set(fraction: float, elev: float, window: float, rise_margin: float, step: float) -> float:
-	var mapped := _mapped_set_fraction(elev, window, rise_margin)
-	# A steady set moves this map by about one fade step per frame. Ease anything larger so a reversal cannot pop.
-	if absf(mapped - fraction) <= maxf(step, 0.0001) * 1.5:
-		return mapped
-	return move_toward(fraction, mapped, step)
-
-
-func _mapped_set_fraction(elev: float, window: float, rise_margin: float) -> float:
-	if elev <= rise_margin:
-		return 0.0
-	if window <= 0.000001:
+	if elev >= full:
 		return 1.0
-	return clampf((elev - rise_margin) / window, 0.0, 1.0)
+	return (elev - start) / (full - start)
+
+
+## 1 when the sun disc is outside the giant, 0 when it sits fully inside.
+## Between those edges the factor moves in a straight line across the overlap.
+## The giant lamp does not use this factor.
+func _sun_cover_factor(sun_dir: Vector3, giant_dir: Vector3) -> float:
+	if sun_dir.length_squared() < 0.000001 or giant_dir.length_squared() < 0.000001:
+		return 1.0
+	var separation := acos(clampf(sun_dir.normalized().dot(giant_dir.normalized()), -1.0, 1.0))
+	var scaled_giant_radius := _balance_float(&"giant_radius", 120.0) * (BODY_DRAW_DISTANCE / GIANT_LEGACY_DISTANCE)
+	var giant_ang := atan(scaled_giant_radius / BODY_DRAW_DISTANCE)
+	var sun_ang := atan(SUN_DISC_RADIUS / BODY_DRAW_DISTANCE)
+	var inner := giant_ang - sun_ang
+	var outer := giant_ang + sun_ang
+	if separation <= inner:
+		return 0.0
+	if separation >= outer:
+		return 1.0
+	var width := outer - inner
+	if width <= 0.000001:
+		return 1.0
+	return (separation - inner) / width
 
 func _drive_light(light: DirectionalLight3D, direction: Vector3, full_energy: float, gain: float) -> void:
+	# The light faces the live direction. Energy is the configured value times the passed-in gain.
 	_orient_light(light, direction)
 	light.light_energy = full_energy * gain
+
 
 func _sphere(radius: float, radial_segments: int, rings: int) -> SphereMesh:
 	var sphere := SphereMesh.new()
@@ -450,11 +444,10 @@ func _orient_light(light: DirectionalLight3D, direction_to_body: Vector3) -> voi
 		z = Vector3.FORWARD
 	else:
 		z = z.normalized()
-	# Near noon the aim is parallel to UP. Switching the reference before the
-	# normalize keeps the cross from collapsing to a zero-length axis.
+	# Replace the side axis only when the cross with up would collapse.
 	var reference := Vector3.UP
 	var x := reference.cross(z)
-	if absf(z.dot(Vector3.UP)) > 0.99 or x.length_squared() < 0.000001:
+	if x.length_squared() < 0.000001:
 		reference = Vector3.FORWARD
 		x = reference.cross(z)
 	if x.length_squared() < 0.000001:
@@ -475,8 +468,8 @@ func _orient_light(light: DirectionalLight3D, direction_to_body: Vector3) -> voi
 
 func _gas_giant_offset(elapsed: float) -> Vector3:
 	var tilt := deg_to_rad(GIANT_TILT_DEG)
-	# Sun's rotation axis is world Z. Tilt the giant's orbital axis 25° toward +X.
-	var axis := Vector3(sin(tilt), 0.0, cos(tilt)).normalized()
+	# Tilt the orbital axis from +Z toward -Y, so the high point is 15° off straight up toward +Z.
+	var axis := Vector3(0.0, -sin(tilt), cos(tilt)).normalized()
 	var u := axis.cross(Vector3.UP)
 	if u.length_squared() < 0.000001:
 		u = axis.cross(Vector3.RIGHT)

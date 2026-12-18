@@ -1,5 +1,69 @@
 ﻿# Astrosol changelog
 
+## Directional shadow map is 16384
+
+The directional shadow map is 16384. Both directional lights use a shadow blur of 0.4. Bias was not changed.
+
+The Godot editor was already open, so the headless world scene was not started.
+
+## Sun path, giant tilt, and lamp spans
+
+The sun path is 8 degrees off vertical toward +Z, and the light follows that disc. The gas giant is tilted 15 degrees toward the same side. A cover shuts the sun lamp off. The sun fades from -4 to 4. The gas giant fades from -8 to 8. The shadow settings were not changed.
+
+The Godot editor was already open, so the headless world scene was not started.
+
+## Directional shadow map is 8192
+
+The directional shadow map is 8192. Both directional lights use a shadow blur of 0.2. Bias was not changed.
+
+A window has to watch the shadow. Headless cannot prove the picture. The Godot editor was already open, so the headless world scene was not started.
+
+## Shadow normal bias is the engine default
+
+Shadow normal bias is back on the engine default. Shadow blur stays 0.
+
+A window has to watch the shadow. Headless cannot prove the picture. The Godot editor was already open, so the headless world scene was not started.
+
+## Shadow normal bias is 0.1
+
+Both directional lights set shadow normal bias to 0.1 when each light is built, so the vertical and horizontal shadow meet at the corner. The engine texel snap is unchanged.
+
+A window has to watch the shadow. Headless cannot prove the picture. The Godot editor was already open, so the headless world scene was not started.
+
+## Shadow aim is the live direction
+
+The shadow aim is the live direction again. The length jump is the engine shadow-map fit, which this slice does not change.
+
+A window has to watch the shadow. Headless cannot prove the picture. The Godot editor was already open, so the headless world scene was not started.
+
+## Shadow aim steps by 0.1 degrees
+
+The shadow aim steps by at most 0.1 degrees per frame. Blur and the other shadow knobs were not changed.
+
+A window has to watch the shadow. Headless cannot prove the picture. The Godot editor was already open, so the headless world scene was not started.
+
+## Directional shadow blur is 0
+
+Both directional lights set shadow blur to 0 when each light is built. Splits, bias, pancake, map size, and the other shadow knobs were not changed.
+
+A window has to watch the shadow. Headless cannot prove the picture. The Godot editor was already open, so the headless world scene was not started.
+
+## Shadow aim follows the disc
+
+The shadow aim follows the disc again. Shadow quality knobs were not changed.
+
+A window has to watch the shadow. Headless cannot prove the picture. The Godot editor was already open, so the headless world scene was not started.
+
+## Held shadow aim
+
+Directional shadow knobs are back on the engine defaults. The aim used to cast each shadow is held so the edge does not crawl. The disc and the lamp energy still follow the real direction.
+
+A window has to watch the shadow edge. The Godot editor was already open, so the headless world scene was not started.
+
+## Horizon lamps and a hard shadow map
+
+The sun and the gas giant follow -1 to 6 degrees. Shadows are one hard map. The helmet is brighter and longer.
+
 ## 32 m mesh blocks
 
 The mesh block is 32 m, so a full view submits fewer draws. Spawn stays 16 m. The surface box stays 256 m across. A stale 16 m cache blob is refused. Shadows are unchanged. The 32 m size is set on the terrain before it enters the tree. Assigning it afterward rebuilt buffers the engine had already sized at 16 m and crashed.

@@ -87,10 +87,14 @@ var giant_disc_color := Color(0.10, 0.28, 0.18, 1.0)
 var giant_light_color := Color(0.16, 0.34, 0.24, 1.0)
 var ambient_energy := 0.03
 var horizon_light_margin_deg := 0.0
-## Degrees a body must climb above the local surface before its lamp starts fading in.
-var horizon_rise_margin_deg := 5.0
-## Seconds to ease a directional lamp between 0 and its configured energy.
-var horizon_light_fade_sec := 2.0
+## Elevation in degrees where the sun lamp starts leaving 0.
+var sun_horizon_light_start_deg := -4.0
+## Elevation in degrees where the sun lamp reaches full energy.
+var sun_horizon_light_full_deg := 4.0
+## Elevation in degrees where the gas giant lamp starts leaving 0.
+var giant_horizon_light_start_deg := -8.0
+## Elevation in degrees where the gas giant lamp reaches full energy.
+var giant_horizon_light_full_deg := 8.0
 
 var gravity := 5.0
 var jump_speed := 4.8
@@ -161,9 +165,9 @@ var dose_heavy_dps := 8.0
 var suit_radiation_resistance := 0.0
 
 var helmet_color := Color(0.95, 0.97, 1.0)
-var helmet_range := 10.0
-var helmet_cutoff := 16.0
-var helmet_energy := 0.92
+var helmet_range := 25.0
+var helmet_cutoff := 40.0
+var helmet_energy := 1.84
 var helmet_spot_angle := 42.0
 var helmet_beam_wide := 1.55
 var ambient_cave_energy := 0.0
@@ -265,8 +269,10 @@ func _ready() -> void:
 	giant_light_color = _color(cfg, "time", "giant_light_color", giant_light_color)
 	ambient_energy = _f(cfg, "time", "ambient_energy", ambient_energy)
 	horizon_light_margin_deg = _f(cfg, "time", "horizon_light_margin_deg", horizon_light_margin_deg)
-	horizon_rise_margin_deg = _f(cfg, "time", "horizon_rise_margin_deg", horizon_rise_margin_deg)
-	horizon_light_fade_sec = _f(cfg, "time", "horizon_light_fade_sec", horizon_light_fade_sec)
+	sun_horizon_light_start_deg = _f(cfg, "time", "sun_horizon_light_start_deg", sun_horizon_light_start_deg)
+	sun_horizon_light_full_deg = _f(cfg, "time", "sun_horizon_light_full_deg", sun_horizon_light_full_deg)
+	giant_horizon_light_start_deg = _f(cfg, "time", "giant_horizon_light_start_deg", giant_horizon_light_start_deg)
+	giant_horizon_light_full_deg = _f(cfg, "time", "giant_horizon_light_full_deg", giant_horizon_light_full_deg)
 
 	gravity = _f(cfg, "player", "gravity", gravity)
 	jump_speed = _f(cfg, "player", "jump_speed", jump_speed)

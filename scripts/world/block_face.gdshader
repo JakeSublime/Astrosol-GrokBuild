@@ -1,18 +1,21 @@
 shader_type spatial;
 
 // Second pass on the block Lambert material. It subtracts direct light only.
-// A directional light whose world direction Y is below sin(5 degrees) is removed
-// on every face, including sides. Above that, only upward faces lose the skim.
+// The warm sun uses sin(-4 deg) as the floor and sin(4 deg) as the end of the skim.
+// A directional light with green above red uses the gas giant span: sin(-8 deg)
+// to sin(8 deg). Below the floor the direct term is removed on every face.
+// Between the floor and full, only upward faces lose the skim.
 // Spot lights, including the helmet lamp, are left alone. Ambient is not subtracted.
 
 render_mode blend_sub, cull_back, specular_disabled, ambient_light_disabled, fog_disabled;
 
 uniform sampler2D albedo_texture : source_color, filter_linear, repeat_enable;
 
-// sin of elevation. 0.0872 is about 5 degrees. 0.07 is about 4, 0.21 is about 12.
-const float HORIZON_Y = 0.0872;
-const float SKIM_LOW = 0.07;
-const float SKIM_HIGH = 0.21;
+// sin of elevation. The skim starts just above the floor, same structure as before.
+const float SUN_FLOOR_Y = -0.0697564737;
+const float SUN_SKIM_HIGH = 0.0697564737;
+const float GIANT_FLOOR_Y = -0.1391731010;
+const float GIANT_SKIM_HIGH = 0.1391731010;
 
 void fragment() {
 	ALBEDO = texture(albedo_texture, UV).rgb;
@@ -29,13 +32,19 @@ void light() {
 		vec3 world_n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
 		vec3 world_l = normalize((INV_VIEW_MATRIX * vec4(LIGHT, 0.0)).xyz);
 
-		// Below about 5 degrees, drop the direct term on every face.
+		// Green above red is the gas giant. The warm sun keeps the sun span.
 		// Helmet spots never enter this branch.
-		if (world_l.y < HORIZON_Y) {
+		float floor_y = SUN_FLOOR_Y;
+		float skim_high = SUN_SKIM_HIGH;
+		if (LIGHT_COLOR.g > LIGHT_COLOR.r) {
+			floor_y = GIANT_FLOOR_Y;
+			skim_high = GIANT_SKIM_HIGH;
+		}
+		if (world_l.y < floor_y) {
 			cancel = 1.0;
 		} else {
 			float upward = smoothstep(0.65, 0.92, world_n.y);
-			float skimming = 1.0 - smoothstep(SKIM_LOW, SKIM_HIGH, world_l.y);
+			float skimming = 1.0 - smoothstep(floor_y + 0.0001, skim_high, world_l.y);
 
 			vec3 flat_n = vec3(world_n.x, 0.0, world_n.z);
 			vec3 flat_l = vec3(world_l.x, 0.0, world_l.z);
