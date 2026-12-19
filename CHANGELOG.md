@@ -1,5 +1,37 @@
 ﻿# Astrosol changelog
 
+## The sun disc meets the bright corona ring
+
+The sun disc meets the bright corona ring, so the dark inner fringe no longer shows as a black ring.
+
+## The sun is centered in the corona hole
+
+The sun is centered in the corona hole. The outer corona fades out, and the drawn sun is about 5 percent larger.
+
+## The bright corona ring shows around the sun
+
+The corona card is large enough for the bright ring to show around the sun. Near-black on the gas giant is transparent so the sky shows through the rings.
+
+## The corona and the gas giant use the alpha already in their pictures
+
+The corona and the gas giant are drawn with the alpha already in their pictures, so the corona wisps stay and the giant specks stay nearly invisible.
+
+## The corona is drawn as light, and spawn looks down the column
+
+The corona is drawn as light so the wisps and the fade into black stay. The spawn hold now looks down the column so walk and jump can start when the ground under the feet is farther than 8 m.
+
+## The star field compiles, and the sky edges soften
+
+The sky shader used a return, which Godot rejects, so the star field never drew. That return is gone. The corona keeps its dim glow instead of a hard black cut. The gas giant fades the dark fringe and drops isolated edit specks. The pictures themselves were not edited.
+
+## Sky pictures and the hand model read the files
+
+They were waiting on a Godot import that never happened, so the sky stayed a flat night color, the sun and giant cards stayed hidden, and the hand kept the old boxes. They are now read from the pngs and the glb directly.
+
+## Finished art replaces the generated pictures
+
+Voxel faces, the star field, the sun, the gas giant, and the matter converter now use the finished files under assets/art. The converter lives in equipment, not items. Slot icons are 64 and recipe pictures stay 32.
+
 ## Small craters get a longer wall
 
 Below 22 m the wall lengthens toward half the radius at 4 m, so a small crater is a slope instead of a sheer cut. From 22 m up, including huge and wide, the wall stays radius * (10 / 90). Basins stay on their 10 m rim.

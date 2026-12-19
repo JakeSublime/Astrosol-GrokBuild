@@ -24,8 +24,8 @@ const ARROW_DOWN := "↓"
 const PAGE_TO_CRAFT := "Crafting  " + ARROW_RIGHT
 const PAGE_TO_INVENTORY := ARROW_LEFT + "  Inventory"
 const GRID_COLUMNS := 6
-const CELL_SIZE := 48
-const QUEUE_CELL := 52
+const CELL_SIZE := 64
+const QUEUE_CELL := 64
 const EQUIP_LABELS: PackedStringArray = ["Suit", "Converter", "Upgrade", "Upgrade", "Upgrade"]
 const TOOLTIP_DELAY_SEC := 0.4
 ## Fixed wheel step. Marked handled even when the scroll bar cannot move.
@@ -37,6 +37,7 @@ const CRAFT_STATUS_LINE := 22.0
 ## Inventory page floor. Crafting drops it so the scroll fills the card instead of growing it.
 const INVENTORY_SCROLL_MIN_Y := 360.0
 ## Designed InventoryPanel anchors: 496 by 580. Cell size is taken from this, never from the live control.
+## The fitted backpack cell is already at least 64, so this card is not widened.
 const INVENTORY_CARD_SIZE := Vector2(496.0, 580.0)
 const INVENTORY_CARD_TOP := -360.0
 ## Suit station recipes. Static for_station("suit") -> Array[Dictionary].
@@ -1003,6 +1004,7 @@ func _add_craft_row(grid: GridContainer, index: int, recipe: Dictionary) -> void
 	header.add_theme_constant_override("separation", 6)
 	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var picture := TextureRect.new()
+	# Recipe rows stay 32. texture_for_recipe is the half-size copy of the 64 slot icon.
 	picture.custom_minimum_size = Vector2(32, 32)
 	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
@@ -1388,7 +1390,8 @@ func _backpack_cell_px() -> int:
 	# One equipment row, its caption, the gap, and four backpack rows.
 	var chrome := 16.0 + 8.0 + sep * 3.0
 	var from_h := int((inner_h - chrome) / 5.0)
-	_inventory_cell_px = clampi(mini(from_w, from_h), 56, 84)
+	# Floor is 64. Width and height of the locked card already fit a larger cell.
+	_inventory_cell_px = clampi(mini(from_w, from_h), 64, 84)
 	return _inventory_cell_px
 
 
@@ -1762,7 +1765,7 @@ func _drag_storage(_at: Vector2, row: Control, source: String, index: int) -> Va
 	var preview := HBoxContainer.new()
 	preview.add_theme_constant_override("separation", 8)
 	var icon := TextureRect.new()
-	icon.custom_minimum_size = Vector2(32, 32)
+	icon.custom_minimum_size = Vector2(64, 64)
 	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	icon.texture = ItemIcon.texture_for(id)

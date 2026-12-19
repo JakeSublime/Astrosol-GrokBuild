@@ -1,19 +1,119 @@
 extends RefCounted
-## 32px inventory pictures. texture_for(id) and texture_for_recipe(recipe) are the entry points.
+## Slot icons are 64. texture_for(id) is that picture.
+## texture_for_recipe(recipe) stays 32, a nearest half-size copy of the slot picture.
+## Procedural bottles, ingots, sands, the ration, the suit, and the gas pair are the existing
+## 32 drawings, nearest-doubled onto the 64 canvas. No new item art.
 
-const SIZE := 32
+const SIZE := 64
+const RECIPE_SIZE := 32
 const RATION_FALLBACK := Color(0.64, 0.42, 0.26, 1)
+const _CONVERTER_ICON := "res://assets/art/equipment/matter converter/matter_converter_item.png"
+const _LOG_PATH := "res://temp/game.log"
 const _TerrainSetup := preload("res://scripts/world/terrain_setup.gd")
 
 static var _cache: Dictionary = {}
+static var _recipe_cache: Dictionary = {}
 static var _pictures: Dictionary = {}
+static var _converter_icon_logged := false
 
 
 static func texture_for(id: int) -> Texture2D:
 	if _cache.has(id):
 		return _cache[id] as Texture2D
-	var image := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
+	var image: Image = null
+	if id == MaterialDB.ID_SURVIVAL_MATTER_CONVERTER:
+		image = _converter_png()
+	if image == null and _is_world_block(id):
+		var src := _world_face_image(id)
+		# The painted face is used whole. Do not sample a generated fleck map over a png.
+		if src != null:
+			image = _resized_face(src)
+	if image == null:
+		image = _redraw_procedural(id)
+	var texture := ImageTexture.create_from_image(image)
+	_cache[id] = texture
+	return texture
+
+
+## One picture for a recipe row and for that recipe's queue square.
+## A single output kind uses that item's icon. Oxygen and hydrogen share one pair picture.
+static func texture_for_recipe(recipe: Dictionary) -> Texture2D:
+	var picture := str(recipe.get("picture", ""))
+	if picture == "oxygen_hydrogen":
+		return _picture(picture)
+	var outputs: Variant = recipe.get("outputs", {})
+	if outputs is Dictionary:
+		var ids: Array[int] = []
+		for key in (outputs as Dictionary).keys():
+			if int((outputs as Dictionary)[key]) > 0:
+				ids.append(int(key))
+		ids.sort()
+		if ids.size() == 1:
+			return _recipe_icon(ids[0])
+		if picture.is_empty() and _is_gas_pair(ids):
+			return _picture("oxygen_hydrogen")
+		if not picture.is_empty():
+			return _picture(picture)
+		if not ids.is_empty():
+			return _recipe_icon(ids[0])
+	return _recipe_icon(0)
+
+
+static func _is_gas_pair(ids: Array[int]) -> bool:
+	return ids.size() == 2 and ids.has(MaterialDB.ID_OXYGEN) and ids.has(MaterialDB.ID_HYDROGEN)
+
+
+static func _recipe_icon(id: int) -> Texture2D:
+	if _recipe_cache.has(id):
+		return _recipe_cache[id] as Texture2D
+	var half := _half_copy(texture_for(id))
+	_recipe_cache[id] = half
+	return half
+
+
+static func _picture(key: String) -> Texture2D:
+	if _pictures.has(key):
+		return _pictures[key] as Texture2D
+	var image := _drawing()
+	if key == "oxygen_hydrogen":
+		_draw_gas_pair(image)
+	# Draw the pair on the 64 slot canvas, then keep the 32 half-size copy for recipe rows.
+	var slot := _as_slot(image)
+	var half := slot.duplicate()
+	half.resize(RECIPE_SIZE, RECIPE_SIZE, Image.INTERPOLATE_NEAREST)
+	var texture := ImageTexture.create_from_image(half)
+	_pictures[key] = texture
+	return texture
+
+
+static func _drawing() -> Image:
+	var image := Image.create(RECIPE_SIZE, RECIPE_SIZE, false, Image.FORMAT_RGBA8)
 	image.fill(Color(0, 0, 0, 0))
+	return image
+
+
+## Existing 32 picture, nearest-doubled so every original pixel is a 2x2 block.
+static func _as_slot(image: Image) -> Image:
+	var slot := image.duplicate()
+	if slot.get_width() != SIZE or slot.get_height() != SIZE:
+		slot.resize(SIZE, SIZE, Image.INTERPOLATE_NEAREST)
+	return slot
+
+
+static func _half_copy(texture: Texture2D) -> Texture2D:
+	if texture == null:
+		return texture
+	var image := texture.get_image()
+	if image == null or image.is_empty():
+		return texture
+	var copy := image.duplicate()
+	if copy.get_width() != RECIPE_SIZE or copy.get_height() != RECIPE_SIZE:
+		copy.resize(RECIPE_SIZE, RECIPE_SIZE, Image.INTERPOLATE_NEAREST)
+	return ImageTexture.create_from_image(copy)
+
+
+static func _redraw_procedural(id: int) -> Image:
+	var image := _drawing()
 	if id == MaterialDB.ID_OXYGEN:
 		_draw_bottle(image, Color(0.62, 0.84, 0.94, 1), Color(0, 0, 0, 0), -1)
 	elif id == MaterialDB.ID_HYDROGEN:
@@ -36,57 +136,49 @@ static func texture_for(id: int) -> Texture2D:
 		_draw_converter(image)
 	elif _is_emergency_ration(id):
 		_draw_ration(image, _ration_color(id))
-	elif _is_world_block(id):
-		var src := _world_face_image(id)
-		if src == null:
-			_draw_cube(image, _ink(MaterialDB.color_of(id), Color(0.48, 0.5, 0.48, 1)))
-			return ImageTexture.create_from_image(image)
-		_draw_albedo_cube(image, src)
 	else:
 		_draw_cube(image, _ink(MaterialDB.color_of(id), Color(0.48, 0.5, 0.48, 1)))
-	var texture := ImageTexture.create_from_image(image)
-	_cache[id] = texture
-	return texture
+	return _as_slot(image)
 
 
-## One picture for a recipe row and for that recipe's queue square.
-## A single output kind uses that item's icon. Oxygen and hydrogen share one pair picture.
-static func texture_for_recipe(recipe: Dictionary) -> Texture2D:
-	var picture := str(recipe.get("picture", ""))
-	if picture == "oxygen_hydrogen":
-		return _picture(picture)
-	var outputs: Variant = recipe.get("outputs", {})
-	if outputs is Dictionary:
-		var ids: Array[int] = []
-		for key in (outputs as Dictionary).keys():
-			if int((outputs as Dictionary)[key]) > 0:
-				ids.append(int(key))
-		ids.sort()
-		if ids.size() == 1:
-			return texture_for(ids[0])
-		if picture.is_empty() and _is_gas_pair(ids):
-			return _picture("oxygen_hydrogen")
-		if not picture.is_empty():
-			return _picture(picture)
-		if not ids.is_empty():
-			return texture_for(ids[0])
-	return texture_for(0)
+static func _converter_png() -> Image:
+	var image := Image.new()
+	var err := image.load(_CONVERTER_ICON)
+	if err != OK or image.get_width() < 1 or image.get_height() < 1:
+		var reason := error_string(err) if err != OK else "the image is empty"
+		_log_converter_icon_failure(reason)
+		return null
+	if image.get_format() != Image.FORMAT_RGBA8:
+		image.convert(Image.FORMAT_RGBA8)
+	if image.get_width() != SIZE or image.get_height() != SIZE:
+		image.resize(SIZE, SIZE, Image.INTERPOLATE_LANCZOS)
+	return image
 
 
-static func _is_gas_pair(ids: Array[int]) -> bool:
-	return ids.size() == 2 and ids.has(MaterialDB.ID_OXYGEN) and ids.has(MaterialDB.ID_HYDROGEN)
+static func _log_converter_icon_failure(reason: String) -> void:
+	if _converter_icon_logged:
+		return
+	_converter_icon_logged = true
+	var message := "ItemIcon converter png: failed to load %s because %s. Falling back to the drawn converter." % [_CONVERTER_ICON, reason]
+	push_warning(message)
+	var file := FileAccess.open(_LOG_PATH, FileAccess.READ_WRITE)
+	if file == null:
+		file = FileAccess.open(_LOG_PATH, FileAccess.WRITE)
+	else:
+		file.seek_end()
+	if file == null:
+		return
+	file.store_line(message)
+	file.close()
 
 
-static func _picture(key: String) -> Texture2D:
-	if _pictures.has(key):
-		return _pictures[key] as Texture2D
-	var image := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
-	image.fill(Color(0, 0, 0, 0))
-	if key == "oxygen_hydrogen":
-		_draw_gas_pair(image)
-	var texture := ImageTexture.create_from_image(image)
-	_pictures[key] = texture
-	return texture
+static func _resized_face(src: Image) -> Image:
+	var copy := src.duplicate()
+	if copy.get_format() != Image.FORMAT_RGBA8:
+		copy.convert(Image.FORMAT_RGBA8)
+	if copy.get_width() != SIZE or copy.get_height() != SIZE:
+		copy.resize(SIZE, SIZE, Image.INTERPOLATE_LANCZOS)
+	return copy
 
 
 static func _is_emergency_ration(id: int) -> bool:
@@ -118,7 +210,7 @@ static func _mul(color: Color, scale: float) -> Color:
 
 
 static func _px(image: Image, x: int, y: int, color: Color) -> void:
-	if x < 0 or y < 0 or x >= SIZE or y >= SIZE or color.a <= 0.0:
+	if x < 0 or y < 0 or x >= image.get_width() or y >= image.get_height() or color.a <= 0.0:
 		return
 	image.set_pixel(x, y, color)
 
@@ -149,46 +241,6 @@ static func _world_face_image(id: int) -> Image:
 	if src == null or src.is_empty():
 		return null
 	return src
-
-
-static func _albedo_texel(src: Image, u: float, v: float) -> Color:
-	var width := src.get_width()
-	var height := src.get_height()
-	if width <= 0 or height <= 0:
-		return Color(0.48, 0.5, 0.48, 1)
-	var x := clampi(int(round(clampf(u, 0.0, 1.0) * float(width - 1))), 0, width - 1)
-	var y := clampi(int(round(clampf(v, 0.0, 1.0) * float(height - 1))), 0, height - 1)
-	var color := src.get_pixel(x, y)
-	return Color(color.r, color.g, color.b, 1.0)
-
-
-static func _draw_albedo_cube(image: Image, src: Image) -> void:
-	var x0 := 6
-	var y0 := 12
-	var w := 14
-	var h := 14
-	var depth := 5
-	for z in range(1, depth + 1):
-		for x in w:
-			var texel := _albedo_texel(src, float(x) / float(w - 1), float(z) / float(depth))
-			var face := _mul(texel, 1.22)
-			if x == 0 or x == w - 1:
-				face = _mul(texel, 0.28)
-			_px(image, x0 + x + z, y0 - z, face)
-	for z in range(1, depth + 1):
-		for y in range(1, h):
-			var texel := _albedo_texel(src, float(z) / float(depth), float(y) / float(h - 1))
-			var face := _mul(texel, 0.5)
-			if y == h - 1:
-				face = _mul(texel, 0.28)
-			_px(image, x0 + w - 1 + z, y0 + y - z, face)
-	for y in h:
-		for x in w:
-			var texel := _albedo_texel(src, float(x) / float(w - 1), float(y) / float(h - 1))
-			var face := _mul(texel, 0.8)
-			if x == 0 or y == 0 or x == w - 1 or y == h - 1:
-				face = _mul(texel, 0.28)
-			_px(image, x0 + x, y0 + y, face)
 
 
 static func _draw_cube(image: Image, base: Color) -> void:

@@ -37,6 +37,8 @@ var _spawn_hold: Vector3 = Vector3.ZERO
 var _ground_ready: bool = false
 var _ground_wait: float = 0.0
 var _ground_wait_warned: bool = false
+## One miss line after the 32 m block under the feet is meshed and the column-depth ray still hits nothing.
+var _spawn_probe_miss_logged: bool = false
 var _was_airborne: bool = false
 var _downward_speed: float = 0.0
 var _touched_ground: bool = false
@@ -513,12 +515,41 @@ func _surface_collision_ready() -> bool:
 		return false
 	var feet_y := shape_node.global_position.y - capsule.height * 0.5
 	var from := Vector3(global_position.x, feet_y - 0.2, global_position.z)
-	var to := from + Vector3(0.0, -8.0, 0.0)
+	# Seed surface and the solid under the feet can sit farther apart than 8 m
+	# (crater floor, or a hole left in the saved session). Probe the column.
+	var to := from + Vector3(0.0, -float(Balance.column_depth), 0.0)
 	var query := PhysicsRayQueryParameters3D.create(from, to)
 	query.exclude = [get_rid()]
 	query.collide_with_bodies = true
 	query.collide_with_areas = false
-	return not space.intersect_ray(query).is_empty()
+	if not space.intersect_ray(query).is_empty():
+		return true
+	_log_spawn_probe_miss_if_meshed()
+	return false
+
+
+## The long ray missed. If the 32 m block under the feet is already meshed, log once and keep holding.
+## is_area_meshed does not generate. This runs only while the spawn hold is active.
+func _log_spawn_probe_miss_if_meshed() -> void:
+	if _spawn_probe_miss_logged:
+		return
+	var terrain := _terrain_for_mesh_gate()
+	if terrain == null:
+		return
+	if not _is_mesh_block_ready(terrain, _body_feet_global()):
+		return
+	_spawn_probe_miss_logged = true
+	var message := "Spawn hold: column-depth ray missed collision under the spawn point after the 32 m mesh block under the feet was ready."
+	push_warning(message)
+	var file := FileAccess.open("res://temp/game.log", FileAccess.READ_WRITE)
+	if file == null:
+		file = FileAccess.open("res://temp/game.log", FileAccess.WRITE)
+	else:
+		file.seek_end()
+	if file == null:
+		return
+	file.store_line(message)
+	file.close()
 
 
 func _schedule_spawn_retry() -> void:

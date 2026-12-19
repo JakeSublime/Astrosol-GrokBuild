@@ -1,33 +1,37 @@
 shader_type sky;
 
-// Night sky from the view direction. Quantizing EYEDIR keeps every patch,
-// including straight up, the same kind of sky. No panorama, so no pole pinch or seam.
+// starfield.png, turned with the sun. star_lock is one basis written from the
+// sky rig in the same update that writes the sun direction.
+// U is the view's horizontal angle and wraps the width once (360 degrees).
+// V is the vertical angle across the height, then clamped, so the top and
+// bottom rows are pasted. U is still that horizontal angle on those rows,
+// so a row is not gathered to a single point.
 
-const float GRID = 192.0;
-const float STAR_CUTOFF = 0.999;
+uniform sampler2D starfield : source_color, filter_linear, repeat_enable;
+uniform mat3 star_lock;
+uniform bool has_starfield = false;
+uniform float starfield_height = 4096.0;
+
 const vec3 NIGHT = vec3(0.008, 0.012, 0.032);
 
-float hash_cell(vec3 cell) {
-	vec3 p = fract(cell * vec3(0.1031, 0.11369, 0.13787));
-	p += dot(p, p.yzx + 33.33);
-	return fract((p.x + p.y) * p.z);
-}
-
 void sky() {
-	vec3 dir = normalize(EYEDIR);
-	vec3 cell = floor(dir * GRID) + vec3(512.0);
-	float h = hash_cell(cell);
-	vec3 color = NIGHT;
-	if (h > STAR_CUTOFF) {
-		float bright = mix(0.55, 1.0, fract(h * 17.0));
-		float tint = fract(h * 43.0);
-		vec3 star = vec3(bright);
-		if (tint > 0.84) {
-			star = vec3(bright, bright * 0.90, bright * 0.72);
-		} else if (tint < 0.10) {
-			star = vec3(bright * 0.72, bright * 0.84, bright);
-		}
-		color = star;
+	COLOR = NIGHT;
+	if (has_starfield) {
+		vec3 dir = star_lock * EYEDIR;
+		float len2 = dot(dir, dir);
+		dir = len2 > 0.0000001 ? dir * inversesqrt(len2) : vec3(0.0, 1.0, 0.0);
+
+		// Longitude matches the map: x = cos(lat) * cos(lon), z = cos(lat) * sin(lon).
+		// fract wraps one full turn onto 0..1 exactly once.
+		float u = fract(atan(dir.z, dir.x) / TAU + 0.5);
+
+		// Latitude across the texture height. 0 is the top row (straight up).
+		// Clamp holds the top row and the bottom row. The half-texel inset keeps
+		// the linear filter on that row instead of wrapping it to the other edge.
+		float v = 0.5 - asin(clamp(dir.y, -1.0, 1.0)) / PI;
+		float row = 0.5 / starfield_height;
+		v = clamp(v, row, 1.0 - row);
+
+		COLOR = texture(starfield, vec2(u, v)).rgb;
 	}
-	COLOR = color;
 }

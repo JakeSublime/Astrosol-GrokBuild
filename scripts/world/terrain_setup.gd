@@ -74,6 +74,8 @@ const _LIVE_PROBES_PER_FRAME := 8
 const _RING_PROBES_PER_FRAME := 4
 
 static var _face_textures: Dictionary = {}
+## One warning per material when its painted png is missing. The flat stand-in is still cached.
+static var _face_load_warned: Dictionary = {}
 
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
@@ -600,6 +602,7 @@ func _player_camera() -> Camera3D:
 
 
 ## Albedo used on the voxel cube. The same texture the inventory icon samples. Null for air.
+## The fifteen block materials load a painted png as one face and do not call _albedo_image.
 static func face_texture(id: int) -> Texture2D:
 	if id <= 0:
 		return null
@@ -607,12 +610,81 @@ static func face_texture(id: int) -> Texture2D:
 		var cached: Variant = _face_textures[id]
 		if cached is Texture2D:
 			return cached
-	var image := _albedo_image(id)
-	if image == null:
-		return null
-	var texture := ImageTexture.create_from_image(image)
+	var path := _voxel_art_path(id)
+	var texture: Texture2D = _texture_from_voxel_png(id, path) if not path.is_empty() else null
+	if texture == null:
+		var image := _albedo_image(id)
+		if image == null:
+			return null
+		texture = ImageTexture.create_from_image(image)
 	_face_textures[id] = texture
 	return texture
+
+
+## Painted cube faces. The png is used whole: no retile, no edge fill, no recolor.
+static func _voxel_art_path(id: int) -> String:
+	match id:
+		MaterialDB.ID_REGOLITH:
+			return "res://assets/art/voxels/regolith/regolith.png"
+		MaterialDB.ID_BASALT:
+			return "res://assets/art/voxels/basalt/basalt.png"
+		MaterialDB.ID_ICE:
+			return "res://assets/art/voxels/ice/ice.png"
+		MaterialDB.ID_IRON:
+			return "res://assets/art/voxels/iron_ore/iron_ore.png"
+		MaterialDB.ID_COPPER:
+			return "res://assets/art/voxels/copper_ore/copper_ore.png"
+		MaterialDB.ID_BAUXITE:
+			return "res://assets/art/voxels/bauxite/bauxite.png"
+		MaterialDB.ID_GOLD:
+			return "res://assets/art/voxels/gold_ore/gold_ore.png"
+		MaterialDB.ID_URANINITE:
+			return "res://assets/art/voxels/uraninite/uraninite.png"
+		MaterialDB.ID_ILMENITE:
+			return "res://assets/art/voxels/ilmenite/ilmenite.png"
+		MaterialDB.ID_SILICA:
+			return "res://assets/art/voxels/silica/silica.png"
+		MaterialDB.ID_NICKEL:
+			return "res://assets/art/voxels/nickel_ore/nickel_ore.png"
+		MaterialDB.ID_CRYSTAL:
+			return "res://assets/art/voxels/crystal/crystal.png"
+		MaterialDB.ID_GABBRO:
+			return "res://assets/art/voxels/gabbro/gabbro.png"
+		MaterialDB.ID_PERIDOTITE:
+			return "res://assets/art/voxels/peridotite/peridotite.png"
+		MaterialDB.ID_BEDROCK:
+			return "res://assets/art/voxels/bedrock/bedrock.png"
+		_:
+			return ""
+
+
+static func _texture_from_voxel_png(id: int, path: String) -> Texture2D:
+	if not FileAccess.file_exists(path):
+		_warn_voxel_face(id, path, "the file is missing")
+		return _flat_face(id)
+	var image := Image.new()
+	var err := image.load(path)
+	if err != OK or image.get_width() < 1 or image.get_height() < 1:
+		var reason := error_string(err) if err != OK else "the image is empty"
+		_warn_voxel_face(id, path, reason)
+		return _flat_face(id)
+	return ImageTexture.create_from_image(image)
+
+
+static func _flat_face(id: int) -> Texture2D:
+	var image := Image.create(1, 1, false, Image.FORMAT_RGBA8)
+	image.fill(MaterialDB.color_of(id))
+	return ImageTexture.create_from_image(image)
+
+
+static func _warn_voxel_face(id: int, path: String, reason: String) -> void:
+	if _face_load_warned.has(id):
+		return
+	_face_load_warned[id] = true
+	push_warning(
+		"Voxel face texture id %d (%s) could not load %s because %s. Using a 1x1 color so the block is not invisible."
+		% [id, MaterialDB.display_name(id), path, reason]
+	)
 
 
 static func _albedo_image(id: int) -> Image:

@@ -1,6 +1,6 @@
 <mxfile host="Electron" agent="Grok">
   <diagram name="Astrosol Design Overview" id="astrosol-overview">
-    <mxGraphModel dx="1580" dy="1240" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1580" pageHeight="1680" math="0" shadow="0">
+    <mxGraphModel dx="1580" dy="1240" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1580" pageHeight="2020" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
@@ -64,7 +64,7 @@
         <mxCell id="later_threats" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Defense&lt;/b&gt;&lt;br&gt;Weapons, turrets, barriers, and suit armor are researched and built for whatever lives deeper." vertex="1">
           <mxGeometry x="794" y="776" width="377" height="200" as="geometry" />
         </mxCell>
-        <mxCell id="later_session" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Saves and settings&lt;/b&gt;&lt;br&gt;Autosave about every 5 to 10 minutes, plus as many manual saves as you want.&lt;br&gt;A save keeps the player, inventory, suit, research, and explored chunks. Continue and Load read it.&lt;br&gt;Settings covers display, audio, and controls." vertex="1">
+        <mxCell id="later_session" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Saves and settings&lt;/b&gt;&lt;br&gt;Autosave about every 5 to 10 minutes, plus as many manual saves as you want.&lt;br&gt;A save keeps the player, inventory, suit, research, and explored chunks.&lt;br&gt;Dying resets stats and drops backpack items in a ground container. The suit and converter stay worn.&lt;br&gt;Settings covers display, audio, controls, and some balance values." vertex="1">
           <mxGeometry x="1181" y="776" width="377" height="200" as="geometry" />
         </mxCell>
         <mxCell id="later_ui" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;UI&lt;/b&gt;&lt;br&gt;A splash screen comes before the main menu.&lt;br&gt;Grox keeps a dialogue log.&lt;br&gt;The pack can show its energy list. Research status stays on a readout. Suit vitals move to the arm device." vertex="1">
@@ -105,6 +105,18 @@
         </mxCell>
         <mxCell id="feel_dust_suit" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Dust on the suit&lt;/b&gt;&lt;br&gt;A faint coat on the visor, not a bar. It builds while you are exposed, slows as you go deeper, and stops fully underground.&lt;br&gt;No integrity loss under 50% cover. Minor above 50%. Severe above 75%. Extreme above 90%.&lt;br&gt;Suit energy shakes it off. A cleaning-room block does it better." vertex="1">
           <mxGeometry x="1181" y="1428" width="377" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="later_mods" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Mod content&lt;/b&gt;&lt;br&gt;A dropped-in folder can add voxels, items, tools, and crafting recipes.&lt;br&gt;Each piece is its own folder. Generation and crafting read those folders with the built-in content." vertex="1">
+          <mxGeometry x="20" y="1640" width="377" height="160" as="geometry" />
+        </mxCell>
+        <mxCell id="later_depth" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Deep moon&lt;/b&gt;&lt;br&gt;The column goes to about 2000 blocks. A large part of the game is the deep mine. Specific things wait far down.&lt;br&gt;The surface is split into biomes." vertex="1">
+          <mxGeometry x="20" y="1812" width="377" height="170" as="geometry" />
+        </mxCell>
+        <mxCell id="later_waypoints" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Waypoints&lt;/b&gt;&lt;br&gt;No minimap.&lt;br&gt;From the wrist, set a waypoint. Grox remembers it.&lt;br&gt;Choose one to return to, and a small arrow guides you." vertex="1">
+          <mxGeometry x="407" y="1812" width="377" height="170" as="geometry" />
+        </mxCell>
+        <mxCell id="later_thrusters" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Hydrogen thrusters&lt;/b&gt;&lt;br&gt;Two readings: hydrogen left, and burn time.&lt;br&gt;A burn is about two or three seconds. Letting go recharges it slowly.&lt;br&gt;Short hops, not sustained flight. A higher suit tier lengthens the burn." vertex="1">
+          <mxGeometry x="794" y="1812" width="377" height="170" as="geometry" />
         </mxCell>
       </root>
     </mxGraphModel>

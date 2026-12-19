@@ -3,7 +3,7 @@ extends Node
 ## Block edit along the camera ray. VoxelTool.raycast hit fields used: position, previous_position (Vector3i).
 ## Mining holds on one cell until base_seconds * converter_multiplier elapse, then spends energy once.
 ## Placing is instant, costs half of that block's mine energy, and waits place_cooldown.
-## The converter is a few boxes on the camera, lower right. The ribbon starts at the muzzle tip
+## The converter is the equipment model on the camera, lower right. The ribbon starts at the muzzle tip
 ## and ends on the camera center ray (the hit face, or a short miss distance).
 ## A thin unshaded outline sits on the aimed face only, a few pixels proud of that face.
 
@@ -24,6 +24,9 @@ const _FACE_COLOR := Color(0.95, 0.98, 1.0, 1.0)
 const _COLOR_METAL := Color(0.7, 0.74, 0.76, 1)
 const _COLOR_BODY := Color(0.22, 0.24, 0.27, 1)
 const _COLOR_PLASMA := Color(0.4, 0.86, 1.0, 1)
+const _CONVERTER_SCENE := "res://assets/art/equipment/matter converter/matter_converter.glb"
+const _CONVERTER_LENGTH := 0.12
+const _LOG_PATH := "res://temp/game.log"
 
 var _place_wait: float = 0.0
 var _instant_mine_wait: float = 0.0
@@ -48,6 +51,7 @@ var _face: MeshInstance3D
 var _face_mesh: ImmediateMesh
 var _face_mat: StandardMaterial3D
 var _converter_loop_on := false
+var _converter_model_warned := false
 
 
 func _physics_process(delta: float) -> void:
@@ -651,6 +655,58 @@ func _ensure_converter(camera: Camera3D) -> void:
 	_converter.name = "MatterConverter"
 	_converter.position = _HAND_POS
 	_converter.visible = false
+	if not _attach_converter_model():
+		_attach_converter_boxes()
+	camera.add_child(_converter)
+
+
+## glTF nozzle is +X and up is +Y. Yaw +90 points the nozzle down the camera -Z.
+## The export origin is the pommel, so the fitted mesh is recentered on X and Y and the grip hangs -Y.
+func _attach_converter_model() -> bool:
+	var gltf := GLTFDocument.new()
+	var state := GLTFState.new()
+	var err := gltf.append_from_file(_CONVERTER_SCENE, state)
+	if err != OK:
+		_warn_converter_model("append_from_file returned %s" % error_string(err))
+		return false
+	var generated := gltf.generate_scene(state)
+	var model := generated as Node3D
+	if model == null:
+		if generated is Node:
+			(generated as Node).free()
+		_warn_converter_model("the scene root is not a Node3D")
+		return false
+	model.name = "ConverterModel"
+	_converter.add_child(model)
+	var local := _collect_mesh_bounds(model, false)
+	if not bool(local.get("found", false)):
+		_drop_model(model)
+		_warn_converter_model("the mesh has no bounds")
+		return false
+	var bounds: AABB = local["box"]
+	var longest := maxf(bounds.size.x, maxf(bounds.size.y, bounds.size.z))
+	if longest <= 0.000001:
+		_drop_model(model)
+		_warn_converter_model("the mesh bounds are empty")
+		return false
+	var fitted := _CONVERTER_LENGTH / longest
+	model.rotation = Vector3(0.0, PI * 0.5, 0.0)
+	model.scale = Vector3(fitted, fitted, fitted)
+	var placed := _collect_mesh_bounds(model, true)
+	if bool(placed.get("found", false)):
+		var box: AABB = placed["box"]
+		var center := box.get_center()
+		model.position.x -= center.x
+		model.position.y -= center.y
+	_silence_shadows(model)
+	_muzzle_tip = Marker3D.new()
+	_muzzle_tip.name = "MuzzleTip"
+	_muzzle_tip.position = _bore_in_parent(model)
+	_converter.add_child(_muzzle_tip)
+	return true
+
+
+func _attach_converter_boxes() -> void:
 	var body := _tool_box(Vector3(0.03, 0.03, 0.06), _COLOR_METAL)
 	body.name = "Body"
 	body.position = Vector3(0.0, 0.0, -0.03)
@@ -667,7 +723,132 @@ func _ensure_converter(camera: Camera3D) -> void:
 	_muzzle_tip.name = "MuzzleTip"
 	_muzzle_tip.position = Vector3(0.0, 0.0, -0.102)
 	_converter.add_child(_muzzle_tip)
-	camera.add_child(_converter)
+
+
+func _drop_model(model: Node) -> void:
+	if model.get_parent() != null:
+		model.get_parent().remove_child(model)
+	model.free()
+
+
+func _warn_converter_model(reason: String) -> void:
+	if _converter_model_warned:
+		return
+	_converter_model_warned = true
+	var message := "MatterConverter model load: failed to load %s because %s. Keeping the box prop." % [_CONVERTER_SCENE, reason]
+	push_warning(message)
+	var file := FileAccess.open(_LOG_PATH, FileAccess.READ_WRITE)
+	if file == null:
+		file = FileAccess.open(_LOG_PATH, FileAccess.WRITE)
+	else:
+		file.seek_end()
+	if file == null:
+		return
+	file.store_line(message)
+	file.close()
+
+
+func _collect_mesh_bounds(model: Node3D, include_root: bool) -> Dictionary:
+	var into := {"found": false, "box": AABB()}
+	_walk_bounds(model, Transform3D.IDENTITY, include_root, into)
+	return into
+
+
+func _walk_bounds(node: Node, parent: Transform3D, include_self: bool, into: Dictionary) -> void:
+	var xform := parent
+	if include_self and node is Node3D:
+		xform = parent * (node as Node3D).transform
+	if node is MeshInstance3D:
+		var mesh := (node as MeshInstance3D).mesh
+		if mesh != null:
+			var part := _aabb_of_mesh(mesh.get_aabb(), xform)
+			if not bool(into["found"]):
+				into["box"] = part
+				into["found"] = true
+			else:
+				into["box"] = (into["box"] as AABB).merge(part)
+	for child in node.get_children():
+		_walk_bounds(child, xform, true, into)
+
+
+func _aabb_of_mesh(mesh_aabb: AABB, xform: Transform3D) -> AABB:
+	var origin := mesh_aabb.position
+	var size := mesh_aabb.size
+	var box := AABB()
+	var started := false
+	for ix in 2:
+		for iy in 2:
+			for iz in 2:
+				var point := xform * (origin + Vector3(size.x * float(ix), size.y * float(iy), size.z * float(iz)))
+				if not started:
+					box = AABB(point, Vector3.ZERO)
+					started = true
+				else:
+					box = box.expand(point)
+	return box
+
+
+## Front of the nozzle: vertices at the greatest model-local X, then the fitted transform.
+func _bore_in_parent(model: Node3D) -> Vector3:
+	var scan := {"found": false, "max_x": -1.0e20}
+	_walk_max_x(model, Transform3D.IDENTITY, false, scan)
+	if not bool(scan["found"]):
+		var placed := _collect_mesh_bounds(model, true)
+		if bool(placed.get("found", false)):
+			var box: AABB = placed["box"]
+			var center := box.get_center()
+			return Vector3(center.x, center.y, box.position.z)
+		return Vector3(0.0, 0.0, -_CONVERTER_LENGTH * 0.5)
+	var max_x: float = scan["max_x"]
+	var front := {"sum": Vector3.ZERO, "count": 0}
+	_walk_front(model, Transform3D.IDENTITY, false, max_x - 0.001, front)
+	var count := int(front["count"])
+	if count <= 0:
+		return model.transform * Vector3(max_x, 0.0, 0.0)
+	var sum: Vector3 = front["sum"]
+	return model.transform * (sum / float(count))
+
+
+func _walk_max_x(node: Node, parent: Transform3D, include_self: bool, scan: Dictionary) -> void:
+	var xform := parent
+	if include_self and node is Node3D:
+		xform = parent * (node as Node3D).transform
+	if node is MeshInstance3D:
+		var mesh := (node as MeshInstance3D).mesh
+		if mesh != null:
+			for vertex in mesh.get_faces():
+				var point: Vector3 = xform * vertex
+				if not bool(scan["found"]) or point.x > float(scan["max_x"]):
+					scan["max_x"] = point.x
+					scan["found"] = true
+	for child in node.get_children():
+		_walk_max_x(child, xform, true, scan)
+
+
+func _walk_front(node: Node, parent: Transform3D, include_self: bool, floor_x: float, front: Dictionary) -> void:
+	var xform := parent
+	if include_self and node is Node3D:
+		xform = parent * (node as Node3D).transform
+	if node is MeshInstance3D:
+		var mesh := (node as MeshInstance3D).mesh
+		if mesh != null:
+			for vertex in mesh.get_faces():
+				var point: Vector3 = xform * vertex
+				if point.x >= floor_x:
+					var sum: Vector3 = front["sum"]
+					front["sum"] = sum + point
+					front["count"] = int(front["count"]) + 1
+	for child in node.get_children():
+		_walk_front(child, xform, true, floor_x, front)
+
+
+func _silence_shadows(node: Node) -> void:
+	if node is GeometryInstance3D:
+		var geom := node as GeometryInstance3D
+		geom.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		geom.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	for child in node.get_children():
+		_silence_shadows(child)
 
 
 func _tool_box(size: Vector3, color: Color) -> MeshInstance3D:

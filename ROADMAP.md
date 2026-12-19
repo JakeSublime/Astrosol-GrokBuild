@@ -44,6 +44,12 @@ Spending suit energy knocks the charge off and the dust falls away.
 ### Cleaning room
 A placed block clears the suit more thoroughly than the personal destatic.
 
+### Deep column
+The solid column goes to about 2000 blocks. A large part of the game is the deep mine. Specific things wait far down.
+
+### Biomes
+The moon is divided into biomes.
+
 ### Deep anomalies
 Deeper ground holds better materials. Below the current ore bands: voids, crystal formations, geothermal features, and materials that exist only at extreme depth. Some radioactive deposits are extreme enough that they need research before they become an RTG.
 
@@ -66,6 +72,9 @@ Internal slots hold life support, shielding, thrusters, inventory, and tools. Mo
 ### Insulation and shielding
 Installed modules give the suit real thermal insulation and radiation resistance.
 
+### Hydrogen thrusters
+Two readings: hydrogen left, and burn time. A burn lasts about two or three seconds. Letting go recharges the burn slowly. These are short hops, not sustained flight. A higher suit tier lengthens the burn.
+
 ## Grox
 
 ### Steady presence
@@ -82,6 +91,9 @@ A newly found material sends Grox to study its makeup.
 
 ### Grox upgrades
 Raising Grox's processing improves how sharply it notices, how well it reads memory fragments, and how useful its suggestions are.
+
+### Waypoints
+There is no minimap. From the wrist, set a waypoint and Grox remembers it. Choose one to return to, and a small arrow guides you there.
 
 ## Inventory and resources
 
@@ -174,13 +186,21 @@ Machines run those chains on their own. They share the compute pool with researc
 ### Defenses
 Weapons, turrets, barriers, and suit armor are researched and built for the deeper opposition.
 
+## Content
+
+### Mod folders
+A mod is a folder dropped in. It can add voxels, items, tools, and crafting recipes. Each piece is its own folder. Generation and crafting read those folders along with the built-in content.
+
 ## Session
 
 ### Saves
 One rolling autosave, about every 5 to 10 minutes, plus as many manual saves as you want. A save keeps the player, inventory, suit configuration, research progress, and explored chunks. Continue and Load read it.
 
+### Death drop
+Dying resets stats. Backpack items drop into a container on the ground. Walk up and take them back. The suit, the matter converter, and other equipment stay equipped.
+
 ### Settings
-Display, audio, and controls from the main menu.
+Display, audio, and controls from the main menu. Some balance values can be changed here too.
 
 ## UI
 

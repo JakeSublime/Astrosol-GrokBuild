@@ -4,12 +4,75 @@ extends Node3D
 ## Day length, periods, and light energies live in balance.cfg.
 ## This node joins the sky_rig group. Call clock_text() for HH:MM.
 
-## Discs sit on the orbital ray, 2500 m from the camera, so they share its horizon.
+## Quads sit on the orbital ray, 2500 m from the camera, so they share its horizon.
 const BODY_DRAW_DISTANCE := 2500.0
 ## Apparent size matched a 16 m disc at 480 m. Radius scales with draw distance.
-const SUN_DISC_RADIUS := BODY_DRAW_DISTANCE * (16.0 / 480.0)
+## Drawn 5 percent larger than that match. Eclipse cover uses this same radius.
+const SUN_DISC_RADIUS := BODY_DRAW_DISTANCE * (16.0 / 480.0) * 1.05
+## Scale puts the sun disc at the bright corona ring, covering the dark inner fringe.
+const SUN_CORONA_SCALE := 2.65
+## Meters farther from the camera than the surface, so the corona draws behind it.
+## The corona stays on the sun ray. The surface is then shifted onto the hole.
+const SUN_CORONA_BEHIND_M := 24.0
+## sun_corona.png is 1024. Hole center is near (512.3, 506.2). Image y grows downward.
+const SUN_CORONA_IMAGE_PX := 1024.0
+const SUN_CORONA_IMAGE_CENTER := 512.0
+const SUN_CORONA_HOLE_X := 512.3
+const SUN_CORONA_HOLE_Y := 506.2
 ## Balance.giant_radius is the size the giant had at 400 m.
 const GIANT_LEGACY_DISTANCE := 400.0
+## gas_giant_2.png is 1280 by 720. The planet disc on the center row is 555 px, rings excluded.
+const GIANT_IMAGE_WIDTH := 1280.0
+const GIANT_IMAGE_HEIGHT := 720.0
+const GIANT_PLANET_PIXELS := 555.0
+const STARFIELD_PATH := "res://assets/art/skybox/starry sky/starfield.png"
+const SUN_SURFACE_PATH := "res://assets/art/skybox/sun/sun_surface.png"
+const SUN_CORONA_PATH := "res://assets/art/skybox/sun/sun_corona.png"
+const GIANT_TEXTURE_PATH := "res://assets/art/skybox/gas giant/gas_giant_2.png"
+## Sun surface keeps a hard cut so black corners do not paint a square.
+const _SUN_SURFACE_SHADER_CODE := """shader_type spatial;
+render_mode unshaded, shadows_disabled, cull_disabled;
+
+uniform sampler2D albedo_tex : source_color, filter_linear, repeat_disable;
+const float BLACK_CUTOFF = 8.0 / 255.0;
+
+void fragment() {
+	vec4 tex = texture(albedo_tex, UV);
+	if (tex.a < BLACK_CUTOFF || max(tex.r, max(tex.g, tex.b)) < BLACK_CUTOFF) {
+		discard;
+	}
+	ALBEDO = tex.rgb;
+}
+"""
+## Corona is a straight-alpha sample of sun_corona.png. RGB is color, A is coverage.
+## Outer fringe near radius 470 of 512 is faded to zero before the card edge.
+const _SUN_CORONA_SHADER_CODE := """shader_type spatial;
+render_mode unshaded, shadows_disabled, cull_disabled, blend_mix, depth_draw_never;
+
+uniform sampler2D albedo_tex : source_color, filter_linear, repeat_disable;
+
+void fragment() {
+	vec4 tex = texture(albedo_tex, UV);
+	float pixel_radius = length(UV - vec2(0.5)) * 1024.0;
+	// Bright ring sits near radius 190-280. Fringe with leftover alpha sits near 470.
+	float edge_fade = 1.0 - smoothstep(400.0, 460.0, pixel_radius);
+	ALBEDO = tex.rgb;
+	ALPHA = tex.a * edge_fade;
+}
+"""
+## Giant is a straight sample of gas_giant_2.png. Color is the texture RGB; opacity is the texture alpha.
+const _GAS_GIANT_SHADER_CODE := """shader_type spatial;
+render_mode unshaded, shadows_disabled, cull_disabled, blend_mix, depth_draw_never;
+
+uniform sampler2D albedo_tex : source_color, filter_linear, repeat_disable;
+
+void fragment() {
+	vec4 tex = texture(albedo_tex, UV);
+	float lum = max(tex.r, max(tex.g, tex.b));
+	ALBEDO = tex.rgb;
+	ALPHA = tex.a * smoothstep(0.0, 48.0 / 255.0, lum);
+}
+"""
 ## Noon sits this many degrees off straight up, toward +Z. Not a balance.cfg key.
 const SUN_TILT_DEG := 8.0
 ## Orbital plane tilted toward the same +Z side as the sun. Not a balance.cfg key.
@@ -27,10 +90,20 @@ var _sun_dir: Vector3 = Vector3.RIGHT
 var _giant_offset: Vector3 = Vector3.UP
 var _was_day: bool = false
 var _sun: DirectionalLight3D
-var _sun_disc: MeshInstance3D
+var _sun_surface: MeshInstance3D
+var _sun_corona: MeshInstance3D
 var _giant_light: DirectionalLight3D
 var _giant: MeshInstance3D
 var _world_env: WorldEnvironment
+var _star_material: ShaderMaterial
+## One Shader per card kind, built once when that card's material is first made.
+var _sky_card_shaders := {}
+## One warning when a card asks for a mode this rig does not know.
+var _card_mode_warned := false
+## One warning per missing sky texture. Not logged again on later frames.
+var _texture_warned := {}
+## One warning when the sun cannot be seated in the corona hole.
+var _sun_seat_warned := false
 ## One warning per lamp when that lamp's full elevation is not above its start.
 static var _bad_sun_span_warned := false
 static var _bad_giant_span_warned := false
@@ -158,27 +231,21 @@ func _build_sun() -> void:
 	add_child(sun)
 	_sun = sun
 
-	# Sibling of the lamp, so hiding the light does not hide the disc.
-	# The mesh is not a light and has no collision.
-	var disc := MeshInstance3D.new()
-	disc.name = "SunDisc"
-	disc.mesh = _sphere(SUN_DISC_RADIUS, 24, 12)
-	disc.material_override = _unshaded(Color(1.0, 0.95, 0.82))
-	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	disc.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-	add_child(disc)
-	_sun_disc = disc
+	# Sibling of the lamp, so hiding the light does not hide the quads.
+	# Corona is the larger card. The surface matches the drawn disc diameter.
+	var surface_size := Vector2(SUN_DISC_RADIUS, SUN_DISC_RADIUS) * 2.0
+	_sun_corona = _make_sky_card("SunCorona", SUN_CORONA_PATH, "sun corona", surface_size * SUN_CORONA_SCALE, &"SunCorona")
+	_sun_surface = _make_sky_card("SunSurface", SUN_SURFACE_PATH, "sun surface", surface_size, &"SunSurface")
 
 func _build_gas_giant() -> void:
-	var giant := MeshInstance3D.new()
-	giant.name = "GasGiant"
 	var legacy_radius := _balance_float(&"giant_radius", 120.0)
-	giant.mesh = _sphere(legacy_radius * (BODY_DRAW_DISTANCE / GIANT_LEGACY_DISTANCE), 32, 16)
-	giant.material_override = _unshaded(_balance_color(&"giant_disc_color", Color(0.10, 0.28, 0.18, 1.0)))
-	giant.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	giant.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-	add_child(giant)
-	_giant = giant
+	var sphere_radius := legacy_radius * (BODY_DRAW_DISTANCE / GIANT_LEGACY_DISTANCE)
+	# The planet disc matches the old sphere's diameter. The quad is wider
+	# because the picture includes the rings.
+	var planet_diameter := sphere_radius * 2.0
+	var quad_width := planet_diameter * (GIANT_IMAGE_WIDTH / GIANT_PLANET_PIXELS)
+	var quad_height := quad_width * (GIANT_IMAGE_HEIGHT / GIANT_IMAGE_WIDTH)
+	_giant = _make_sky_card("GasGiant", GIANT_TEXTURE_PATH, "gas giant", Vector2(quad_width, quad_height), &"GasGiant")
 
 	var light := DirectionalLight3D.new()
 	light.name = "GasGiantLight"
@@ -192,10 +259,22 @@ func _build_gas_giant() -> void:
 	_giant_light = light
 
 func _build_stars() -> void:
-	# Equirectangular panoramas pinch at both poles, and straight up sits on one.
-	# A sky shader colors EYEDIR, so the zenith is just another patch of sky.
+	# The starfield turns with the sun. One basis uniform, set where the sun
+	# direction is written. A missing texture keeps the flat night color.
 	var material := ShaderMaterial.new()
 	material.shader = preload("res://scripts/world/star_sky.gdshader")
+	_star_material = material
+	material.set_shader_parameter(&"star_lock", Basis.IDENTITY)
+	var starfield := _load_sky_texture(STARFIELD_PATH, "starfield")
+	if starfield == null:
+		material.set_shader_parameter(&"has_starfield", false)
+	else:
+		material.set_shader_parameter(&"starfield", starfield)
+		material.set_shader_parameter(&"has_starfield", true)
+		var starfield_height := starfield.get_height()
+		if starfield_height == 0:
+			starfield_height = 4096
+		material.set_shader_parameter(&"starfield_height", float(starfield_height))
 
 	var sky := Sky.new()
 	sky.sky_material = material
@@ -221,26 +300,21 @@ func _apply_bodies() -> void:
 	var sun_tilt := deg_to_rad(SUN_TILT_DEG)
 	var sun_sin := sin(sun_angle)
 	_sun_dir = Vector3(cos(sun_angle), sun_sin * cos(sun_tilt), sun_sin * sin(sun_tilt)).normalized()
+	# Same day angle as the sun direction. One uniform, not a walk of the world.
+	if _star_material != null:
+		_star_material.set_shader_parameter(&"star_lock", _star_lock_basis(sun_angle, sun_tilt))
 	_giant_offset = _gas_giant_offset(_elapsed)
 
 	var camera := get_viewport().get_camera_3d()
 	var giant_dir := gas_giant_direction()
-	_sun_disc.global_position = _draw_position(camera, _sun_dir)
-	_giant.global_position = _draw_position(camera, giant_dir)
+	_place_sky_quad(_sun_corona, camera, _sun_dir, SUN_CORONA_BEHIND_M)
+	_place_sky_quad(_sun_surface, camera, _sun_dir, 0.0)
+	_seat_sun_surface_in_corona_hole(camera)
+	_place_sky_quad(_giant, camera, giant_dir, 0.0)
 
 	var sun_cover := _sun_cover_factor(_sun_dir, giant_dir)
-	_drive_visible_light(_sun, _sun_disc.global_position, _sun_dir, Balance.sun_light_energy, camera, &"sun", sun_cover)
+	_drive_visible_light(_sun, _sun_surface.global_position, _sun_dir, Balance.sun_light_energy, camera, &"sun", sun_cover)
 	_drive_visible_light(_giant_light, _giant.global_position, giant_dir, Balance.giant_light_energy, camera, &"giant", 1.0)
-
-func _draw_position(camera: Camera3D, orbital_dir: Vector3) -> Vector3:
-	var direction := orbital_dir
-	if direction.length_squared() < 0.000001:
-		direction = Vector3.UP
-	else:
-		direction = direction.normalized()
-	if camera == null:
-		return direction * BODY_DRAW_DISTANCE
-	return camera.global_position + direction * BODY_DRAW_DISTANCE
 
 func _drive_visible_light(light: DirectionalLight3D, disc_global: Vector3, orbital_dir: Vector3, full_energy: float, camera: Camera3D, lamp_name: StringName, cover_factor: float) -> void:
 	# The disc stays on the live orbital ray. Lamp energy uses that ray's elevation.
@@ -344,19 +418,165 @@ func _drive_light(light: DirectionalLight3D, direction: Vector3, full_energy: fl
 	light.light_energy = full_energy * gain
 
 
-func _sphere(radius: float, radial_segments: int, rings: int) -> SphereMesh:
-	var sphere := SphereMesh.new()
-	sphere.radius = radius
-	sphere.height = radius * 2.0
-	sphere.radial_segments = radial_segments
-	sphere.rings = rings
-	return sphere
+func _quad(size: Vector2) -> QuadMesh:
+	var quad := QuadMesh.new()
+	quad.size = size
+	return quad
 
-func _unshaded(color: Color) -> StandardMaterial3D:
-	var material := StandardMaterial3D.new()
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.albedo_color = color
+
+func _make_sky_card(node_name: String, path: String, label: String, size: Vector2, mode: StringName) -> MeshInstance3D:
+	var body := MeshInstance3D.new()
+	body.name = node_name
+	body.mesh = _quad(size)
+	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	body.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	var texture := _load_sky_texture(path, label)
+	if texture == null:
+		body.visible = false
+	else:
+		body.material_override = _sky_card_material(texture, mode)
+	add_child(body)
+	return body
+
+
+func _sky_card_material(texture: Texture2D, mode: StringName) -> ShaderMaterial:
+	var shader: Shader = _sky_card_shaders.get(mode) as Shader
+	if shader == null:
+		shader = Shader.new()
+		shader.code = _sky_card_shader_code(mode)
+		_sky_card_shaders[mode] = shader
+	var material := ShaderMaterial.new()
+	material.shader = shader
+	material.set_shader_parameter(&"albedo_tex", texture)
 	return material
+
+
+func _sky_card_shader_code(mode: StringName) -> String:
+	if mode == &"SunSurface":
+		return _SUN_SURFACE_SHADER_CODE
+	if mode == &"SunCorona":
+		return _SUN_CORONA_SHADER_CODE
+	if mode == &"GasGiant":
+		return _GAS_GIANT_SHADER_CODE
+	_warn_sky_card_mode(mode)
+	return _SUN_SURFACE_SHADER_CODE
+
+
+func _warn_sky_card_mode(mode: StringName) -> void:
+	if _card_mode_warned:
+		return
+	_card_mode_warned = true
+	var message := "Sky card shader mode %s is not SunSurface, SunCorona, or GasGiant. Using the sun surface cut." % mode
+	push_warning(message)
+	var file := FileAccess.open("res://temp/game.log", FileAccess.READ_WRITE)
+	if file == null:
+		file = FileAccess.open("res://temp/game.log", FileAccess.WRITE)
+	else:
+		file.seek_end()
+	if file == null:
+		return
+	file.store_line(message)
+	file.close()
+
+
+func _load_sky_texture(path: String, label: String) -> Texture2D:
+	var image := Image.new()
+	var err := image.load(path)
+	if err != OK:
+		_warn_texture_once(path, label, err)
+		return null
+	return ImageTexture.create_from_image(image)
+
+
+func _warn_texture_once(path: String, label: String, err: Error) -> void:
+	if _texture_warned.has(path):
+		return
+	_texture_warned[path] = true
+	if label == "starfield":
+		push_warning("Sky starfield failed to load (%s), error %d. Using a flat night color." % [path, err])
+	else:
+		push_warning("Sky %s failed to load (%s), error %d. That card stays hidden." % [label, path, err])
+
+
+## Inverse of the sun's day rotation. The live sun direction lands on +X,
+## which is one fixed starfield UV, so the field turns with the sun.
+func _star_lock_basis(sun_angle: float, sun_tilt: float) -> Basis:
+	var axis := Vector3(0.0, -sin(sun_tilt), cos(sun_tilt))
+	if axis.length_squared() < 0.000001:
+		axis = Vector3.UP
+	else:
+		axis = axis.normalized()
+	return Basis(axis, -sun_angle)
+
+
+func _place_sky_quad(body: MeshInstance3D, camera: Camera3D, orbital_dir: Vector3, extra_distance: float) -> void:
+	if body == null:
+		return
+	var direction := orbital_dir
+	if direction.length_squared() < 0.000001:
+		direction = Vector3.UP
+	else:
+		direction = direction.normalized()
+	var distance := BODY_DRAW_DISTANCE + extra_distance
+	if camera == null:
+		body.global_position = direction * distance
+		return
+	body.global_position = camera.global_position + direction * distance
+	_face_camera(body, camera)
+
+
+## QuadMesh faces +Z. Model-front look_at points that face at the camera.
+## The up axis swaps only when it would lie on the look direction.
+func _face_camera(body: Node3D, camera: Camera3D) -> void:
+	var to_camera := camera.global_position - body.global_position
+	if to_camera.length_squared() < 0.000001:
+		return
+	var up := Vector3.UP
+	if absf(to_camera.normalized().dot(up)) > 0.9999:
+		up = Vector3.FORWARD
+	body.look_at(camera.global_position, up, true)
+
+
+## After both sun cards face the camera, move the surface onto the corona hole.
+## Uses the corona card's local up and right, so the seat holds while the sun rises.
+## Runs with the sky cards because those axes are only known after they face the camera.
+func _seat_sun_surface_in_corona_hole(camera: Camera3D) -> void:
+	if camera == null:
+		return
+	if _sun_surface == null or _sun_corona == null:
+		_warn_sun_seat_once("Sky sun seat skipped: sun surface or corona card is missing.")
+		return
+	var corona_quad := _sun_corona.mesh as QuadMesh
+	if corona_quad == null:
+		_warn_sun_seat_once("Sky sun seat skipped: corona mesh is not a QuadMesh.")
+		return
+	var card_up := _sun_corona.global_transform.basis.y
+	var card_right := _sun_corona.global_transform.basis.x
+	if card_up.length_squared() < 0.000001 or card_right.length_squared() < 0.000001:
+		_warn_sun_seat_once("Sky sun seat skipped: corona card axes collapsed after facing the camera.")
+		return
+	card_up = card_up.normalized()
+	card_right = card_right.normalized()
+	var hole_up := (SUN_CORONA_IMAGE_CENTER - SUN_CORONA_HOLE_Y) / SUN_CORONA_IMAGE_PX
+	var hole_right := (SUN_CORONA_HOLE_X - SUN_CORONA_IMAGE_CENTER) / SUN_CORONA_IMAGE_PX
+	_sun_surface.global_position += card_up * (hole_up * corona_quad.size.y) + card_right * (hole_right * corona_quad.size.x)
+
+
+func _warn_sun_seat_once(message: String) -> void:
+	if _sun_seat_warned:
+		return
+	_sun_seat_warned = true
+	push_warning(message)
+	var file := FileAccess.open("res://temp/game.log", FileAccess.READ_WRITE)
+	if file == null:
+		file = FileAccess.open("res://temp/game.log", FileAccess.WRITE)
+	else:
+		file.seek_end()
+	if file == null:
+		return
+	file.store_line(message)
+	file.close()
+
 
 func _balance_float(key: StringName, fallback: float) -> float:
 	var value: Variant = Balance.get(key)
