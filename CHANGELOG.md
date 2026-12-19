@@ -1,5 +1,17 @@
 ﻿# Astrosol changelog
 
+## F12 saves screenshots in temp/screenshots
+
+F12 saves screenshots in temp/screenshots/, still with the next unused number.
+
+## Grox says the screenshot file name
+
+After F12 saves a screenshot in the world, Grox says Screenshot saved as and the file name.
+
+## F12 saves a screenshot
+
+F12 saves the current view as a PNG in temp/. Each shot gets the next unused number, so an earlier screenshot is never overwritten.
+
 ## The sun disc meets the bright corona ring
 
 The sun disc meets the bright corona ring, so the dark inner fringe no longer shows as a black ring.

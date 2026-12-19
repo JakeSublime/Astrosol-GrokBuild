@@ -16,7 +16,7 @@ A window still has to confirm anything visual, audible, or about frame time. Hea
 
 ## How you play
 
-WASD moves. The mouse looks. Space jumps. F toggles the helmet lamp, which starts off. Left mouse mines. Right mouse places the selected hotbar material. 1–9 select a hotbar slot. Scroll down moves the highlight right. Scroll up moves it left. Right-click a hotbar slot to clear that shortcut. Tab opens the backpack. Esc closes the inventory if it is open, and the next Esc pauses. R after death respawns. Pause shows the rolled world seed.
+WASD moves. The mouse looks. Space jumps. F toggles the helmet lamp, which starts off. Left mouse mines. Right mouse places the selected hotbar material. 1–9 select a hotbar slot. Scroll down moves the highlight right. Scroll up moves it left. Right-click a hotbar slot to clear that shortcut. Tab opens the backpack. Esc closes the inventory if it is open, and the next Esc pauses. R after death respawns. F12 saves a screenshot in temp/screenshots/, and each file gets the next unused number. After a screenshot saves in the world, Grox says Screenshot saved as and the file name. Pause shows the rolled world seed.
 
 The window is windowed, bordered, and resizable, and opens at 1600 by 900. The cursor is captured while playing, so Esc, then dragging an edge, resizes it. HUD panels stay anchored to the edges. An FPS readout sits at the top left. The clock sits at the top right. A version string from the top of balance.cfg sits at the bottom left on every screen, including the menu.
 

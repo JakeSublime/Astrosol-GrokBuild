@@ -37,6 +37,14 @@ Two readings: hydrogen left, and burn time. A burn lasts about two or three seco
 ### Sprint
 A sprint key. Shift is the key reserved for it.
 
+## Suit view
+
+### Helmet and suit
+Set up the player's helmet and suit so shadows fall across them.
+
+### Visor camera
+The camera looks out through the helmet visor.
+
 ## Death
 
 ### Stats
@@ -66,3 +74,8 @@ Voxels, items, tools, and crafting recipes, and the other content, can be added 
 
 ### Player settings later
 A settings file that lets the player change some of those values comes after this split. It is not part of this update.
+
+## Dev menu
+
+### All stats
+The F1 menu gets an All row. Pause all freezes every stat at once. Refill all fills every stat. Empty all empties every stat. The per-stat buttons stay.

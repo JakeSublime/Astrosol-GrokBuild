@@ -88,6 +88,10 @@ func _process_body(delta: float) -> void:
 		_say("Shade or underground. Sky exposure is down.")
 
 
+func speak(text: String) -> void:
+	_say(text)
+
+
 func last_lines(max_count: int) -> PackedStringArray:
 	var result := PackedStringArray()
 	if max_count <= 0 or _history.is_empty():

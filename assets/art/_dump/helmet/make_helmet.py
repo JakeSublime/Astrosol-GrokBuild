@@ -1192,7 +1192,8 @@ def main():
     imgs["ring_normal"] = flow_normal
 
     glass = build_pane("VisorGlass", glass_bounds, 0.014, y_glass, curve_r, 0.0)
-    shade = build_shade(glass_bounds, 0.014, y_glass, curve_r, 0.012)
+    # 3 mm in front of the glass: clear of the pane and the shell, not touching either.
+    shade = build_shade(glass_bounds, 0.014, y_glass, curve_r, 0.003)
     crack_l = duplicate_shifted(glass, "CrackLight", 0.0014)
     crack_h = duplicate_shifted(glass, "CrackHeavy", 0.0024)
     crack_l.data.name = "CrackLight"

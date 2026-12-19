@@ -25,6 +25,7 @@ GameEvents="*res://scripts/autoload/game_events.gd"
 Balance="*res://scripts/autoload/balance.gd"
 VersionLabel="*res://scripts/autoload/version_label.gd"
 SoundBoard="*res://scripts/autoload/sound_board.gd"
+ScreenshotBoard="*res://scripts/autoload/screenshot_board.gd"
 
 [display]
 
