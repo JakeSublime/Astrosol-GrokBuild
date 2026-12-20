@@ -1,5 +1,17 @@
 ﻿# Astrosol changelog
 
+## Look-at-sun depth shader compiles without a fragment return
+
+Looking toward the sun blacked the view again. Godot 4.8 rejected return in the look-at-sun depth shader fragment(), so the shader failed to compile. The shader keeps the 30-point skip with if/else and does not return from fragment(). Notes left in the glare script and GAME_RULES so a later pass does not put that return back.
+
+## Frame work drops leftover passes and repeated lookups
+
+Leftover LOD and unused probe state are gone. The unused face-coat shader is gone. Duplicate dust and sky writes are gone. Dug-shaft lowering reads the session cache. Repeated HUD, glare, bloom, and node lookups skip when nothing changed. Terrain wash, light-cancel, and sun boost stay as separate passes so the look does not change. Dust, motes, glare, bloom, and the other current features stay.
+
+## Airborne dust reads stored lamp exposure
+
+The dust map worker now stores the same live-lamp face exposure the air and mote shaders used to recompute. Those shaders read that stored exposure. Dust, the sky veil, motes, and the live lamp fade stay. Dust stays air, not a coat.
+
 ## Airborne dust is thinner and motes are denser
 
 Airborne dust density is one third lower. Live mote counts are giant 240, sun 600, and both 800. Mote size stays the same. Dust stays air, not a coat.

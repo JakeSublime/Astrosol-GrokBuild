@@ -25,6 +25,9 @@ var _env_has_shelter := false
 var _converter_loop: AudioStreamPlayer
 var _converter_blip: AudioStreamPlayer
 var _blip_left := 0.0
+var _open_volume := 0.50
+var _sheltered_volume := 0.12
+var _last_shelter := -1.0
 
 
 func _ready() -> void:
@@ -32,7 +35,9 @@ func _ready() -> void:
 	_bed.name = "Bed"
 	_bed.bus = &"Master"
 	_bed.stream = _looping(BED_PATH)
-	_bed.volume_db = _db(_balance_volume(&"bed_volume", 0.50))
+	_open_volume = _balance_volume(&"bed_volume", 0.50)
+	_sheltered_volume = _balance_volume(&"bed_sheltered_volume", 0.12)
+	_bed.volume_db = _db(_open_volume)
 	add_child(_bed)
 	for cue_name in CUE_PATHS:
 		_cues[cue_name] = load(String(CUE_PATHS[cue_name]))
@@ -71,12 +76,12 @@ func _process_body(delta: float) -> void:
 			_bed.stop()
 		return
 	var shelter := _shelter_amount()
-	var open_volume := _balance_volume(&"bed_volume", 0.50)
-	var sheltered_volume := _balance_volume(&"bed_sheltered_volume", 0.12)
-	var linear := lerpf(open_volume, sheltered_volume, shelter)
-	var volume_db := _db(linear)
-	if not is_equal_approx(_bed.volume_db, volume_db):
-		_bed.volume_db = volume_db
+	if not is_equal_approx(_last_shelter, shelter):
+		_last_shelter = shelter
+		var linear := lerpf(_open_volume, _sheltered_volume, shelter)
+		var volume_db := _db(linear)
+		if not is_equal_approx(_bed.volume_db, volume_db):
+			_bed.volume_db = volume_db
 	_ensure_bed_playing()
 
 

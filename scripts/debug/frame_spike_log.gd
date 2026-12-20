@@ -6,8 +6,9 @@ extends Logger
 ## exceeded 15 ms, then stashes the open bucket. Yaw and pitch stay in that
 ## stash until the write. One FileAccess stays open for the session.
 ## The deferred write is the existing flush. It runs only after a frame was
-## already slow, so the samples from that frame stay on one line. Engine
-## errors are written when they are raised. This does not walk the world.
+## already slow, so the samples from that frame stay on one line. Slow lines
+## are stored without a disk flush. Engine errors still flush when they are
+## raised. This does not walk the world.
 
 const _THRESHOLD_SEC := 0.015
 const _LOG_PATH := "res://temp/game.log"
@@ -204,7 +205,7 @@ func _log_error(function: String, file: String, line: int, code: String, rationa
 		message += "."
 	var kind := "Warning:" if error_type == Logger.ERROR_TYPE_WARNING else "Error:"
 	var script := file if not file.is_empty() else "unknown script"
-	_write_line("%s %s Script %s, line %d." % [kind, message, script, line])
+	_write_line("%s %s Script %s, line %d." % [kind, message, script, line], true)
 
 
 func _log_message(message: String, error: bool) -> void:
@@ -337,7 +338,7 @@ static func _open_log() -> void:
 	_file = handle
 
 
-static func _write_line(line: String) -> void:
+static func _write_line(line: String, force_flush: bool = false) -> void:
 	var caller := OS.get_thread_caller_id()
 	if caller == _writer_thread:
 		return
@@ -349,7 +350,8 @@ static func _write_line(line: String) -> void:
 	_writer_thread = caller
 	if _file != null:
 		_file.store_line(line)
-		_file.flush()
+		if force_flush:
+			_file.flush()
 	_writer_thread = -1
 	_io.unlock()
 

@@ -29,6 +29,7 @@ var _axis_fallback_m := 256.0
 var _bad_sphere_warned := false
 var _has_shell := false
 var _camera: Camera3D
+var _viewer: VoxelViewer
 var _generator: RefCounted
 var _box_tris := PackedInt32Array()
 
@@ -347,11 +348,21 @@ func _box_half_extents(terrain: VoxelTerrain, camera: Camera3D) -> Vector2:
 	# Vertical reach is the sky cap on the viewer. The shell is not that tall.
 	var horizontal := float(terrain.max_view_distance)
 	var ratio := 1.0
-	var viewer := camera.get_node_or_null(^"VoxelViewer") as VoxelViewer
+	var viewer := _viewer_of(camera)
 	if viewer != null and viewer.view_distance > 0:
 		horizontal = minf(horizontal, float(viewer.view_distance))
 		ratio = float(viewer.view_distance_vertical_ratio)
 	return Vector2(horizontal, horizontal * ratio)
+
+
+func _viewer_of(camera: Camera3D) -> VoxelViewer:
+	if _viewer != null and is_instance_valid(_viewer) and _viewer.get_parent() == camera:
+		return _viewer
+	_viewer = null
+	if camera == null:
+		return null
+	_viewer = camera.get_node_or_null(^"VoxelViewer") as VoxelViewer
+	return _viewer
 
 
 func _viewer_camera(terrain: Node) -> Camera3D:

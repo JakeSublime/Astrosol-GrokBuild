@@ -45,6 +45,11 @@ var _tool_checks_area := false
 var _inventory_node: Node
 var _stats_node: Node
 var _player_node: CharacterBody3D
+var _camera: Camera3D
+var _player_shape: CollisionShape3D
+var _equip_tool := -1
+var _face_cell: Vector3i = _NO_CELL
+var _face_normal := Vector3.ZERO
 var _converter: Node3D
 var _muzzle_tip: Marker3D
 var _face: MeshInstance3D
@@ -52,6 +57,7 @@ var _face_mesh: ImmediateMesh
 var _face_mat: StandardMaterial3D
 var _converter_loop_on := false
 var _converter_model_warned := false
+var _events: Node
 
 
 func _physics_process(delta: float) -> void:
@@ -227,7 +233,7 @@ func _place(tool: VoxelTool, hit: VoxelRaycastResult, player: CharacterBody3D) -
 		return false
 	SoundBoard.play_place()
 	SoundBoard.play_converter_blip()
-	var events := get_node_or_null(^"/root/GameEvents")
+	var events := _game_events()
 	if events != null and events.has_signal(&"block_placed"):
 		events.emit_signal(&"block_placed", selected)
 	return true
@@ -241,7 +247,7 @@ func _can_remove(id: int) -> bool:
 
 
 func _emit_mined(id: int) -> void:
-	if get_node_or_null("/root/GameEvents") == null:
+	if _game_events() == null:
 		return
 	if not _discovered.has(id):
 		_discovered[id] = true
@@ -532,6 +538,8 @@ func _set_converter_loop(active: bool) -> void:
 
 
 func _hide_face_outline() -> void:
+	_face_cell = _NO_CELL
+	_face_normal = Vector3.ZERO
 	if _face != null and is_instance_valid(_face):
 		_face.visible = false
 
@@ -548,11 +556,21 @@ func _show_face_outline(hit: VoxelRaycastResult) -> void:
 	else:
 		_hide_face_outline()
 		return
+	if (
+		_face != null
+		and is_instance_valid(_face)
+		and _face.visible
+		and hit.position == _face_cell
+		and normal == _face_normal
+	):
+		return
 	_ensure_face_outline()
 	# Cell origin, axis-aligned, so the frame stays on the voxel face as the hit moves.
 	_face.global_transform = Transform3D(Basis.IDENTITY, Vector3(hit.position))
 	_draw_face_frame(normal)
 	_face.visible = true
+	_face_cell = hit.position
+	_face_normal = normal
 
 
 func _ensure_face_outline() -> void:
@@ -617,8 +635,11 @@ func _sync_converter(camera: Camera3D) -> void:
 			_converter.visible = false
 		return
 	_ensure_converter(camera)
-	_converter.position = _HAND_POS
-	_converter.visible = _converter_in_hand()
+	if _converter.position != _HAND_POS:
+		_converter.position = _HAND_POS
+	var in_hand := _converter_in_hand()
+	if _converter.visible != in_hand:
+		_converter.visible = in_hand
 
 
 func _converter_in_hand() -> bool:
@@ -635,12 +656,16 @@ func _converter_in_hand() -> bool:
 
 
 func _equip_tool_index(inventory: Node) -> int:
+	if _equip_tool >= 0:
+		return _equip_tool
 	var script := inventory.get_script() as Script
 	if script != null:
 		var constants: Dictionary = script.get_script_constant_map()
 		if constants.has("EQUIP_TOOL"):
-			return int(constants["EQUIP_TOOL"])
-	return 1
+			_equip_tool = int(constants["EQUIP_TOOL"])
+			return _equip_tool
+	_equip_tool = 1
+	return _equip_tool
 
 
 func _ensure_converter(camera: Camera3D) -> void:
@@ -865,6 +890,13 @@ func _tool_box(size: Vector3, color: Color) -> MeshInstance3D:
 	return mesh_instance
 
 
+func _game_events() -> Node:
+	if is_instance_valid(_events):
+		return _events
+	_events = get_node_or_null(^"/root/GameEvents")
+	return _events
+
+
 func _player() -> CharacterBody3D:
 	if is_instance_valid(_player_node) and _player_node.is_in_group(&"player"):
 		return _player_node
@@ -883,9 +915,14 @@ func _player() -> CharacterBody3D:
 
 
 func _camera_of(player: CharacterBody3D) -> Camera3D:
+	if is_instance_valid(_camera) and _camera.is_inside_tree():
+		return _camera
+	_camera = null
 	if player.has_method(&"get_camera"):
-		return player.call(&"get_camera") as Camera3D
-	return player.get_node_or_null(^"Head/Camera3D") as Camera3D
+		_camera = player.call(&"get_camera") as Camera3D
+	else:
+		_camera = player.get_node_or_null(^"Head/Camera3D") as Camera3D
+	return _camera
 
 
 func _controls_blocked(player: CharacterBody3D) -> bool:
@@ -907,7 +944,9 @@ func _cell_overlaps_player(cell: Vector3i, player: CharacterBody3D) -> bool:
 
 
 func _player_aabb(player: CharacterBody3D) -> AABB:
-	var shape_node := player.get_node_or_null(^"CollisionShape3D") as CollisionShape3D
+	if not is_instance_valid(_player_shape) or _player_shape.get_parent() != player:
+		_player_shape = player.get_node_or_null(^"CollisionShape3D") as CollisionShape3D
+	var shape_node := _player_shape
 	var radius := 0.35
 	var height := 1.7
 	var center := player.global_position

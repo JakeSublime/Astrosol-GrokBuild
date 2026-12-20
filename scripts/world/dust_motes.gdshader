@@ -1,12 +1,14 @@
 shader_type particles;
 
 // World-space motes that rise off faces a live lamp can hit, in the nearby
-// 3 by 3 of 16 m chunks. Height comes from the snapped world map. Exposure is
-// a 0-1 fade from the live lamp fraction, a smooth horizon, and a short
-// height-map shadow test. No voxel sample. Godot particle start() and
-// process() cannot return.
+// 3 by 3 of 16 m chunks. Height comes from the snapped world map. Mote
+// exposure comes from a second map baked with the 16-step height-map shadow
+// test. The look scales that stored unscaled sun and giant exposure by the
+// live lamp fraction, then adds and clamps. A shaded face still gives no
+// motes. No voxel sample. Godot particle start() and process() cannot return.
 
 uniform sampler2D dust_map : filter_nearest, repeat_disable;
+uniform sampler2D mote_map : filter_nearest, repeat_disable;
 uniform vec2 map_origin = vec2(0.0);
 uniform float map_extent = 512.0;
 uniform vec3 mote_min = vec3(0.0);
@@ -20,12 +22,6 @@ uniform vec3 giant_dir = vec3(0.0, 1.0, 0.0);
 uniform float sun_frac = 0.0;
 uniform float giant_frac = 0.0;
 
-// Map cell matches the 2 m snapped world map. Shadow march stays at 16 steps.
-const float MAP_CELL_M = 2.0;
-const int SHADOW_STEPS = 16;
-// Facing 0 is the horizon. Facing 0.08 is about 4.6 degrees, so a rising lamp
-// fades a top in across the same span the lamp fraction uses.
-const float HORIZON_FACE_FULL = 0.08;
 // Spawn still needs a little exposure. Opacity follows the fade, including below this.
 const float SPAWN_EXPOSURE_MIN = 0.01;
 
@@ -43,87 +39,31 @@ vec4 sample_map(vec2 xz) {
 	return texture(dust_map, uv);
 }
 
+vec4 sample_mote_map(vec2 xz) {
+	vec2 uv = (xz - map_origin) / max(map_extent, 0.001);
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+		return vec4(0.0);
+	}
+	return texture(mote_map, uv);
+}
+
 // RGBA8 texture() is 0-1. Height 0 is an empty cell.
 float map_height(vec2 xz) {
 	return sample_map(xz).r * 255.0;
 }
 
-bool height_shadowed(vec3 face, vec3 light) {
-	vec3 p = face + light * 0.6;
-	bool hit = false;
-	for (int i = 0; i < SHADOW_STEPS; i++) {
-		if (!hit) {
-			p += light * MAP_CELL_M;
-			float h = map_height(p.xz);
-			if (h > 0.0 && h > p.y + 0.15) {
-				hit = true;
-			}
-		}
-	}
-	return hit;
-}
-
-// 0-1 face exposure. Lamp fraction scales the look. A smooth horizon replaces
-// the old 0.02 snap. A shaded face stays at 0.
-float face_exposure(vec3 normal, vec3 face, vec3 lamp_dir, float lamp_frac) {
-	if (lamp_frac <= 0.0 || dot(lamp_dir, lamp_dir) < 0.000001) {
-		return 0.0;
-	}
-	vec3 light = normalize(lamp_dir);
-	float horizon = smoothstep(0.0, HORIZON_FACE_FULL, dot(normal, light));
-	if (horizon <= 0.0) {
-		return 0.0;
-	}
-	if (height_shadowed(face, light)) {
-		return 0.0;
-	}
-	return clamp(lamp_frac, 0.0, 1.0) * horizon;
-}
-
-float wall_step_exposure(vec2 xz, float surface_y, vec2 step) {
-	float neighbor = map_height(xz + step * MAP_CELL_M);
-	if (neighbor <= 0.0) {
-		return 0.0;
-	}
-	vec3 normal = vec3(0.0);
-	vec3 face = vec3(0.0);
-	bool wall = false;
-	if (neighbor <= surface_y - 1.0) {
-		normal = vec3(step.x, 0.0, step.y);
-		float mid_y = (neighbor + surface_y) * 0.5;
-		face = vec3(xz.x + step.x * MAP_CELL_M * 0.5, mid_y + 0.05, xz.y + step.y * MAP_CELL_M * 0.5);
-		wall = true;
-	} else if (neighbor >= surface_y + 1.0) {
-		normal = vec3(-step.x, 0.0, -step.y);
-		float mid_y = (surface_y + neighbor) * 0.5;
-		face = vec3(xz.x + step.x * MAP_CELL_M * 0.45, mid_y + 0.05, xz.y + step.y * MAP_CELL_M * 0.45);
-		wall = true;
-	}
-	if (!wall) {
+// Stored mote exposure is unscaled. Live lamp fraction scales each lamp,
+// then motes add the two lamps and clamp.
+float stored_mote_exposure(vec2 xz) {
+	vec4 cell = sample_mote_map(xz);
+	if (cell.a < 0.5) {
 		return 0.0;
 	}
 	return clamp(
-		face_exposure(normal, face, sun_dir, sun_frac) + face_exposure(normal, face, giant_dir, giant_frac),
+		cell.r * clamp(sun_frac, 0.0, 1.0) + cell.g * clamp(giant_frac, 0.0, 1.0),
 		0.0,
 		1.0
 	);
-}
-
-// A live lamp must reach the local top or a neighboring wall. Exposure is the
-// strongest of those faces. A shaded face gives no motes.
-float cell_exposure(vec2 xz, float surface_y) {
-	vec3 top_n = vec3(0.0, 1.0, 0.0);
-	vec3 top_face = vec3(xz.x, surface_y + 0.05, xz.y);
-	float exposed = clamp(
-		face_exposure(top_n, top_face, sun_dir, sun_frac) + face_exposure(top_n, top_face, giant_dir, giant_frac),
-		0.0,
-		1.0
-	);
-	exposed = max(exposed, wall_step_exposure(xz, surface_y, vec2(1.0, 0.0)));
-	exposed = max(exposed, wall_step_exposure(xz, surface_y, vec2(-1.0, 0.0)));
-	exposed = max(exposed, wall_step_exposure(xz, surface_y, vec2(0.0, 1.0)));
-	exposed = max(exposed, wall_step_exposure(xz, surface_y, vec2(0.0, -1.0)));
-	return clamp(exposed, 0.0, 1.0);
 }
 
 void start() {
@@ -143,7 +83,7 @@ void start() {
 			float surface_y = map_height(xz);
 			float cell_exp = 0.0;
 			if (surface_y > 0.0) {
-				cell_exp = cell_exposure(xz, surface_y);
+				cell_exp = stored_mote_exposure(xz);
 			}
 			if (surface_y > 0.0 && cell_exp > SPAWN_EXPOSURE_MIN) {
 				float y = surface_y + 0.15 + ry * 1.4;
@@ -180,7 +120,7 @@ void process() {
 			float life = clamp(1.0 - (p.y - surface_y) / max(height_fade_m, 0.001), 0.15, 1.0);
 			float exposure = 0.0;
 			if (surface_y > 0.0) {
-				exposure = cell_exposure(p.xz, surface_y);
+				exposure = stored_mote_exposure(p.xz);
 			}
 			COLOR = vec4(dust_color, 0.82 * life * mote_opacity * exposure);
 		}

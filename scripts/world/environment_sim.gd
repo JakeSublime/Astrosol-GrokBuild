@@ -38,6 +38,10 @@ var _player: Node3D
 var _terrain: Node
 var _tool: VoxelTool
 var _tool_terrain: Node
+var _shape: CollisionShape3D
+var _shape_body: Node3D
+var _generator: Object
+var _generator_terrain: Node
 var _sample_cell := Vector3i.ZERO
 var _have_sample := false
 var _scan_phase := _SCAN_IDLE
@@ -408,13 +412,8 @@ func _shaft_depth_blocks() -> float:
 	return maxf(0.0, float(surface - _world_to_voxel(terrain, chest).y))
 
 func _surface_height_at(terrain: Node, world: Vector3) -> int:
-	if terrain == null or not terrain.has_method(&"get_generator"):
-		return -1
-	var generator: Variant = terrain.call(&"get_generator")
-	if not (generator is Object):
-		return -1
-	var generator_object := generator as Object
-	if not generator_object.has_method(&"surface_height"):
+	var generator_object := _terrain_generator(terrain)
+	if generator_object == null:
 		return -1
 	var cell := _world_to_voxel(terrain, world)
 	return int(generator_object.call(&"surface_height", cell.x, cell.z))
@@ -567,10 +566,12 @@ func _chest_world(body: Node3D) -> Vector3:
 	return body.global_position
 
 func _collision_shape(body: Node3D) -> CollisionShape3D:
-	var shape_node := body.get_node_or_null(^"CollisionShape3D") as CollisionShape3D
-	if shape_node == null or shape_node.disabled or shape_node.shape == null:
+	if _shape_body != body or not is_instance_valid(_shape):
+		_shape_body = body
+		_shape = body.get_node_or_null(^"CollisionShape3D") as CollisionShape3D
+	if _shape == null or _shape.disabled or _shape.shape == null:
 		return null
-	return shape_node
+	return _shape
 
 func _world_to_voxel(terrain: Node, world: Vector3) -> Vector3i:
 	var local := world
@@ -645,7 +646,28 @@ func _terrain_node() -> Node:
 	if is_instance_valid(_terrain) and _terrain.is_in_group(&"voxel_terrain"):
 		return _terrain
 	_terrain = _first_in_group(&"voxel_terrain")
+	_generator = null
+	_generator_terrain = null
 	return _terrain
+
+func _terrain_generator(terrain: Node) -> Object:
+	if terrain == null:
+		return null
+	if _generator != null and is_instance_valid(_generator) and _generator_terrain == terrain:
+		return _generator
+	_generator = null
+	_generator_terrain = null
+	if not terrain.has_method(&"get_generator"):
+		return null
+	var generator: Variant = terrain.call(&"get_generator")
+	if not (generator is Object):
+		return null
+	var generator_object := generator as Object
+	if not generator_object.has_method(&"surface_height"):
+		return null
+	_generator = generator_object
+	_generator_terrain = terrain
+	return _generator
 
 func _first_in_group(group_name: StringName) -> Node:
 	var tree := get_tree()

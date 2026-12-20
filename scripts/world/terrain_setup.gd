@@ -27,7 +27,6 @@ const _PERIOD := 63
 var _terrain: VoxelTerrain
 var _viewer: VoxelViewer
 var _player: Node
-var _lod: Node
 var _spawn_xz := Vector2.ZERO
 var _full_view := 0
 ## Play distance on the surface. Starts at 16 m and grows only after the gate opens.
@@ -55,26 +54,12 @@ var _meshed_count := 0
 var _origin_chunk := {}
 var _sim: Node
 var _sim_ready := false
+var _sky_rig: Node
 var _dust_fog: Node
 var _dust_fog_miss_logged := false
 var _headless_map_skip_logged := false
 var _autosave_wait := 0.0
 var _autosave_writing := false
-## Block origins in the start disk. Rebuilt when the viewer moves. Probes are cached.
-var _live_blocks: Array[Vector3i] = []
-var _live_meshed := {}
-var _live_probe := 0
-var _live_key := ""
-var _live_probes_left := 0
-var _live_probe_frame := -1
-## Spawn-ring block origins. Probed a few per frame until every one is meshed.
-var _ring_blocks: Array[Vector3i] = []
-var _ring_meshed := {}
-var _ring_probe := 0
-var _ring_key := ""
-## A few is_area_meshed calls per frame. The full box used to run on one frame.
-const _LIVE_PROBES_PER_FRAME := 8
-const _RING_PROBES_PER_FRAME := 4
 
 static var _face_textures: Dictionary = {}
 ## One warning per material when its painted png is missing. The flat stand-in is still cached.
@@ -100,8 +85,8 @@ static var _terrain_wash_warned := false
 static var _terrain_washes: Array[ShaderMaterial] = []
 static var _terrain_wash_amount := 0.0
 
-## The 12-chunk start disk is on screen. Live blocks in that disk and in the
-## live reach are meshed.
+## The start square from start_square_chunks is on screen. Remembered blocks
+## in that square are meshed.
 signal load_gate_ready
 
 
@@ -350,14 +335,26 @@ func _dust_fog_node() -> Node:
 	if is_instance_valid(_dust_fog) and _dust_fog.has_method(&"has_height_map"):
 		return _dust_fog
 	_dust_fog = null
+	var sky := _sky_rig_node()
+	if sky == null:
+		return null
+	var fog := sky.get_node_or_null(^"DustFog")
+	if fog != null and fog.has_method(&"has_height_map"):
+		_dust_fog = fog
+	return _dust_fog
+
+
+## Cached after the first find. The closed load gate asks every frame, so this
+## does not search the sky group once the rig is known.
+func _sky_rig_node() -> Node:
+	if is_instance_valid(_sky_rig):
+		return _sky_rig
+	_sky_rig = null
 	var tree := get_tree()
 	if tree == null:
 		return null
-	var sky := tree.get_first_node_in_group(&"sky_rig")
-	if sky == null:
-		return null
-	_dust_fog = sky.get_node_or_null(^"DustFog")
-	return _dust_fog
+	_sky_rig = tree.get_first_node_in_group(&"sky_rig")
+	return _sky_rig
 
 
 func _lock_spawn() -> bool:

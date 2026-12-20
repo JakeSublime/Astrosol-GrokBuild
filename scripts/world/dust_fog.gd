@@ -2,11 +2,13 @@ extends Node
 ## Airborne world dust, plus motes near the player.
 ## Environment depth fog stays off. Block faces stay unpainted.
 ## One eased amount follows sky radiation. A worker fills a snapped world map
-## of local surface height and loaded cells. The first map covers the loaded
+## of local surface height, loaded cells, and unscaled lamp exposure. Air
+## exposure uses the 24-step height-map shadow test. Mote exposure uses the
+## 16-step test and lives on a second map. The first map covers the loaded
 ## nearby view. Later maps grow with that view out to the 256 m edge. The frame
 ## pastes at most one finished map, writes live lamp uniforms, and does not
-## sample voxels. Shaders decide exposure from those lamps and a short
-## height-map shadow test.
+## sample voxels. Shaders read stored exposure and scale it by the live lamp
+## fraction.
 
 const REGOLITH_PATH := "res://assets/art/voxels/regolith/regolith.png"
 const _LOG_PATH := "res://temp/game.log"
@@ -32,6 +34,13 @@ const MAP_REBUILD_M := 16.0
 const NEAR_MAP_M := 16.0
 ## First height map arriving after the ease has already climbed this far is a surprise.
 const FIRST_MAP_LATE_AMOUNT := 1.0
+## Air shadow march stays at 24 steps. Mote shadow march stays at 16 steps.
+const AIR_SHADOW_STEPS := 24
+const MOTE_SHADOW_STEPS := 16
+## Rebuild when a live lamp moves far enough to shift a 2 m shadow sample.
+## Air's last 24-step sample sits about 48.6 m along the lamp. One meter there
+## is about 1.18 degrees.
+const LAMP_REBUILD_DOT := 0.999788
 
 var _world_env: WorldEnvironment
 var _particles: GPUParticles3D
@@ -43,9 +52,13 @@ var _overlay_material: ShaderMaterial
 var _overlay_quad: QuadMesh
 var _map_texture: ImageTexture
 var _map_image: Image
+var _mote_texture: ImageTexture
+var _mote_image: Image
 var _map_origin := Vector2.ZERO
 var _map_extent := 512.0
 var _have_map := false
+var _map_sun_dir := Vector3.UP
+var _map_giant_dir := Vector3.UP
 var _dust_color := Color(0.55, 0.52, 0.48, 1.0)
 ## Combined eased sky-radiation amount. Not the player's body rads.
 var _strength := 0.0
@@ -87,6 +100,7 @@ class _MapTask extends RefCounted:
 	static var _busy := false
 	static var _pending_ready := false
 	static var _pending_bytes := PackedByteArray()
+	static var _pending_mote_bytes := PackedByteArray()
 	static var _pending_origin := Vector2.ZERO
 	static var _pending_extent := 512.0
 	static var _pending_side := 0
@@ -95,6 +109,8 @@ class _MapTask extends RefCounted:
 	static var _pending_loaded := false
 	static var _pending_strip_gap := false
 	static var _pending_store_block := 0
+	static var _pending_sun_dir := Vector3.UP
+	static var _pending_giant_dir := Vector3.UP
 
 	var generator: Object
 	var cache: Object
@@ -105,9 +121,12 @@ class _MapTask extends RefCounted:
 	var cell_m := 2.0
 	var reach := 256.0
 	var view_distance := 0.0
+	var sun_dir := Vector3.UP
+	var giant_dir := Vector3.UP
 	## Stored block edge learned from cache bytes. 0 until a peek hits.
 	var store_block := 0
 	var _store_size_logged := false
+	var _exposure_bake_logged := false
 
 	static func try_begin() -> bool:
 		_mutex.lock()
@@ -136,6 +155,7 @@ class _MapTask extends RefCounted:
 			return {}
 		var job := {
 			"bytes": _pending_bytes,
+			"mote_bytes": _pending_mote_bytes,
 			"origin": _pending_origin,
 			"extent": _pending_extent,
 			"side": _pending_side,
@@ -144,14 +164,18 @@ class _MapTask extends RefCounted:
 			"loaded": _pending_loaded,
 			"strip_gap": _pending_strip_gap,
 			"store_block": _pending_store_block,
+			"sun_dir": _pending_sun_dir,
+			"giant_dir": _pending_giant_dir,
 		}
 		_pending_bytes = PackedByteArray()
+		_pending_mote_bytes = PackedByteArray()
 		_pending_ready = false
 		_mutex.unlock()
 		return job
 
 	static func _publish(
 		bytes: PackedByteArray,
+		mote_bytes: PackedByteArray,
 		map_origin: Vector2,
 		map_extent: float,
 		map_side: int,
@@ -159,7 +183,9 @@ class _MapTask extends RefCounted:
 		mapped_view: float,
 		any_loaded: bool,
 		strip_gap: bool,
-		mapped_store_block: int
+		mapped_store_block: int,
+		baked_sun_dir: Vector3,
+		baked_giant_dir: Vector3
 	) -> void:
 		_mutex.lock()
 		if _Moon.shutting_down or stopping:
@@ -167,6 +193,7 @@ class _MapTask extends RefCounted:
 			_mutex.unlock()
 			return
 		_pending_bytes = bytes
+		_pending_mote_bytes = mote_bytes
 		_pending_origin = map_origin
 		_pending_extent = map_extent
 		_pending_side = map_side
@@ -175,6 +202,8 @@ class _MapTask extends RefCounted:
 		_pending_loaded = any_loaded
 		_pending_strip_gap = strip_gap
 		_pending_store_block = mapped_store_block
+		_pending_sun_dir = baked_sun_dir
+		_pending_giant_dir = baked_giant_dir
 		_pending_ready = true
 		_busy = false
 		_mutex.unlock()
@@ -243,7 +272,15 @@ class _MapTask extends RefCounted:
 				break
 		var strip_gap := _loaded_strip_beside_unloaded(loaded)
 		var bytes := PackedByteArray()
+		var mote_bytes := PackedByteArray()
 		bytes.resize(side * side * 4)
+		mote_bytes.resize(side * side * 4)
+		var baked_sun := sun_dir
+		var baked_giant := giant_dir
+		if baked_sun.length_squared() >= 0.000001:
+			baked_sun = baked_sun.normalized()
+		if baked_giant.length_squared() >= 0.000001:
+			baked_giant = baked_giant.normalized()
 		for iz in side:
 			if _Moon.shutting_down or stopping:
 				release_worker()
@@ -256,17 +293,38 @@ class _MapTask extends RefCounted:
 					bytes[o + 1] = 0
 					bytes[o + 2] = 0
 					bytes[o + 3] = 0
+					mote_bytes[o] = 0
+					mote_bytes[o + 1] = 0
+					mote_bytes[o + 2] = 0
+					mote_bytes[o + 3] = 0
 					continue
 				var surface := heights[i]
 				var height_byte := clampi(int(round(surface)), 0, 255)
-				# R is surface height 0-255. G/A mark a loaded cell. B repeats height.
-				# Exposure is not baked here. Shaders test live lamps against this height map.
+				var wx := origin.x + (float(ix) + 0.5) * cell_m
+				var wz := origin.y + (float(iz) + 0.5) * cell_m
+				var xz := Vector2(wx, wz)
+				# Unscaled top-and-wall exposure. Lamp fraction stays live in the shaders.
+				var air_sun := _cell_lamp_exposure(xz, surface, baked_sun, heights, loaded, AIR_SHADOW_STEPS, true)
+				var air_giant := _cell_lamp_exposure(xz, surface, baked_giant, heights, loaded, AIR_SHADOW_STEPS, true)
+				var mote_sun := _cell_lamp_exposure(xz, surface, baked_sun, heights, loaded, MOTE_SHADOW_STEPS, false)
+				var mote_giant := _cell_lamp_exposure(xz, surface, baked_giant, heights, loaded, MOTE_SHADOW_STEPS, false)
+				# dust_map: R height 0-255, G loaded mark, B air sun, A air giant.
 				bytes[o] = height_byte
 				bytes[o + 1] = 255
-				bytes[o + 2] = height_byte
-				bytes[o + 3] = 255
+				bytes[o + 2] = clampi(int(round(air_sun * 255.0)), 0, 255)
+				bytes[o + 3] = clampi(int(round(air_giant * 255.0)), 0, 255)
+				# mote_map: R mote sun, G mote giant, B unused, A loaded mark.
+				mote_bytes[o] = clampi(int(round(mote_sun * 255.0)), 0, 255)
+				mote_bytes[o + 1] = clampi(int(round(mote_giant * 255.0)), 0, 255)
+				mote_bytes[o + 2] = 0
+				mote_bytes[o + 3] = 255
+		if bytes.size() != side * side * 4 or mote_bytes.size() != side * side * 4:
+			_note_exposure_bake("Dust fog failed: exposure bake produced a short world map, so that map was not published.")
+			release_worker()
+			return
 		_publish(
 			bytes,
+			mote_bytes,
 			origin,
 			extent,
 			side,
@@ -274,8 +332,126 @@ class _MapTask extends RefCounted:
 			view_distance,
 			any_loaded,
 			strip_gap,
-			store_block
+			store_block,
+			baked_sun,
+			baked_giant
 		)
+
+	func _note_exposure_bake(message: String) -> void:
+		if _exposure_bake_logged:
+			return
+		_exposure_bake_logged = true
+		push_warning(message)
+		var file := FileAccess.open("res://temp/game.log", FileAccess.READ_WRITE)
+		if file == null:
+			file = FileAccess.open("res://temp/game.log", FileAccess.WRITE)
+		else:
+			file.seek_end()
+		if file == null:
+			return
+		file.store_line(message)
+		file.close()
+
+	func _map_height_at(heights: PackedFloat32Array, loaded: PackedByteArray, wx: float, wz: float) -> float:
+		if cell_m <= 0.0 or side <= 1:
+			return 0.0
+		var ix := floori((wx - origin.x) / cell_m)
+		var iz := floori((wz - origin.y) / cell_m)
+		if ix < 0 or iz < 0 or ix >= side or iz >= side:
+			return 0.0
+		var i := iz * side + ix
+		if loaded[i] == 0:
+			return 0.0
+		return heights[i]
+
+	## Air march returns clear above 255.15. Mote march keeps stepping.
+	func _height_shadowed(
+		face: Vector3,
+		light: Vector3,
+		heights: PackedFloat32Array,
+		loaded: PackedByteArray,
+		shadow_steps: int,
+		air_clear_above: bool
+	) -> bool:
+		var p := face + light * 0.6
+		for _step in shadow_steps:
+			p += light * cell_m
+			if air_clear_above and p.y > 255.15:
+				return false
+			var h := _map_height_at(heights, loaded, p.x, p.z)
+			if h > 0.0 and h > p.y + 0.15:
+				return true
+		return false
+
+	## Unscaled 0-1 face exposure. Smooth horizon and the short height-map
+	## shadow test. Lamp fraction is not applied here.
+	func _face_unscaled_exposure(
+		normal: Vector3,
+		face: Vector3,
+		lamp_dir: Vector3,
+		heights: PackedFloat32Array,
+		loaded: PackedByteArray,
+		shadow_steps: int,
+		air_clear_above: bool
+	) -> float:
+		if lamp_dir.length_squared() < 0.000001:
+			return 0.0
+		var light := lamp_dir.normalized()
+		var horizon := smoothstep(0.0, 0.08, normal.dot(light))
+		if horizon <= 0.0:
+			return 0.0
+		if _height_shadowed(face, light, heights, loaded, shadow_steps, air_clear_above):
+			return 0.0
+		return horizon
+
+	func _wall_lamp_exposure(
+		xz: Vector2,
+		surface_y: float,
+		step: Vector2,
+		lamp_dir: Vector3,
+		heights: PackedFloat32Array,
+		loaded: PackedByteArray,
+		shadow_steps: int,
+		air_clear_above: bool
+	) -> float:
+		var neighbor := _map_height_at(heights, loaded, xz.x + step.x * cell_m, xz.y + step.y * cell_m)
+		if neighbor <= 0.0:
+			return 0.0
+		var normal := Vector3.ZERO
+		var face := Vector3.ZERO
+		var wall := false
+		if neighbor <= surface_y - 1.0:
+			normal = Vector3(step.x, 0.0, step.y)
+			var mid_y := (neighbor + surface_y) * 0.5
+			face = Vector3(xz.x + step.x * cell_m * 0.5, mid_y + 0.05, xz.y + step.y * cell_m * 0.5)
+			wall = true
+		elif neighbor >= surface_y + 1.0:
+			normal = Vector3(-step.x, 0.0, -step.y)
+			var mid_y := (surface_y + neighbor) * 0.5
+			face = Vector3(xz.x + step.x * cell_m * 0.45, mid_y + 0.05, xz.y + step.y * cell_m * 0.45)
+			wall = true
+		if not wall:
+			return 0.0
+		return _face_unscaled_exposure(normal, face, lamp_dir, heights, loaded, shadow_steps, air_clear_above)
+
+	## Strongest unscaled top or wall exposure for one lamp.
+	func _cell_lamp_exposure(
+		xz: Vector2,
+		surface_y: float,
+		lamp_dir: Vector3,
+		heights: PackedFloat32Array,
+		loaded: PackedByteArray,
+		shadow_steps: int,
+		air_clear_above: bool
+	) -> float:
+		var top_n := Vector3(0.0, 1.0, 0.0)
+		var top_face := Vector3(xz.x, surface_y + 0.05, xz.y)
+		var exposed := _face_unscaled_exposure(top_n, top_face, lamp_dir, heights, loaded, shadow_steps, air_clear_above)
+		exposed = maxf(exposed, _wall_lamp_exposure(xz, surface_y, Vector2(1.0, 0.0), lamp_dir, heights, loaded, shadow_steps, air_clear_above))
+		exposed = maxf(exposed, _wall_lamp_exposure(xz, surface_y, Vector2(-1.0, 0.0), lamp_dir, heights, loaded, shadow_steps, air_clear_above))
+		exposed = maxf(exposed, _wall_lamp_exposure(xz, surface_y, Vector2(0.0, 1.0), lamp_dir, heights, loaded, shadow_steps, air_clear_above))
+		exposed = maxf(exposed, _wall_lamp_exposure(xz, surface_y, Vector2(0.0, -1.0), lamp_dir, heights, loaded, shadow_steps, air_clear_above))
+		return exposed
 
 	func _land_y(x: int, z: int) -> int:
 		if not generator.has_method(&"surface_height"):
@@ -540,7 +716,6 @@ func update_fog(
 	if _world_env == null or _world_env.environment == null:
 		_log_once_build("Dust fog update failed: Stars WorldEnvironment or its Environment went missing.")
 		return
-	_keep_environment_fog_off(_world_env.environment)
 	_live_sun_frac = clampf(sun_frac, 0.0, 1.0)
 	_live_giant_frac = clampf(giant_frac, 0.0, 1.0)
 	_live_sun_dir = sun_dir
@@ -606,9 +781,13 @@ func _install_finished_map() -> void:
 		return
 	_map_task = null
 	var bytes: PackedByteArray = job["bytes"]
+	var mote_bytes: PackedByteArray = job.get("mote_bytes", PackedByteArray())
 	var side := int(job["side"])
 	if side <= 1 or bytes.size() < side * side * 4:
 		_append_game_log("Dust fog surprise: finished world map was empty, so the previous map stays.")
+		return
+	if mote_bytes.size() < side * side * 4:
+		_append_game_log("Dust fog surprise: finished mote exposure map was empty, so the previous map stays.")
 		return
 	# Cache bytes were not readable yet. Keep any previous map and retry.
 	if not bool(job.get("loaded", false)):
@@ -622,15 +801,26 @@ func _install_finished_map() -> void:
 	if image == null:
 		_append_game_log("Dust fog failed: could not build the world dust map image.")
 		return
+	var mote_image := Image.create_from_data(side, side, false, Image.FORMAT_RGBA8, mote_bytes)
+	if mote_image == null:
+		_append_game_log("Dust fog failed: could not build the mote exposure map image.")
+		return
 	_map_image = image
+	_mote_image = mote_image
 	if _map_texture == null:
 		_map_texture = ImageTexture.create_from_image(image)
 	else:
 		_map_texture.set_image(image)
+	if _mote_texture == null:
+		_mote_texture = ImageTexture.create_from_image(mote_image)
+	else:
+		_mote_texture.set_image(mote_image)
 	_map_origin = job["origin"]
 	_map_extent = float(job["extent"])
 	_map_anchor = job["anchor"]
 	_map_view_distance = float(job["view_distance"])
+	_map_sun_dir = job.get("sun_dir", _live_sun_dir)
+	_map_giant_dir = job.get("giant_dir", _live_giant_dir)
 	var first_map := not _have_map
 	_have_map = true
 	# Keep the eased _strength. A late map appears at the amount already eased.
@@ -701,6 +891,8 @@ func _maybe_start_map(camera: Camera3D) -> void:
 		floor((anchor.y - reach) / snap) * snap
 	)
 	task.view_distance = view_distance
+	task.sun_dir = _live_sun_dir
+	task.giant_dir = _live_giant_dir
 	_map_task = task
 	var task_id := WorkerThreadPool.add_task(Callable(task, &"run"), false, "Dust world map")
 	if task_id == -1:
@@ -738,7 +930,17 @@ func _map_needs_rebuild(anchor: Vector2, view_distance: float) -> bool:
 		return true
 	if view_distance >= _map_view_distance + MAP_REBUILD_M:
 		return true
+	if _lamp_moved_enough(_map_sun_dir, _live_sun_dir):
+		return true
+	if _lamp_moved_enough(_map_giant_dir, _live_giant_dir):
+		return true
 	return false
+
+
+func _lamp_moved_enough(baked: Vector3, live: Vector3) -> bool:
+	if baked.length_squared() < 0.000001 or live.length_squared() < 0.000001:
+		return baked.length_squared() >= 0.000001 or live.length_squared() >= 0.000001
+	return baked.normalized().dot(live.normalized()) < LAMP_REBUILD_DOT
 
 
 func _anchor_xz(camera: Camera3D) -> Vector2:
@@ -782,6 +984,8 @@ func _write_shared_uniforms(material: ShaderMaterial) -> void:
 	material.set_shader_parameter(&"giant_frac", _live_giant_frac)
 	if _map_texture != null:
 		material.set_shader_parameter(&"dust_map", _map_texture)
+	if _mote_texture != null:
+		material.set_shader_parameter(&"mote_map", _mote_texture)
 
 
 func _write_look() -> void:
@@ -872,7 +1076,6 @@ func _follow_motes(camera: Camera3D) -> void:
 	if _particles != null:
 		_particles.global_position = Vector3(chunk.x + MOTE_CHUNK_M * 0.5, camera.global_position.y, chunk.y + MOTE_CHUNK_M * 0.5)
 	if _mote_material != null:
-		_write_shared_uniforms(_mote_material)
 		_mote_material.set_shader_parameter(&"mote_min", mote_min)
 		_mote_material.set_shader_parameter(&"mote_size", mote_size)
 		_mote_material.set_shader_parameter(&"mote_opacity", _mote_opacity(_strength))

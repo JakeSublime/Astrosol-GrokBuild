@@ -43,6 +43,7 @@ var _causes: Dictionary = {}
 var _report_fall: bool = false
 var _env: Node
 var _player_node: Node
+var _events: Node
 
 func _ready() -> void:
 	add_to_group(&"survival_stats")
@@ -408,7 +409,7 @@ func _environment() -> Node:
 	return _env
 
 func _emit(signal_name: StringName, arg1: Variant, arg2: Variant, argc: int) -> void:
-	var events := get_node_or_null(^"/root/GameEvents")
+	var events := _game_events()
 	if events == null or not events.has_signal(signal_name):
 		return
 	if argc <= 0:
@@ -417,3 +418,10 @@ func _emit(signal_name: StringName, arg1: Variant, arg2: Variant, argc: int) -> 
 		events.emit_signal(signal_name, arg1)
 	else:
 		events.emit_signal(signal_name, arg1, arg2)
+
+
+func _game_events() -> Node:
+	if is_instance_valid(_events):
+		return _events
+	_events = get_node_or_null(^"/root/GameEvents")
+	return _events

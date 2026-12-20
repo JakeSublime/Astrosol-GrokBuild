@@ -5,6 +5,7 @@ extends CanvasLayer
 var _dim: ColorRect
 var _bar: ProgressBar
 var _setup: Node
+var _player_node: Node
 var _closed := false
 
 
@@ -117,7 +118,11 @@ func _terrain_setup() -> Node:
 
 
 func _player() -> Node:
+	if is_instance_valid(_player_node) and _player_node.is_in_group(&"player"):
+		return _player_node
+	_player_node = null
 	var tree := get_tree()
 	if tree == null:
 		return null
-	return tree.get_first_node_in_group(&"player")
+	_player_node = tree.get_first_node_in_group(&"player")
+	return _player_node

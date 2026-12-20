@@ -42,9 +42,10 @@ void fragment() {
 	float drawn_m = length(view.xyz);
 	float near_m = max(camera_near, 0.0001);
 	float far_m = max(camera_far, near_m + 0.0001);
-	float reverse_z_m = (near_m * far_m) / (near_m + raw_depth * (far_m - near_m));
+	float reverse_scale = near_m * far_m;
+	float reverse_span = far_m - near_m;
 	if (drawn_m <= 0.0) {
-		drawn_m = reverse_z_m;
+		drawn_m = reverse_scale / (near_m + raw_depth * reverse_span);
 	}
 	vec3 spill = vec3(0.0);
 	float feed = 0.0;
@@ -59,9 +60,8 @@ void fragment() {
 				vec4 sample_view = INV_PROJECTION_MATRIX * vec4(sample_ndc, 1.0);
 				sample_view.xyz /= sample_view.w;
 				float sample_m = length(sample_view.xyz);
-				float sample_reverse_z_m = (near_m * far_m) / (near_m + sample_raw * (far_m - near_m));
 				if (sample_m <= 0.0) {
-					sample_m = sample_reverse_z_m;
+					sample_m = reverse_scale / (near_m + sample_raw * reverse_span);
 				}
 				if (sample_m < terrain_cutoff_m) {
 					vec3 sample_rgb = texture(screen_texture, sample_uv).rgb;
@@ -85,6 +85,14 @@ void fragment() {
 var _overlay: MeshInstance3D
 var _material: ShaderMaterial
 var _quad: QuadMesh
+var _placed_camera: Camera3D
+var _placed_fov := -1.0
+var _placed_near := -1.0
+var _placed_aspect := -1.0
+var _last_wash := -1.0
+var _last_aspect := -1.0
+var _last_near := -1.0
+var _last_far := -1.0
 ## One warning when the overlay cannot be built.
 var _build_warned := false
 ## One warning when a bloom apply is missing the camera.
@@ -122,14 +130,18 @@ func apply_terrain_bloom(camera: Camera3D, wash: float) -> void:
 		return
 	var aspect := view_size.x / view_size.y
 	_place_overlay(camera, aspect)
-	_material.set_shader_parameter(&"wash", amount)
-	_material.set_shader_parameter(&"strength", _BLOOM_STRENGTH)
-	_material.set_shader_parameter(&"aspect", aspect)
-	_material.set_shader_parameter(&"radius_uv", _BLOOM_RADIUS_UV)
-	_material.set_shader_parameter(&"brightness_threshold", _BRIGHTNESS_THRESHOLD)
-	_material.set_shader_parameter(&"terrain_cutoff_m", _TERRAIN_CUTOFF_M)
-	_material.set_shader_parameter(&"camera_near", camera.near)
-	_material.set_shader_parameter(&"camera_far", camera.far)
+	if not is_equal_approx(_last_wash, amount):
+		_material.set_shader_parameter(&"wash", amount)
+		_last_wash = amount
+	if not is_equal_approx(_last_aspect, aspect):
+		_material.set_shader_parameter(&"aspect", aspect)
+		_last_aspect = aspect
+	if not is_equal_approx(_last_near, camera.near):
+		_material.set_shader_parameter(&"camera_near", camera.near)
+		_last_near = camera.near
+	if not is_equal_approx(_last_far, camera.far):
+		_material.set_shader_parameter(&"camera_far", camera.far)
+		_last_far = camera.far
 	_overlay.visible = true
 
 
@@ -178,6 +190,14 @@ func _build_overlay() -> void:
 func _place_overlay(camera: Camera3D, aspect: float) -> void:
 	if _overlay == null or _quad == null:
 		return
+	if (
+		_placed_camera == camera
+		and _overlay.get_parent() == camera
+		and is_equal_approx(_placed_fov, camera.fov)
+		and is_equal_approx(_placed_near, camera.near)
+		and is_equal_approx(_placed_aspect, aspect)
+	):
+		return
 	if _overlay.get_parent() != camera:
 		var old_parent := _overlay.get_parent()
 		if old_parent != null:
@@ -189,6 +209,10 @@ func _place_overlay(camera: Camera3D, aspect: float) -> void:
 	_quad.size = Vector2(half_w * 2.2, half_h * 2.2)
 	_overlay.position = Vector3(0.0, 0.0, -dist)
 	_overlay.rotation = Vector3.ZERO
+	_placed_camera = camera
+	_placed_fov = camera.fov
+	_placed_near = camera.near
+	_placed_aspect = aspect
 
 
 func _hide_overlay() -> void:
@@ -196,6 +220,7 @@ func _hide_overlay() -> void:
 		_overlay.visible = false
 	if _material != null:
 		_material.set_shader_parameter(&"wash", 0.0)
+	_last_wash = 0.0
 
 
 func _warn_apply_once(message: String) -> void:

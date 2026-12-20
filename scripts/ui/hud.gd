@@ -444,10 +444,10 @@ func _connect_death() -> void:
 
 
 func _first_in_group(group_name: String) -> Node:
-	var nodes := get_tree().get_nodes_in_group(group_name)
-	if nodes.is_empty():
+	var tree := get_tree()
+	if tree == null:
 		return null
-	return nodes[0]
+	return tree.get_first_node_in_group(group_name)
 
 
 func _sync_already_dead() -> void:
@@ -569,12 +569,14 @@ func _write_altimeter(altitude: float, depth: float, known: bool) -> void:
 	if _altimeter_label == null:
 		return
 	if not known:
-		_altimeter_label.text = "Alt  -- m"
+		if _altimeter_label.text != "Alt  -- m":
+			_altimeter_label.text = "Alt  -- m"
 		return
 	var line := "Alt  %.0f m" % altitude
 	if depth > DEPTH_SHOW_M:
 		line += "   %.1f m below surface" % depth
-	_altimeter_label.text = line
+	if _altimeter_label.text != line:
+		_altimeter_label.text = line
 
 
 func _environment() -> Node:

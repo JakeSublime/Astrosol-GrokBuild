@@ -44,6 +44,9 @@ var _downward_speed: float = 0.0
 var _touched_ground: bool = false
 ## Cached VoxelTerrain from group voxel_terrain. Missing until the world exists.
 var _mesh_terrain: Node3D
+var _shape: CollisionShape3D
+var _capsule: CapsuleShape3D
+var _stats: Node
 
 @onready var _head: Marker3D = $Head
 @onready var _camera: Camera3D = $Head/Camera3D
@@ -54,6 +57,7 @@ var _stride_phase: float = 0.0
 
 
 func _ready() -> void:
+	_cache_capsule()
 	_build_helmet_light()
 	_build_body_shadow()
 	# The load gate starts closed. Capture comes back in set_world_ready.
@@ -275,20 +279,27 @@ func force_flashlight_off() -> void:
 
 
 func _suit_has_energy() -> bool:
-	var stats: Node = get_tree().get_first_node_in_group(&"survival_stats")
+	var stats := _survival_stats()
 	if stats == null or not ("suit_energy" in stats):
 		return false
 	return float(stats.get(&"suit_energy")) > 0.0
 
 
+func _cache_capsule() -> void:
+	_shape = $CollisionShape3D as CollisionShape3D
+	_capsule = null
+	if _shape != null:
+		_capsule = _shape.shape as CapsuleShape3D
+
+
 func _build_body_shadow() -> void:
-	var shape_node := $CollisionShape3D as CollisionShape3D
-	var capsule := shape_node.shape as CapsuleShape3D
+	_cache_capsule()
+	var capsule := _capsule
 	if capsule == null:
 		return
 	var height := capsule.height
 	var radius := capsule.radius
-	var feet_y := shape_node.position.y - height * 0.5
+	var feet_y := _shape.position.y - height * 0.5
 	var hip_y := feet_y + height * 0.48
 	var shoulder_y := feet_y + height * 0.78
 	var torso_h := maxf(shoulder_y - hip_y, 0.1)
@@ -345,6 +356,8 @@ func _update_leg_stride(delta: float) -> void:
 		return
 	# Standing holds neutral. In the air the legs settle back instead of freezing mid-step.
 	_stride_phase = 0.0
+	if is_zero_approx(_leg_left.rotation.x) and is_zero_approx(_leg_right.rotation.x):
+		return
 	var blend := clampf(delta * STRIDE_RETURN, 0.0, 1.0)
 	_leg_left.rotation.x = lerpf(_leg_left.rotation.x, 0.0, blend)
 	_leg_right.rotation.x = lerpf(_leg_right.rotation.x, 0.0, blend)
@@ -414,21 +427,21 @@ func _is_mesh_block_ready(terrain: Node3D, global_point: Vector3) -> bool:
 
 
 func _body_feet_global() -> Vector3:
-	var shape_node := $CollisionShape3D as CollisionShape3D
-	var capsule := shape_node.shape as CapsuleShape3D
-	return Vector3(global_position.x, shape_node.global_position.y - capsule.height * 0.5, global_position.z)
+	if _shape == null or _capsule == null:
+		_cache_capsule()
+	return Vector3(global_position.x, _shape.global_position.y - _capsule.height * 0.5, global_position.z)
 
 
 func _body_top_global() -> Vector3:
-	var shape_node := $CollisionShape3D as CollisionShape3D
-	var capsule := shape_node.shape as CapsuleShape3D
-	return Vector3(global_position.x, shape_node.global_position.y + capsule.height * 0.5, global_position.z)
+	if _shape == null or _capsule == null:
+		_cache_capsule()
+	return Vector3(global_position.x, _shape.global_position.y + _capsule.height * 0.5, global_position.z)
 
 
 func _capsule_radius() -> float:
-	var shape_node := $CollisionShape3D as CollisionShape3D
-	var capsule := shape_node.shape as CapsuleShape3D
-	return capsule.radius
+	if _capsule == null:
+		_cache_capsule()
+	return _capsule.radius
 
 
 func _fly_down_held() -> bool:
@@ -451,7 +464,7 @@ func _apply_fall_impact(speed: float) -> void:
 		return
 	if speed <= Balance.fall_speed_threshold:
 		return
-	var stats: Node = get_tree().get_first_node_in_group(&"survival_stats")
+	var stats := _survival_stats()
 	if stats != null and stats.has_method(&"apply_impact"):
 		stats.call(&"apply_impact", speed)
 
@@ -496,9 +509,9 @@ func _read_surface_height(generator: Object) -> Variant:
 
 
 func _origin_y_for_feet(feet_y: float) -> float:
-	var shape_node := $CollisionShape3D as CollisionShape3D
-	var capsule := shape_node.shape as CapsuleShape3D
-	var local_feet := shape_node.position.y - capsule.height * 0.5
+	if _shape == null or _capsule == null:
+		_cache_capsule()
+	var local_feet := _shape.position.y - _capsule.height * 0.5
 	return feet_y - local_feet
 
 
@@ -509,11 +522,11 @@ func _surface_collision_ready() -> bool:
 	var space := world.direct_space_state
 	if space == null:
 		return false
-	var shape_node := $CollisionShape3D as CollisionShape3D
-	var capsule := shape_node.shape as CapsuleShape3D
-	if capsule == null:
+	if _shape == null or _capsule == null:
+		_cache_capsule()
+	if _capsule == null:
 		return false
-	var feet_y := shape_node.global_position.y - capsule.height * 0.5
+	var feet_y := _shape.global_position.y - _capsule.height * 0.5
 	var from := Vector3(global_position.x, feet_y - 0.2, global_position.z)
 	# Seed surface and the solid under the feet can sit farther apart than 8 m
 	# (crater floor, or a hole left in the saved session). Probe the column.
@@ -550,6 +563,17 @@ func _log_spawn_probe_miss_if_meshed() -> void:
 		return
 	file.store_line(message)
 	file.close()
+
+
+func _survival_stats() -> Node:
+	if is_instance_valid(_stats) and _stats.is_in_group(&"survival_stats"):
+		return _stats
+	_stats = null
+	var tree := get_tree()
+	if tree == null:
+		return null
+	_stats = tree.get_first_node_in_group(&"survival_stats")
+	return _stats
 
 
 func _schedule_spawn_retry() -> void:

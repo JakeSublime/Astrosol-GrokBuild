@@ -159,11 +159,12 @@ func _ready() -> void:
 	_build_sun_glare()
 	_build_terrain_bloom()
 	_elapsed = 0.0
-	_apply_bodies()
+	var camera := _tick_camera()
+	_apply_bodies(camera)
 	_update_ambient_from_shelter()
 	_dust_clock_delta = 0.0
-	_update_dust_fog()
-	_update_daylight_wash_and_glare()
+	_update_dust_fog(camera)
+	_update_daylight_wash_and_glare(camera)
 	_was_day = is_day()
 
 func _process(delta: float) -> void:
@@ -184,11 +185,12 @@ func _tick_sky(delta: float) -> void:
 	var step := delta if _world_clock_running() else 0.0
 	if step > 0.0:
 		_elapsed = fposmod(_elapsed + step, _clock_cycle)
-	_apply_bodies()
+	var camera := _tick_camera()
+	_apply_bodies(camera)
 	_update_ambient_from_shelter()
 	_dust_clock_delta = step
-	_update_dust_fog()
-	_update_daylight_wash_and_glare()
+	_update_dust_fog(camera)
+	_update_daylight_wash_and_glare(camera)
 	if step <= 0.0:
 		return
 	var day_now := is_day()
@@ -415,7 +417,14 @@ func _build_terrain_bloom() -> void:
 		_warn_terrain_bloom_once("Sky terrain bloom overlay is missing apply_terrain_bloom.")
 
 
-func _apply_bodies() -> void:
+func _tick_camera() -> Camera3D:
+	var viewport := get_viewport()
+	if viewport == null:
+		return null
+	return viewport.get_camera_3d()
+
+
+func _apply_bodies(camera: Camera3D) -> void:
 	_sun_surface_elev_prev = _sun_surface_elev
 	_giant_surface_elev_prev = _giant_surface_elev
 	var day_length := maxf(Balance.day_length, 0.001)
@@ -429,7 +438,6 @@ func _apply_bodies() -> void:
 		_star_material.set_shader_parameter(&"star_lock", _star_lock_basis(sun_angle, sun_tilt))
 	_giant_offset = _gas_giant_offset(_elapsed)
 
-	var camera := get_viewport().get_camera_3d()
 	var giant_dir := gas_giant_direction()
 	_place_sky_quad(_sun_corona, camera, _sun_dir, SUN_CORONA_BEHIND_M)
 	_place_sky_quad(_sun_surface, camera, _sun_dir, 0.0)
@@ -812,10 +820,9 @@ func _update_ambient_from_shelter() -> void:
 
 ## Dust amount rides the sky update. Target is sky radiation from the lamp
 ## fractions, including eclipse cover. The player's body rads are not used.
-func _update_dust_fog() -> void:
+func _update_dust_fog(camera: Camera3D) -> void:
 	if _dust_fog == null or not _dust_fog.has_method(&"update_fog"):
 		return
-	var camera := get_viewport().get_camera_3d()
 	_dust_fog.call(
 		&"update_fog",
 		_sun_lamp_fraction,
@@ -831,13 +838,12 @@ func _update_dust_fog() -> void:
 ## Wash follows the sun lamp fraction and fades with shelter so a cave stays dark.
 ## The wash is written on the terrain. Shared glow and adjustment stay off so the
 ## skybox, stars, sun cards, corona, and gas giant keep their own color.
-func _update_daylight_wash_and_glare() -> void:
+func _update_daylight_wash_and_glare(camera: Camera3D) -> void:
 	var shelter := 0.0
 	var sim := _environment_sim()
 	if sim != null and _sim_has_shelter:
 		shelter = clampf(float(sim.call(&"shelter_amount")), 0.0, 1.0)
 	_apply_daylight_wash(_sun_lamp_fraction, shelter)
-	var camera := get_viewport().get_camera_3d()
 	var wash := clampf(_sun_lamp_fraction, 0.0, 1.0) * (1.0 - clampf(shelter, 0.0, 1.0))
 	_apply_terrain_bloom(camera, wash)
 	if _sun_glare == null:
@@ -878,6 +884,7 @@ func _apply_daylight_wash(lamp_fraction: float, shelter: float) -> void:
 
 
 ## Glow and adjustment wash the whole frame, including the sky. Keep both off.
+## Skip a field that already holds the off value.
 func _keep_frame_wash_off() -> void:
 	if _world_env == null or _world_env.environment == null:
 		return
@@ -886,14 +893,22 @@ func _keep_frame_wash_off() -> void:
 		environment.glow_enabled = false
 	if environment.adjustment_enabled:
 		environment.adjustment_enabled = false
-	environment.adjustment_brightness = 1.0
-	environment.adjustment_contrast = 1.0
-	environment.adjustment_saturation = 1.0
-	environment.glow_intensity = 0.8
-	environment.glow_bloom = 0.0
-	environment.glow_hdr_threshold = 1.0
-	environment.glow_hdr_scale = 2.0
-	environment.glow_strength = 1.0
+	if not is_equal_approx(environment.adjustment_brightness, 1.0):
+		environment.adjustment_brightness = 1.0
+	if not is_equal_approx(environment.adjustment_contrast, 1.0):
+		environment.adjustment_contrast = 1.0
+	if not is_equal_approx(environment.adjustment_saturation, 1.0):
+		environment.adjustment_saturation = 1.0
+	if not is_equal_approx(environment.glow_intensity, 0.8):
+		environment.glow_intensity = 0.8
+	if not is_equal_approx(environment.glow_bloom, 0.0):
+		environment.glow_bloom = 0.0
+	if not is_equal_approx(environment.glow_hdr_threshold, 1.0):
+		environment.glow_hdr_threshold = 1.0
+	if not is_equal_approx(environment.glow_hdr_scale, 2.0):
+		environment.glow_hdr_scale = 2.0
+	if not is_equal_approx(environment.glow_strength, 1.0):
+		environment.glow_strength = 1.0
 
 
 func _terrain_setup_node() -> Node:

@@ -1,11 +1,12 @@
 shader_type spatial;
 
 // Airborne regolith dust. The block faces stay unpainted.
-// A world map holds local surface height. Exposure is a 0-1 fade from the
-// live lamp fraction, a smooth horizon, and a short height-map shadow test.
-// A shaded face still gives no dust. Terrain hits use drawn depth for the
-// ray length. Sky pixels march from the camera out to the view edge. The
-// march does not sample terrain color or voxels.
+// A world map holds local surface height, a loaded mark, and unscaled air
+// sun and giant exposure from the 24-step height-map shadow test. The look
+// scales that stored exposure by the live lamp fraction. A shaded face still
+// gives no dust. Terrain hits use drawn depth for the ray length. Sky pixels
+// march from the camera out to the view edge. The march does not sample
+// terrain color or voxels, and it does not run a per-pixel shadow march.
 // INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, SCREEN_UV, and CAMERA_POSITION_WORLD
 // stay in fragment(). Helpers must not name those builtins.
 
@@ -29,9 +30,10 @@ uniform vec3 giant_dir = vec3(0.0, 1.0, 0.0);
 uniform float sun_frac = 0.0;
 uniform float giant_frac = 0.0;
 
-// Map cell matches the 2 m snapped world map. Shadow march stays at 24 steps.
+// Map cell matches the 2 m snapped world map.
 const float CELL_M = 2.0;
-const int SHADOW_STEPS = 24;
+// 1 - exp(-optical) reaches the 0.97 alpha cap at this optical depth.
+const float OPTICAL_ALPHA_CAP = 3.506557897;
 
 float hash21(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -75,102 +77,6 @@ float next_plane_m(float pos, float dir, float cell_m) {
 	return max(t, 0.0);
 }
 
-vec4 sample_map(vec2 xz) {
-	vec2 uv = (xz - map_origin) / max(map_extent, 0.001);
-	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-		return vec4(0.0);
-	}
-	return texture(dust_map, uv);
-}
-
-// Godot 4 texture() of RGBA8 returns 0-1. Height 0 is an unloaded or empty cell.
-float map_height(vec2 xz) {
-	return sample_map(xz).r * 255.0;
-}
-
-vec2 cell_center(vec2 xz) {
-	vec2 cell_id = floor((xz - map_origin) / CELL_M);
-	return map_origin + (cell_id + vec2(0.5)) * CELL_M;
-}
-
-bool height_shadowed(vec3 face, vec3 light) {
-	vec3 p = face + light * 0.6;
-	for (int i = 0; i < SHADOW_STEPS; i++) {
-		p += light * CELL_M;
-		if (p.y > 255.15) {
-			return false;
-		}
-		float h = map_height(p.xz);
-		if (h > 0.0 && h > p.y + 0.15) {
-			return true;
-		}
-	}
-	return false;
-}
-
-// 0-1 face exposure. Live lamp fraction scales the face. The old 0.02 facing
-// cutoff is a short smoothstep, so a rising lamp fades the face in. A shaded
-// face still gives 0.
-float face_exposure(vec3 normal, vec3 face, vec3 lamp_dir, float lamp_frac) {
-	if (lamp_frac <= 0.0 || dot(lamp_dir, lamp_dir) < 0.000001) {
-		return 0.0;
-	}
-	vec3 light = normalize(lamp_dir);
-	float facing = dot(normal, light);
-	float horizon = smoothstep(0.0, 0.08, facing);
-	if (horizon <= 0.0) {
-		return 0.0;
-	}
-	if (height_shadowed(face, light)) {
-		return 0.0;
-	}
-	return clamp(lamp_frac, 0.0, 1.0) * horizon;
-}
-
-float wall_step_exposure(vec2 xz, float surface_y, vec2 step) {
-	float neighbor = map_height(xz + step * CELL_M);
-	if (neighbor <= 0.0) {
-		return 0.0;
-	}
-	vec3 normal = vec3(0.0);
-	vec3 face = vec3(0.0);
-	bool wall = false;
-	if (neighbor <= surface_y - 1.0) {
-		normal = vec3(step.x, 0.0, step.y);
-		float mid_y = (neighbor + surface_y) * 0.5;
-		face = vec3(xz.x + step.x * CELL_M * 0.5, mid_y + 0.05, xz.y + step.y * CELL_M * 0.5);
-		wall = true;
-	} else if (neighbor >= surface_y + 1.0) {
-		normal = vec3(-step.x, 0.0, -step.y);
-		float mid_y = (surface_y + neighbor) * 0.5;
-		face = vec3(xz.x + step.x * CELL_M * 0.45, mid_y + 0.05, xz.y + step.y * CELL_M * 0.45);
-		wall = true;
-	}
-	if (!wall) {
-		return 0.0;
-	}
-	return max(
-		face_exposure(normal, face, sun_dir, sun_frac),
-		face_exposure(normal, face, giant_dir, giant_frac)
-	);
-}
-
-// A top or wall exposure is the stronger live lamp, after the smooth horizon
-// and the height-map shadow test. A shaded face gives no dust.
-float cell_exposed(vec2 xz, float surface_y) {
-	vec3 top_n = vec3(0.0, 1.0, 0.0);
-	vec3 top_face = vec3(xz.x, surface_y + 0.05, xz.y);
-	float exposed = max(
-		face_exposure(top_n, top_face, sun_dir, sun_frac),
-		face_exposure(top_n, top_face, giant_dir, giant_frac)
-	);
-	exposed = max(exposed, wall_step_exposure(xz, surface_y, vec2(1.0, 0.0)));
-	exposed = max(exposed, wall_step_exposure(xz, surface_y, vec2(-1.0, 0.0)));
-	exposed = max(exposed, wall_step_exposure(xz, surface_y, vec2(0.0, 1.0)));
-	exposed = max(exposed, wall_step_exposure(xz, surface_y, vec2(0.0, -1.0)));
-	return exposed;
-}
-
 void fragment() {
 	if (dust_amount <= 0.0 || have_map < 0.5) {
 		discard;
@@ -184,11 +90,10 @@ void fragment() {
 	vec4 view = INV_PROJECTION_MATRIX * vec4(ndc, 1.0);
 	view.xyz /= view.w;
 	float drawn_m = length(view.xyz);
-	float near_m = max(camera_near, 0.0001);
-	float far_m = max(camera_far, near_m + 0.0001);
-	float reverse_z_m = (near_m * far_m) / (near_m + raw_depth * (far_m - near_m));
 	if (drawn_m <= 0.0) {
-		drawn_m = reverse_z_m;
+		float near_m = max(camera_near, 0.0001);
+		float far_m = max(camera_far, near_m + 0.0001);
+		drawn_m = (near_m * far_m) / (near_m + raw_depth * (far_m - near_m));
 	}
 	vec3 cam = CAMERA_POSITION_WORLD;
 	vec3 ray_dir;
@@ -226,10 +131,10 @@ void fragment() {
 	const int MAX_STEPS = 192;
 	float optical = 0.0;
 	float traveled = 0.0;
-	vec2 last_cell = vec2(-1.0e6);
-	float last_exp = 0.0;
-	float last_surface = 0.0;
 	for (int i = 0; i < MAX_STEPS; i++) {
+		if (optical >= OPTICAL_ALPHA_CAP) {
+			break;
+		}
 		float remain = march_m - traveled;
 		if (remain <= 0.001) {
 			break;
@@ -249,7 +154,7 @@ void fragment() {
 		}
 		vec4 cell = texture(dust_map, uv);
 		float surface_y = cell.r * 255.0;
-		if (surface_y <= 0.0) {
+		if (surface_y <= 0.0 || cell.g < 0.5) {
 			continue;
 		}
 		float fade = max(height_fade_m, 0.001);
@@ -257,14 +162,12 @@ void fragment() {
 		if (above < 0.0 || above > fade) {
 			continue;
 		}
-		vec2 cell_id = floor((p.xz - map_origin) / CELL_M);
-		float face_exp = last_exp;
-		if (cell_id.x != last_cell.x || cell_id.y != last_cell.y || abs(surface_y - last_surface) > 0.01) {
-			last_cell = cell_id;
-			last_surface = surface_y;
-			last_exp = cell_exposed(cell_center(p.xz), surface_y);
-			face_exp = last_exp;
-		}
+		// Stored air exposure is unscaled. Live lamp fraction scales it.
+		// Air keeps the stronger of the two lamps.
+		float face_exp = max(
+			cell.b * clamp(sun_frac, 0.0, 1.0),
+			cell.a * clamp(giant_frac, 0.0, 1.0)
+		);
 		if (face_exp <= 0.0001) {
 			continue;
 		}

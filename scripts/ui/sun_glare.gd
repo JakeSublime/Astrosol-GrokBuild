@@ -6,6 +6,9 @@ extends CanvasLayer
 ## points around the rim of the drawn sun disc.
 ## The headless dummy renderer access-violates on that depth sample, so the
 ## headless check keeps the canvas overlay and does not build the spatial pass.
+## Godot 4.8 rejects return in fragment(). A return there failed to compile the
+## look-at-sun depth shader, and looking toward the sun blacked the view. Keep
+## that return out. The skip of the 30 rim samples uses if/else.
 
 const _LOG_PATH := "res://temp/game.log"
 ## Drawn disc sits this far along the look ray, matching the sky cards.
@@ -36,6 +39,9 @@ void fragment() {
 ## Same aura look as the canvas overlay. Depth at 30 rim points scales the glow.
 ## INV_PROJECTION_MATRIX and SCREEN_UV are valid only in fragment(), so the 30-point
 ## loop and the drawn-depth reconstruction stay there. No helper names that builtin.
+## Godot 4.8 rejects return in fragment(). A return there failed to compile the
+## look-at-sun depth shader, and looking toward the sun blacked the view. Keep
+## that return out. The skip of the 30 rim samples uses if/else.
 const _DEPTH_GLARE_SHADER_CODE := """shader_type spatial;
 render_mode unshaded, shadows_disabled, fog_disabled, cull_disabled, blend_mix, depth_draw_never, depth_test_disabled;
 
@@ -50,36 +56,47 @@ uniform float camera_far = 4000.0;
 uniform float depth_margin_m = 8.0;
 
 void fragment() {
-	float visible_points = 0.0;
-	for (int i = 0; i < 30; i++) {
-		float angle = float(i) * 6.28318530718 / 30.0;
-		vec2 sample_uv = sun_uv + vec2(cos(angle) * sun_radius_uv / max(aspect, 0.01), sin(angle) * sun_radius_uv);
-		if (sample_uv.x >= 0.0 && sample_uv.x <= 1.0 && sample_uv.y >= 0.0 && sample_uv.y <= 1.0) {
-			float raw_depth = texture(depth_texture, sample_uv).x;
-			vec3 ndc = vec3(sample_uv * 2.0 - 1.0, raw_depth);
-			vec4 view = INV_PROJECTION_MATRIX * vec4(ndc, 1.0);
-			view.xyz /= view.w;
-			float drawn_m = length(view.xyz);
-			float near_m = max(camera_near, 0.0001);
-			float far_m = max(camera_far, near_m + 0.0001);
-			float reverse_z_m = (near_m * far_m) / (near_m + raw_depth * (far_m - near_m));
-			if (drawn_m <= 0.0) {
-				drawn_m = reverse_z_m;
-			}
-			if (drawn_m + depth_margin_m >= sun_card_m) {
-				visible_points += 1.0;
-			}
-		}
-	}
-	float aura = strength * (visible_points / 30.0);
 	vec2 delta = SCREEN_UV - sun_uv;
 	delta.x *= aspect;
 	float radius = length(delta);
 	float core = exp(-radius * radius * 28.0);
 	float halo = exp(-radius * 8.0);
-	float alpha = clamp(aura * (core * 1.15 + halo * 0.62) * (2.0 / 3.0), 0.0, 0.94 * (2.0 / 3.0));
-	ALBEDO = vec3(1.0, 0.97, 0.90);
-	ALPHA = alpha;
+	float glow = (core * 1.15 + halo * 0.62) * (2.0 / 3.0);
+	// Godot 4.8 rejects return in fragment(). A return there failed to compile
+	// the look-at-sun depth shader, and looking toward the sun blacked the view.
+	// Keep that return out. The skip of the 30 rim samples uses if/else.
+	// Full 30-point glow still cannot light this pixel. Skip the rim depth samples.
+	if (strength * glow < 0.00001) {
+		ALBEDO = vec3(1.0, 0.97, 0.90);
+		ALPHA = 0.0;
+	} else {
+		float visible_points = 0.0;
+		float near_m = max(camera_near, 0.0001);
+		float far_m = max(camera_far, near_m + 0.0001);
+		float reverse_scale = near_m * far_m;
+		float reverse_span = far_m - near_m;
+		for (int i = 0; i < 30; i++) {
+			float angle = float(i) * 6.28318530718 / 30.0;
+			vec2 sample_uv = sun_uv + vec2(cos(angle) * sun_radius_uv / max(aspect, 0.01), sin(angle) * sun_radius_uv);
+			if (sample_uv.x >= 0.0 && sample_uv.x <= 1.0 && sample_uv.y >= 0.0 && sample_uv.y <= 1.0) {
+				float raw_depth = texture(depth_texture, sample_uv).x;
+				vec3 ndc = vec3(sample_uv * 2.0 - 1.0, raw_depth);
+				vec4 view = INV_PROJECTION_MATRIX * vec4(ndc, 1.0);
+				view.xyz /= view.w;
+				float drawn_m = length(view.xyz);
+				if (drawn_m <= 0.0) {
+					drawn_m = reverse_scale / (near_m + raw_depth * reverse_span);
+				}
+				if (drawn_m + depth_margin_m >= sun_card_m) {
+					visible_points += 1.0;
+				}
+			}
+		}
+		float aura = strength * (visible_points / 30.0);
+		float alpha = clamp(aura * glow, 0.0, 0.94 * (2.0 / 3.0));
+		ALBEDO = vec3(1.0, 0.97, 0.90);
+		ALPHA = alpha;
+	}
 }
 """
 
@@ -88,6 +105,19 @@ var _material: ShaderMaterial
 var _depth_overlay: MeshInstance3D
 var _depth_material: ShaderMaterial
 var _depth_quad: QuadMesh
+var _placed_camera: Camera3D
+var _placed_fov := -1.0
+var _placed_near := -1.0
+var _placed_aspect := -1.0
+var _last_sun_uv := Vector2(-1.0, -1.0)
+var _last_strength := -1.0
+var _last_aspect := -1.0
+var _last_depth_sun_uv := Vector2(-1.0, -1.0)
+var _last_sun_radius_uv := -1.0
+var _last_depth_strength := -1.0
+var _last_depth_aspect := -1.0
+var _last_near := -1.0
+var _last_far := -1.0
 ## One warning when the overlay cannot be built.
 var _build_warned := false
 ## One warning when a glare apply is missing the camera or the sun direction.
@@ -157,23 +187,39 @@ func apply_sun_glare(camera: Camera3D, sun_dir: Vector3, lamp_fraction: float, s
 		_hide_overlay()
 		return
 	var aspect := view_size.x / view_size.y
-	_material.set_shader_parameter(&"sun_uv", sun_uv)
-	_material.set_shader_parameter(&"strength", strength)
-	_material.set_shader_parameter(&"aspect", aspect)
+	if _last_sun_uv != sun_uv:
+		_material.set_shader_parameter(&"sun_uv", sun_uv)
+		_last_sun_uv = sun_uv
+	if not is_equal_approx(_last_strength, strength):
+		_material.set_shader_parameter(&"strength", strength)
+		_last_strength = strength
+	if not is_equal_approx(_last_aspect, aspect):
+		_material.set_shader_parameter(&"aspect", aspect)
+		_last_aspect = aspect
 	if _depth_overlay != null and _depth_material != null:
 		var sun_radius_uv := _sun_disc_radius_uv(camera, direction, view_size, sun_uv)
 		if sun_radius_uv <= 0.0:
 			_hide_overlay()
 			return
 		_place_depth_overlay(camera, aspect)
-		_depth_material.set_shader_parameter(&"sun_uv", sun_uv)
-		_depth_material.set_shader_parameter(&"sun_radius_uv", sun_radius_uv)
-		_depth_material.set_shader_parameter(&"strength", strength)
-		_depth_material.set_shader_parameter(&"aspect", aspect)
-		_depth_material.set_shader_parameter(&"sun_card_m", _SUN_DRAW_DISTANCE)
-		_depth_material.set_shader_parameter(&"camera_near", camera.near)
-		_depth_material.set_shader_parameter(&"camera_far", camera.far)
-		_depth_material.set_shader_parameter(&"depth_margin_m", _DEPTH_MARGIN_M)
+		if _last_depth_sun_uv != sun_uv:
+			_depth_material.set_shader_parameter(&"sun_uv", sun_uv)
+			_last_depth_sun_uv = sun_uv
+		if not is_equal_approx(_last_sun_radius_uv, sun_radius_uv):
+			_depth_material.set_shader_parameter(&"sun_radius_uv", sun_radius_uv)
+			_last_sun_radius_uv = sun_radius_uv
+		if not is_equal_approx(_last_depth_strength, strength):
+			_depth_material.set_shader_parameter(&"strength", strength)
+			_last_depth_strength = strength
+		if not is_equal_approx(_last_depth_aspect, aspect):
+			_depth_material.set_shader_parameter(&"aspect", aspect)
+			_last_depth_aspect = aspect
+		if not is_equal_approx(_last_near, camera.near):
+			_depth_material.set_shader_parameter(&"camera_near", camera.near)
+			_last_near = camera.near
+		if not is_equal_approx(_last_far, camera.far):
+			_depth_material.set_shader_parameter(&"camera_far", camera.far)
+			_last_far = camera.far
 		_depth_overlay.visible = true
 		_overlay.visible = false
 	else:
@@ -283,6 +329,14 @@ func _build_depth_overlay() -> void:
 func _place_depth_overlay(camera: Camera3D, aspect: float) -> void:
 	if _depth_overlay == null or _depth_quad == null:
 		return
+	if (
+		_placed_camera == camera
+		and _depth_overlay.get_parent() == camera
+		and is_equal_approx(_placed_fov, camera.fov)
+		and is_equal_approx(_placed_near, camera.near)
+		and is_equal_approx(_placed_aspect, aspect)
+	):
+		return
 	if _depth_overlay.get_parent() != camera:
 		var old_parent := _depth_overlay.get_parent()
 		if old_parent != null:
@@ -294,6 +348,10 @@ func _place_depth_overlay(camera: Camera3D, aspect: float) -> void:
 	_depth_quad.size = Vector2(half_w * 2.2, half_h * 2.2)
 	_depth_overlay.position = Vector3(0.0, 0.0, -dist)
 	_depth_overlay.rotation = Vector3.ZERO
+	_placed_camera = camera
+	_placed_fov = camera.fov
+	_placed_near = camera.near
+	_placed_aspect = aspect
 
 
 func _hide_overlay() -> void:
@@ -305,6 +363,8 @@ func _hide_overlay() -> void:
 		_depth_overlay.visible = false
 	if _depth_material != null:
 		_depth_material.set_shader_parameter(&"strength", 0.0)
+	_last_strength = 0.0
+	_last_depth_strength = 0.0
 
 
 func _warn_apply_once(message: String) -> void:
