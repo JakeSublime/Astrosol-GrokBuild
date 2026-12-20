@@ -1,7 +1,8 @@
 extends Node
 ## Radiation rate and air temperature from the sky rig, the body, and nearby voxels.
-## A clear ray keeps a body's horizon gain. A blocked ray keeps a residual from a short fan.
-## Outdoor fill keeps open-pillar umbra from snapping to night when residual hits zero.
+## Heat and radiation follow the lamp direction and the lamp fraction, including eclipse cover.
+## A clear ray along that lamp is direct light. A blocked ray keeps a leftover from nearby ground.
+## Nearby shaded ground drops that body to little or none. Nearby lit ground keeps a reflected share.
 ## Roof cover and tight-shaft depth both pull temperature toward underground_c.
 ## A wide sky chimney vents shaft insulation even when chest-height walls stay tight.
 ## Uraninite is the only source that ignores the sky. Rates live in balance.cfg.
@@ -15,6 +16,9 @@ const SAMPLE_INTERVAL := 0.25
 const FAN_COUNT := 9
 const RING_COUNT := 8
 const RING_REACH := 6.0
+## Horizontal samples around the player when the body ray is blocked. Closest couple of blocks.
+const _NEARBY_COUNT := 8
+const _LOG_PATH := "res://temp/game.log"
 ## Uraninite cells read per frame after the player moves a block. The rest of the cube waits.
 const _ORE_PER_FRAME := 96
 const _SCAN_IDLE := 0
@@ -47,6 +51,10 @@ var _ore_max_distance := 0.0
 var _ore_max_rads := 0.0
 var _ore_cap := 0.0
 var _ore_accum := 0.0
+## One warning when the sky rig is missing a lamp getter this sim needs.
+var _lamp_getter_warned := false
+## One warning when a lamp direction collapses to zero.
+var _lamp_dir_warned := false
 
 func _ready() -> void:
 	add_to_group(&"environment_sim")
@@ -89,14 +97,14 @@ func _tick_environment(delta: float) -> void:
 	_scan_phase = _SCAN_SHELTER
 
 func rads_per_sec() -> float:
-	return Balance.sun_rads * _body_gain(_sun_visibility, &"sun_elevation_degrees") + Balance.giant_rads * _body_gain(_giant_visibility, &"gas_giant_elevation_degrees") + _ore_spike
+	return Balance.sun_rads * _body_gain(_sun_visibility, _sky_lamp_fraction(&"sun_lamp_fraction", &"sun")) + Balance.giant_rads * _body_gain(_giant_visibility, _sky_lamp_fraction(&"giant_lamp_fraction", &"giant")) + _ore_spike
 
-## Surface air is night lerped toward sunlit by the sun's visible horizon factor.
-## Residual shade scales heat the same way it scales rads. Giant warmth is the same idea.
+## Surface air is night lerped toward sunlit by the sun lamp fraction and the body's light.
+## Nearby leftover scales heat the same way it scales rads. Giant warmth is the same idea.
 ## Roof cover and a tight shaft then ease that toward underground_c. The stronger blend wins.
 func exposure_celsius() -> float:
-	var exposure := lerpf(Balance.night_c, Balance.sunlit_c, _body_gain(_sun_visibility, &"sun_elevation_degrees"))
-	exposure += Balance.giant_warmth * _body_gain(_giant_visibility, &"gas_giant_elevation_degrees")
+	var exposure := lerpf(Balance.night_c, Balance.sunlit_c, _body_gain(_sun_visibility, _sky_lamp_fraction(&"sun_lamp_fraction", &"sun")))
+	exposure += Balance.giant_warmth * _body_gain(_giant_visibility, _sky_lamp_fraction(&"giant_lamp_fraction", &"giant"))
 	return lerpf(exposure, Balance.underground_c, shelter_amount())
 
 ## Cover blend used for temperature, from 0 (surface air) to 1 (underground_c).
@@ -151,10 +159,10 @@ func _chest_cell() -> Vector3i:
 	return _world_to_voxel(_terrain_node(), _chest_world(player))
 
 func _refresh_occlusion() -> void:
-	var sun := _measure_visibility(&"sun_direction", &"sun_elevation_degrees")
+	var sun := _measure_visibility(&"sun_lamp_direction", &"sun_lamp_fraction", &"sun_direction", &"sun_elevation_degrees", &"sun")
 	if sun >= 0.0:
 		_sun_visibility = sun
-	var giant := _measure_visibility(&"gas_giant_direction", &"gas_giant_elevation_degrees")
+	var giant := _measure_visibility(&"giant_lamp_direction", &"giant_lamp_fraction", &"gas_giant_direction", &"gas_giant_elevation_degrees", &"giant")
 	if giant >= 0.0:
 		_giant_visibility = giant
 
@@ -233,72 +241,62 @@ func _cover_thickness(tool: VoxelTool, origin: Vector3, direction: Vector3, reac
 		air_run = 0
 	return solids
 
-func _body_gain(visibility: float, elevation_method: StringName) -> float:
-	return clampf(visibility, 0.0, 1.0) * _horizon_factor(_sky_float(elevation_method))
+func _body_gain(visibility: float, lamp_fraction: float) -> float:
+	return clampf(visibility, 0.0, 1.0) * clampf(lamp_fraction, 0.0, 1.0)
 
-## Clear direct ray: full residual. Blocked: soft fan residual, then outdoor fill floor.
-func _measure_visibility(direction_method: StringName, elevation_method: StringName) -> float:
-	if _horizon_factor(_sky_float(elevation_method)) <= 0.0:
+## Clear lamp ray: direct light. Blocked: leftover from the closest nearby blocks.
+func _measure_visibility(lamp_dir_method: StringName, lamp_frac_method: StringName, fallback_dir_method: StringName, fallback_elev_method: StringName, lamp_name: StringName) -> float:
+	if _sky_lamp_fraction(lamp_frac_method, lamp_name) <= 0.0:
 		return 1.0
-	var direction := _body_direction(direction_method, elevation_method)
+	var direction := _lamp_direction(lamp_dir_method, fallback_dir_method, fallback_elev_method, lamp_name)
+	if direction.length_squared() < 0.000001:
+		_warn_lamp_dir_once(lamp_name)
+		return -1.0
 	if not _span_loaded(direction, OCCLUSION_DISTANCE):
 		return -1.0
 	if not _ray_hits_solid(direction):
 		return 1.0
-	var residual := _shade_residual(direction)
-	if residual < 0.0:
+	return _nearby_leftover(direction)
+
+## Body is shaded. Nearby lit ground keeps a reflected share. Nearby shade drops to none.
+func _nearby_leftover(lamp_dir: Vector3) -> float:
+	var lit := _nearby_lit_fraction(lamp_dir)
+	if lit < 0.0:
 		return -1.0
-	return _apply_shade_fill(residual)
-
-func _shade_residual(axis: Vector3) -> float:
-	var count := Balance.shade_rays
-	var reach := Balance.shade_radius
-	if count <= 0 or reach <= 0.0:
+	if lit <= 0.0:
 		return 0.0
-	var hits := 0
-	for i in count:
-		var dir := _fan_around(axis, i, count)
-		var blocked := _ray_state(dir, reach)
-		if blocked < 0:
-			return -1.0
-		if blocked == 1:
-			hits += 1
-	return _residual_from_fraction(float(hits) / float(count))
+	return clampf(Balance.shade_reflect, 0.0, 1.0) * lit
 
-func _residual_from_fraction(fraction: float) -> float:
-	var open_at := Balance.shade_open
-	var full_at := Balance.shade_full
-	if fraction <= open_at:
-		return 1.0
-	if full_at <= open_at or fraction >= full_at:
+## Fraction of nearby open samples whose lamp ray is clear. -1 when every sample is unloaded.
+func _nearby_lit_fraction(lamp_dir: Vector3) -> float:
+	var player := _player_body()
+	var tool := _voxel_tool()
+	var terrain := _terrain_node()
+	if player == null or tool == null or terrain == null:
+		return -1.0
+	var reach := Balance.shade_nearby_reach
+	if reach <= 0.0:
 		return 0.0
-	return 1.0 - smoothstep(open_at, full_at, fraction)
-
-## Open-horizon fill under a pillar umbra. Closed pockets stay near zero residual.
-func _apply_shade_fill(residual: float) -> float:
-	var fill_min := Balance.shade_fill_min
-	if fill_min <= 0.0:
-		return residual
-	var open_need := Balance.shade_fill_openness
-	var shelter_cut := Balance.shade_fill_shelter_max
-	var shelter := shelter_amount()
-	if _openness <= open_need or shelter >= shelter_cut:
-		return residual
-	var outdoor := smoothstep(open_need, 1.0, _openness) * (1.0 - smoothstep(0.0, shelter_cut, shelter))
-	var floor_vis := fill_min * outdoor
-	return maxf(residual, floor_vis)
-
-func _fan_around(axis: Vector3, index: int, count: int) -> Vector3:
-	var forward := axis.normalized()
-	var reference := Vector3.UP
-	if absf(forward.dot(reference)) > 0.95:
-		reference = Vector3.FORWARD
-	var right := reference.cross(forward).normalized()
-	var up := forward.cross(right).normalized()
-	var angle := TAU * (float(index) + 0.5) / float(count)
-	var cone := deg_to_rad(maxf(Balance.shade_cone_deg, 1.0))
-	var lateral := right * cos(angle) + up * sin(angle)
-	return (forward * cos(cone) + lateral * sin(cone)).normalized()
+	var origin := _chest_world(player)
+	var sampled := 0
+	var lit := 0
+	for i in _NEARBY_COUNT:
+		var angle := TAU * float(i) / float(_NEARBY_COUNT)
+		var point := origin + Vector3(sin(angle), 0.0, cos(angle)) * reach
+		var cell := _world_to_voxel(terrain, point)
+		if not _cell_loaded(tool, cell):
+			continue
+		sampled += 1
+		if int(tool.get_voxel(cell)) != AIR_ID:
+			continue
+		if not _span_loaded_from(point, lamp_dir, OCCLUSION_DISTANCE):
+			sampled -= 1
+			continue
+		if not _ray_hits_solid_from(point, lamp_dir, OCCLUSION_DISTANCE):
+			lit += 1
+	if sampled <= 0:
+		return -1.0
+	return float(lit) / float(sampled)
 
 ## Existing roof path. A wide ring keeps a grazing hit at surface temperature.
 func _roof_blend() -> float:
@@ -421,14 +419,6 @@ func _surface_height_at(terrain: Node, world: Vector3) -> int:
 	var cell := _world_to_voxel(terrain, world)
 	return int(generator_object.call(&"surface_height", cell.x, cell.z))
 
-func _horizon_factor(elevation_deg: float) -> float:
-	if elevation_deg <= 0.0:
-		return 0.0
-	var ramp := Balance.horizon_ramp_deg
-	if ramp <= 0.0 or elevation_deg >= ramp:
-		return 1.0
-	return smoothstep(0.0, ramp, elevation_deg)
-
 ## -1 when the path is not loaded, 0 when it stays clear, 1 when it hits solid.
 ## Unloaded paths are not raycast. A raycast can sync-generate.
 func _ray_state(direction: Vector3, distance: float = OCCLUSION_DISTANCE) -> int:
@@ -439,15 +429,20 @@ func _ray_state(direction: Vector3, distance: float = OCCLUSION_DISTANCE) -> int
 	return 1 if _ray_hits_solid(direction, distance) else 0
 
 func _ray_hits_solid(direction: Vector3, distance: float = OCCLUSION_DISTANCE) -> bool:
+	var player := _player_body()
+	if player == null:
+		return false
+	return _ray_hits_solid_from(_chest_world(player), direction, distance)
+
+func _ray_hits_solid_from(origin: Vector3, direction: Vector3, distance: float) -> bool:
 	if direction.length_squared() < 0.000001:
 		return false
-	if not _span_loaded(direction, distance):
+	if not _span_loaded_from(origin, direction, distance):
 		return false
-	var player := _player_body()
 	var tool := _voxel_tool()
-	if player == null or tool == null:
+	if tool == null:
 		return false
-	var hit: VoxelRaycastResult = tool.raycast(_chest_world(player), direction.normalized(), distance)
+	var hit: VoxelRaycastResult = tool.raycast(origin, direction.normalized(), distance)
 	if hit == null:
 		return false
 	if not _cell_loaded(tool, hit.position):
@@ -509,13 +504,17 @@ func _step_ore() -> bool:
 
 func _span_loaded(direction: Vector3, distance: float) -> bool:
 	var player := _player_body()
+	if player == null:
+		return false
+	return _span_loaded_from(_chest_world(player), direction, distance)
+
+func _span_loaded_from(origin: Vector3, direction: Vector3, distance: float) -> bool:
 	var tool := _voxel_tool()
 	var terrain := _terrain_node()
-	if player == null or tool == null or terrain == null:
+	if tool == null or terrain == null:
 		return false
 	if direction.length_squared() < 0.000001 or distance <= 0.0:
 		return false
-	var origin := _chest_world(player)
 	var end := origin + direction.normalized() * distance
 	var start_cell := Vector3(_world_to_voxel(terrain, origin))
 	var end_cell := Vector3(_world_to_voxel(terrain, end))
@@ -527,15 +526,34 @@ func _span_loaded(direction: Vector3, distance: float) -> bool:
 func _cell_loaded(tool: VoxelTool, cell: Vector3i) -> bool:
 	return tool.is_area_editable(AABB(Vector3(cell), Vector3.ONE))
 
-func _body_direction(direction_method: StringName, elevation_method: StringName) -> Vector3:
+func _lamp_direction(lamp_dir_method: StringName, fallback_dir_method: StringName, fallback_elev_method: StringName, lamp_name: StringName) -> Vector3:
 	var sky := _sky_rig()
-	if sky != null and sky.has_method(direction_method):
-		var value: Variant = sky.call(direction_method)
+	if sky == null:
+		return _direction_from_elevation(_sky_float(fallback_elev_method))
+	if sky.has_method(lamp_dir_method):
+		var value: Variant = sky.call(lamp_dir_method)
 		if value is Vector3:
 			var dir := value as Vector3
 			if dir.length_squared() > 0.000001:
-				return dir
-	return _direction_from_elevation(_sky_float(elevation_method))
+				return dir.normalized()
+	_warn_lamp_getter_once(lamp_dir_method, lamp_name)
+	if sky.has_method(fallback_dir_method):
+		var fallback: Variant = sky.call(fallback_dir_method)
+		if fallback is Vector3:
+			var fallback_dir := fallback as Vector3
+			if fallback_dir.length_squared() > 0.000001:
+				return fallback_dir.normalized()
+	return _direction_from_elevation(_sky_float(fallback_elev_method))
+
+## Lamp fraction the sky already computed. Missing getter is a surprise: log once and treat as dark.
+func _sky_lamp_fraction(method_name: StringName, lamp_name: StringName) -> float:
+	var sky := _sky_rig()
+	if sky == null:
+		return 0.0
+	if sky.has_method(method_name):
+		return clampf(float(sky.call(method_name)), 0.0, 1.0)
+	_warn_lamp_getter_once(method_name, lamp_name)
+	return 0.0
 
 func _direction_from_elevation(elevation_deg: float) -> Vector3:
 	# Last resort when the rig has no direction method. Pitch matches elevation; heading is +Z.
@@ -585,6 +603,31 @@ func _sky_float(method_name: StringName) -> float:
 	if sky == null or not sky.has_method(method_name):
 		return 0.0
 	return float(sky.call(method_name))
+
+func _warn_lamp_getter_once(method_name: StringName, lamp_name: StringName) -> void:
+	if _lamp_getter_warned:
+		return
+	_lamp_getter_warned = true
+	_log_surprise("Environment sim lamp getter missing: %s for %s. Heat and radiation cannot follow that lamp until the sky rig exposes it." % [method_name, lamp_name])
+
+func _warn_lamp_dir_once(lamp_name: StringName) -> void:
+	if _lamp_dir_warned:
+		return
+	_lamp_dir_warned = true
+	_log_surprise("Environment sim lamp direction collapsed for %s. Shade sample skipped that body." % lamp_name)
+
+## Failure or surprise only. Ordinary success is not logged.
+func _log_surprise(message: String) -> void:
+	push_warning(message)
+	var file := FileAccess.open(_LOG_PATH, FileAccess.READ_WRITE)
+	if file == null:
+		file = FileAccess.open(_LOG_PATH, FileAccess.WRITE)
+	else:
+		file.seek_end()
+	if file == null:
+		return
+	file.store_line(message)
+	file.close()
 
 func _sky_rig() -> Node:
 	if is_instance_valid(_sky) and _sky.is_in_group(&"sky_rig"):

@@ -29,12 +29,10 @@ ScreenshotBoard="*res://scripts/autoload/screenshot_board.gd"
 
 [display]
 
-window/title="Astrosol"
 window/size/viewport_width=1600
 window/size/viewport_height=900
-window/size/resizable=true
-window/size/borderless=false
 window/size/mode="windowed"
+window/title="Astrosol"
 
 [input]
 

@@ -81,10 +81,21 @@ var start_square_chunks := 5
 ## Each entry is {id, min_depth, max_depth, points:PackedVector2Array}. points.x is depth, points.y is percent.
 var ore_curves: Array = []
 
-var day_length := 480.0
-var giant_period := 1200.0
+## Day length in minutes. Default 60. Current play value comes from balance.cfg.
+var day_length_minutes := 60.0
+## Solar day in seconds. Derived from day_length_minutes * 60 so the sky rig keeps a duration.
+var day_length := 3600.0
+## Seconds for current dust to finish a full rise or fall at a 60 minute day.
+## Live time is this times (day_length_minutes / 60).
+var dust_adjust_seconds := 30.0
+## Giant orbit in seconds. 1.1 solar days.
+var giant_period := 3960.0
+## Mote counts at the current surface exposure levels.
+var dust_motes_giant := 240
+var dust_motes_sun := 600
+var dust_motes_both := 800
 var sun_start_elevation := -6.0
-var sun_light_energy := 1.1
+var sun_light_energy := 2.475
 var giant_light_energy := 0.30
 var giant_radius := 120.0
 var giant_disc_color := Color(0.10, 0.28, 0.18, 1.0)
@@ -147,6 +158,10 @@ var shade_cone_deg := 32.0
 var shade_fill_min := 0.28
 var shade_fill_openness := 0.45
 var shade_fill_shelter_max := 0.22
+## How far around the player, in blocks, a blocked body looks for nearby lit ground.
+var shade_nearby_reach := 2.0
+## Heat and rads share that remains when the body is shaded and nearby ground is lit.
+var shade_reflect := 0.18
 var shaft_blend_distance := 12.0
 var shaft_enclosure_start := 0.35
 var shaft_enclosure_full := 0.85
@@ -267,8 +282,15 @@ func _ready() -> void:
 	start_square_chunks = maxi(_i(cfg, "world", "start_square_chunks", start_square_chunks), 1)
 	ore_curves = _load_ore_curves(cfg)
 
-	day_length = _f(cfg, "time", "day_length", day_length)
-	giant_period = _f(cfg, "time", "giant_period", giant_period)
+	day_length_minutes = maxf(_f(cfg, "time", "day_length_minutes", day_length_minutes), 0.001)
+	# Sky, clock, and starfield still read day_length as seconds.
+	day_length = day_length_minutes * 60.0
+	dust_adjust_seconds = maxf(_f(cfg, "time", "dust_adjust_seconds", dust_adjust_seconds), 0.0)
+	dust_motes_giant = maxi(_i(cfg, "time", "dust_motes_giant", dust_motes_giant), 0)
+	dust_motes_sun = maxi(_i(cfg, "time", "dust_motes_sun", dust_motes_sun), 0)
+	dust_motes_both = maxi(_i(cfg, "time", "dust_motes_both", dust_motes_both), 0)
+	# Giant orbit is 1.1 solar days. At a 10 minute day the orbit is 11 minutes.
+	giant_period = day_length * 1.1
 	sun_start_elevation = _f(cfg, "time", "sun_start_elevation", sun_start_elevation)
 	sun_light_energy = _f(cfg, "time", "sun_light_energy", sun_light_energy)
 	giant_light_energy = _f(cfg, "time", "giant_light_energy", giant_light_energy)
@@ -322,6 +344,8 @@ func _ready() -> void:
 	shade_fill_min = _f(cfg, "temperature", "shade_fill_min", shade_fill_min)
 	shade_fill_openness = _f(cfg, "temperature", "shade_fill_openness", shade_fill_openness)
 	shade_fill_shelter_max = _f(cfg, "temperature", "shade_fill_shelter_max", shade_fill_shelter_max)
+	shade_nearby_reach = maxf(_f(cfg, "temperature", "shade_nearby_reach", shade_nearby_reach), 0.0)
+	shade_reflect = clampf(_f(cfg, "temperature", "shade_reflect", shade_reflect), 0.0, 1.0)
 	shaft_blend_distance = _f(cfg, "temperature", "shaft_blend_distance", shaft_blend_distance)
 	shaft_enclosure_start = _f(cfg, "temperature", "shaft_enclosure_start", shaft_enclosure_start)
 	shaft_enclosure_full = _f(cfg, "temperature", "shaft_enclosure_full", shaft_enclosure_full)

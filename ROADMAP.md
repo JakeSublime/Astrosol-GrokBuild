@@ -56,6 +56,12 @@ Deeper ground holds better materials. Below the current ore bands: voids, crysta
 ### Surface anomalies
 Rare finds on an otherwise empty surface. They are not buildings.
 
+### Graphite
+Carbon shows up as graphite.
+
+### Ore faces
+Each ore keeps the look of the layer it sits in, with the ore showing in that rock. Copper and iron sit in basalt, so those blocks read as basalt with copper or iron in them. The layers below do the same. Ores spawn at their own depths and altitudes.
+
 ## Creatures and entities
 
 ### Deep life
@@ -304,11 +310,11 @@ Minor, then major, then critical, as that stat gets worse.
 
 ## Look
 
-### Voxel textures
-World block faces are high quality.
-
 ### Item textures
 Equipment, tools, and other items are high quality.
 
-### Sky
-The starfield, the sun, and the gas giant are lively and realistic.
+### Galaxies
+The galaxies in the sky are much smaller. There are more of them, small enough that a hard look shows a galaxy where a star seemed to be.
+
+### Milky Way
+A streak of the galaxy runs across the sky, so the moon reads as sitting inside a galaxy.

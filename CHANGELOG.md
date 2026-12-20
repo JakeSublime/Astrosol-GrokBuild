@@ -1,5 +1,113 @@
 ﻿# Astrosol changelog
 
+## Airborne dust is thinner and motes are denser
+
+Airborne dust density is one third lower. Live mote counts are giant 240, sun 600, and both 800. Mote size stays the same. Dust stays air, not a coat.
+
+## Airborne dust veils the sky and retargets over 5 seconds
+
+Airborne dust now shows in front of the black sky and partly veils it, without fully hiding the sky, stars, sun, or giant. Any change from the current dust amount to a new target takes 5 seconds at the current 10 minute day. If the target changes while that pull is running, the 5 second pull resets from the current amount to the new target. Dust stays air, not a coat.
+
+## Airborne dust fades in and out with the live lamps
+
+The first dust height map is ready before the world clock starts, so the fade is visible from the start. Face exposure follows the live lamp fraction and fades in and out, instead of flipping fully on or off. A shaded face still gives neither. A full rise or fall still takes 5 seconds at the current 10 minute day. Dust stays air, not a coat.
+
+## Airborne dust eases with sky radiation from first light
+
+Dust and motes ease up and down with sky radiation from the first light. They no longer wait for a later exposure map and flip on after sunrise. A shaded face still gives neither. A full rise or fall still takes 5 seconds at the current 10 minute day. Dust stays air, not a coat.
+
+## Airborne dust scales with sky radiation and scatters more light
+
+Airborne dust is another 50 percent thicker and scatters more light, while the view stays readable. Giant-only sky radiation makes a light dust and mote effect. The look scales continuously with the eased sky amount, from light through medium and heavy toward blinding. Dust stays air, not a coat.
+
+## Airborne dust reads stored voxels in generator order
+
+The dust map reads stored voxels in the generator order, so dust and motes cover every chunk strip. A late map appears at the amount already eased. The first map can start before sunrise. A full rise or fall still takes 5 seconds at the current 10 minute day. Dust stays air, not a coat.
+
+## Airborne dust covers every chunk row and motes are smaller
+
+The dust map reads the session cache at the stored voxel block edge, so dust and motes cover every loaded chunk row. Dust is 25 percent thicker. Motes are 80 percent smaller. Live mote counts are giant 192, sun 480, and both 640. Dust stays air, not a coat.
+
+## Airborne dust marches world cells and stays on sunlit tops
+
+Airborne dust marches across world map cells instead of a per-ray lattice, so the haze has no rings or horizontal bands and stays locked to the world. The air map uses nearest samples. Map height stays on the sunlit exposed top, so dust and motes cover those tops. A quit or shutdown no longer logs a missing dust map. Dust stays air, not a coat.
+
+## Airborne dust stays locked to the world
+
+Airborne dust samples stay locked to the world, so walking or changing distance does not slide or pulse the haze. A farther look reads thicker only because the ray travels through more of that same dust. Nearby ground stays thinner because the path is shorter. Density is not raised with distance. Dust stays air, not a coat.
+
+## Airborne dust map worker stays alive until the map is taken
+
+Airborne dust keeps the map worker alive until the finished map is taken. A main-thread map run is refused so a later frame can retry. A missing cache, or a worker that returns without a map, writes a log line. Dust and motes still follow sky radiation on exposed faces. Dust stays air, not a coat.
+
+## Airborne dust uses the session cache for loaded ground
+
+The dust map treats a cell as loaded when the session cache has that 16 m surface block. The map rebuilds as the view grows by 16 m, as well as after a 16 m walk or a lamp change. Dust and motes still come only from faces the sky radiation is hitting. The air shader, mote shader, ease, 20 m ramp, 3 by 3 motes, and unpainted faces stay.
+
+## Airborne dust follows sky radiation on exposed faces
+
+Dust sits in the air above exposed voxel faces, including tops and walls. One eased amount follows sun sky radiation plus giant sky radiation. The amount uses lamp fraction and eclipse cover, and a full rise or fall takes 5 seconds at the current 10 minute day. A worker fills a snapped world map of local height and sky exposure out to 256 m. Dust is full at the exposed surface and gone 20 m above it. Motes stay in the nearby 3 by 3 of 16 m chunks, at 96, 240, and 320 for giant, sun, and both. The block faces stay unpainted. Sun light, giant light, sky pictures, wash, bloom, look-at-sun, and the helmet lamp stay.
+
+## Sunlight and sunlit-ground bloom are another 50 percent stronger
+
+Sun light energy is 2.475, so sunlight is another 50 percent stronger. The aura around sunlit faces is another 50 percent stronger. Daylight wash, ice and regolith sun boost, shadows, the giant lamp, look-at-sun aura, disc, corona, and frame glow stay.
+
+## Sunlit ground is 50 percent brighter and the aura is stronger
+
+Sun light energy is 1.65, so blocks hit by sunlight are 50 percent brighter. The aura around sunlit faces is 50 percent stronger. Daylight wash, ice and regolith sun boost, shadows, the giant lamp, look-at-sun aura, disc, corona, and frame glow stay.
+
+## Sunlit ground gains a very faint aura around the lit faces
+
+Daylight still washes sunlit ground, and those lit faces now spill a very faint aura around their edges. Shadows stay dark. The sky, stars, sun, corona, giant, and look-at-sun aura stay. Frame glow stays off.
+
+## Daylight wash is moderately brighter, more washed out, with a subtle glow
+
+Daylight still washes the sunlit landscape, now moderately brighter and more washed out, with a subtle glow on sunlit ground. Shadows stay dark. Sun lamp energy, the look-at-sun aura, disc, corona, and the giant stay as they were. Frame glow stays off so the sky, stars, sun, corona, and giant keep their own color.
+
+## Look-at-sun glow follows the visible sun disc rim
+
+The look-at-sun glow follows how many of 30 points around the rim of the sun disc the player can see. One visible point is about 3.3 percent. Thirty visible points is full glow. The glow hides when none of those points are visible. The aura stays at about two thirds of the previous peak, and the rest of the view stays readable. The sun disc, corona, lamp, heat, radiation, dust, and the gas giant stay as they were.
+
+## Look-at-sun overlay compiles its depth shader again
+
+The look-at-sun overlay compiles its depth shader again, so looking toward the sun no longer turns the view black. The glow still follows how many of 20 points from the top of the sun disc to the bottom the player can see. One visible point is 5 percent. Twenty visible points is full glow. The aura stays at about two thirds of the previous peak. The sun disc, corona, lamp, heat, radiation, dust, and the gas giant stay as they were.
+
+## Look-at-sun glow follows the visible sun disc
+
+The look-at-sun glow follows how many of 20 points from the top of the sun disc to the bottom the player can see. One visible point is 5 percent. Twenty visible points is full glow. The glow hides when none of those points are visible. The aura stays at about two thirds of the previous peak, and the rest of the view stays readable. The sun disc, corona, lamp, heat, radiation, dust, and the gas giant stay as they were.
+
+## Looking at the sun glares around the disc
+
+Looking at the risen sun still glares around the disc, and the rest of the view stays readable instead of washing to white. The aura stays at about two thirds of the previous peak. Disc brightness, disc size, corona, lamp energy, sunlit ground, and the terrain hide stay.
+
+## Look-at-sun aura is about two thirds of its previous peak
+
+Looking at the risen sun still glares. The look-at-sun aura is about two thirds of its previous peak. Sunlit regolith and ice stay blinding. The sun disc, corona, lamp energy, terrain light, and the terrain hide stay.
+
+## Terrain hides the sun disc, corona, and aura
+
+The sun disc, corona, and look-at-sun aura hide when terrain blocks the sun. The aura look, sun size, lamp energy, and terrain light stay.
+
+## The world starts after the missing ground-wash shader was restored
+
+The world starts after the missing ground-wash shader was restored. Daylight still washes sunlit ground: brighter, flatter color, and hard contrast, while shadows stay dark. LOD stays off.
+
+## The solar day is recorded in minutes
+
+The solar day is `day_length_minutes`, default 60, play value 10. The sun, starfield, and clock use that day. The gas giant orbit is 1.1 of that day: 11 minutes at the current 10 minute day, and 66 minutes at a 60 minute day.
+
+## The world starts after the unused LOD script was removed
+
+The unused LOD terrain script was already gone, and terrain setup still preloaded it, so the world could not start. That preload is gone. LOD stays off.
+
+## Landscape grit and blinding sunlit ground
+
+Dust sits on the landscape as grit: thin near the player, thicker with distance, gone 24 m above the surface. The sun at full gives amount 7, the giant at full gives 2.3, and both up add to 9.3. Each body raises its dust over three times that body's lamp span, and either body clears over the sun settle span after it hits 0 degrees. Sunlit regolith and ice are blinding.
+
+## Dust fog, sun glare, and lamp exposure
+
+Regolith dust hides the 256 m edge while a lamp is up. Looking at the risen sun is blinding, and daylight washes the surface. Heat and radiation follow the lamp direction and the lamp fraction. Direct light requires the body to be in that light, and nearby lit ground can still reflect a share.
+
 ## F12 saves screenshots in temp/screenshots
 
 F12 saves screenshots in temp/screenshots/, still with the next unused number.

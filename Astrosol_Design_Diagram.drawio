@@ -97,7 +97,7 @@
         <mxCell id="feel_arm" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Arm device&lt;/b&gt;&lt;br&gt;A button raises a device on the arm. It shows oxygen, radiation, health, power, and the rest. No permanent stat HUD.&lt;br&gt;The heart wave is green and large when healthy. It shifts yellow, orange, then red, beats faster, and shrinks as health falls. A percentage is shown.&lt;br&gt;Near radiation damage the view yellows and shimmers.&lt;br&gt;A low resource or a rising harmful stat sounds a minor, major, or critical alarm." vertex="1">
           <mxGeometry x="20" y="1428" width="377" height="200" as="geometry" />
         </mxCell>
-        <mxCell id="feel_look" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Look&lt;/b&gt;&lt;br&gt;World block faces are high quality.&lt;br&gt;Equipment, tools, and other items are high quality.&lt;br&gt;The starfield, the sun, and the gas giant look lively and realistic." vertex="1">
+        <mxCell id="feel_look" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Look&lt;/b&gt;&lt;br&gt;Equipment, tools, and other items are high quality.&lt;br&gt;Galaxies in the sky are much smaller, and there are more of them. A hard look shows a galaxy where a star seemed to be.&lt;br&gt;A Milky Way streak runs across the sky." vertex="1">
           <mxGeometry x="407" y="1428" width="377" height="200" as="geometry" />
         </mxCell>
         <mxCell id="feel_dust_air" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Airborne dust&lt;/b&gt;&lt;br&gt;The local star lifts dust with radiation and static.&lt;br&gt;Gas giant only: almost none.&lt;br&gt;Night: none." vertex="1">
@@ -117,6 +117,9 @@
         </mxCell>
         <mxCell id="later_thrusters" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Hydrogen thrusters&lt;/b&gt;&lt;br&gt;Two readings: hydrogen left, and burn time.&lt;br&gt;A burn is about two or three seconds. Letting go recharges it slowly.&lt;br&gt;Short hops, not sustained flight. A higher suit tier lengthens the burn." vertex="1">
           <mxGeometry x="794" y="1812" width="377" height="170" as="geometry" />
+        </mxCell>
+        <mxCell id="later_ores" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Ores&lt;/b&gt;&lt;br&gt;Carbon shows up as graphite.&lt;br&gt;An ore block keeps its layer's look, with the ore showing in that rock. Copper and iron sit in basalt. The layers below do the same.&lt;br&gt;Ores spawn at their own depths and altitudes." vertex="1">
+          <mxGeometry x="1181" y="1812" width="377" height="170" as="geometry" />
         </mxCell>
       </root>
     </mxGraphModel>

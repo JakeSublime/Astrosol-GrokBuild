@@ -55,6 +55,9 @@ var _meshed_count := 0
 var _origin_chunk := {}
 var _sim: Node
 var _sim_ready := false
+var _dust_fog: Node
+var _dust_fog_miss_logged := false
+var _headless_map_skip_logged := false
 var _autosave_wait := 0.0
 var _autosave_writing := false
 ## Block origins in the start disk. Rebuilt when the viewer moves. Probes are cached.
@@ -80,13 +83,25 @@ static var _face_load_warned: Dictionary = {}
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 const _LightShell := preload("res://scripts/world/light_shell.gd")
-const _LodTerrain := preload("res://scripts/world/lod_terrain.gd")
 const _SessionCache := preload("res://scripts/world/session_cache.gd")
 const _LoadingBar := preload("res://scripts/ui/loading_bar.gd")
 const _BLOCK_FACE_SHADER := preload("res://scripts/world/block_face.gdshader")
+const _SUN_SURFACE_BOOST := preload("res://scripts/world/sun_surface_boost.gdshader")
+const _TERRAIN_WASH := preload("res://scripts/world/terrain_wash.gdshader")
+## Extra sun Lambert on sunlit ground. Ice is higher than regolith. Specular stays off.
+const _SUN_BOOST_REGOLITH := 0.32
+const _SUN_BOOST_ICE := 0.88
+## One warning when the ice/regolith sun boost shader cannot be attached.
+static var _sun_boost_warned := false
+## One warning when the ground wash shader cannot be attached.
+static var _terrain_wash_warned := false
+## One wash material per cube, because each wash pass points at that cube's light-cancel.
+## The sky rig writes the daylight amount onto every wash material.
+static var _terrain_washes: Array[ShaderMaterial] = []
+static var _terrain_wash_amount := 0.0
 
 ## The 12-chunk start disk is on screen. Live blocks in that disk and in the
-## live reach are meshed, and the LOD cells in that disk are attached.
+## live reach are meshed.
 signal load_gate_ready
 
 
@@ -290,6 +305,11 @@ func _advance_gate() -> bool:
 		return false
 	if _probe_blocks.is_empty() or _meshed_count < _probe_blocks.size():
 		return false
+	# Spawn meshes stay the first wait. The world clock starts only after the
+	# first loaded dust height map is installed, so the ease does not run while
+	# overlay and motes are still hidden.
+	if not _dust_map_allows_gate():
+		return false
 	_gate_open = true
 	_surface_view = mini(_SPAWN_VIEW_VOXELS, maxi(_full_view, 1))
 	if _player != null and is_instance_valid(_player) and _player.has_method(&"set_world_ready"):
@@ -297,6 +317,47 @@ func _advance_gate() -> bool:
 	# Same moment the world is marked ready. Later frames do not enter this path.
 	load_gate_ready.emit()
 	return true
+
+
+## Windowed play waits for the first loaded height map. Headless still opens
+## when the overlay cannot be drawn, so --quit-after cannot hang on dust.
+func _dust_map_allows_gate() -> bool:
+	var fog := _dust_fog_node()
+	if fog != null and fog.has_method(&"has_height_map") and bool(fog.call(&"has_height_map")):
+		return true
+	if _headless_skips_dust_draw(fog):
+		if not _headless_map_skip_logged:
+			_headless_map_skip_logged = true
+			_append_setup_log(
+				"Terrain setup: headless load gate opened without a dust height map because the overlay cannot be drawn headless."
+			)
+		return true
+	if fog == null and not _dust_fog_miss_logged:
+		_dust_fog_miss_logged = true
+		_append_setup_log("Terrain setup surprise: DustFog is missing, so the load gate is still waiting for the first height map.")
+	return false
+
+
+func _headless_skips_dust_draw(fog: Node) -> bool:
+	if OS.has_feature("headless") or DisplayServer.get_name() == "headless":
+		if fog != null and fog.has_method(&"overlay_can_draw"):
+			return not bool(fog.call(&"overlay_can_draw"))
+		return true
+	return false
+
+
+func _dust_fog_node() -> Node:
+	if is_instance_valid(_dust_fog) and _dust_fog.has_method(&"has_height_map"):
+		return _dust_fog
+	_dust_fog = null
+	var tree := get_tree()
+	if tree == null:
+		return null
+	var sky := tree.get_first_node_in_group(&"sky_rig")
+	if sky == null:
+		return null
+	_dust_fog = sky.get_node_or_null(^"DustFog")
+	return _dust_fog
 
 
 func _lock_spawn() -> bool:
@@ -529,6 +590,7 @@ func _box_axis_voxels(sphere_radius: int) -> int:
 
 
 func _build_library() -> VoxelBlockyLibrary:
+	_terrain_washes.clear()
 	var library := VoxelBlockyLibrary.new()
 	for id in MaterialDB.model_count():
 		if id == 0:
@@ -574,12 +636,92 @@ func _make_cube(id: int) -> VoxelBlockyModelCube:
 	var grazing := ShaderMaterial.new()
 	grazing.shader = _BLOCK_FACE_SHADER
 	grazing.set_shader_parameter(&"albedo_texture", texture)
-	material.next_pass = grazing
+	# Lambert -> ground wash -> light-cancel -> sun boost on ice/regolith.
+	# Specular stays disabled. Dust is not painted on the faces.
+	var wash := _make_terrain_wash()
+	if wash != null:
+		material.next_pass = wash
+		wash.next_pass = grazing
+	else:
+		material.next_pass = grazing
+	var sun_boost := _sun_surface_boost_amount(id)
+	if sun_boost > 0.0:
+		var boost := _make_sun_surface_boost(texture, sun_boost)
+		if boost != null:
+			grazing.next_pass = boost
 	# Override 0 is the material for every face of a blocky cube.
 	cube.set_material_override(0, material)
 	if cube.get_collision_aabbs().is_empty():
 		cube.collision_aabbs = [AABB(Vector3.ZERO, Vector3.ONE)]
 	return cube
+
+
+func _sun_surface_boost_amount(id: int) -> float:
+	if id == MaterialDB.ID_ICE:
+		return _SUN_BOOST_ICE
+	if id == MaterialDB.ID_REGOLITH:
+		return _SUN_BOOST_REGOLITH
+	return 0.0
+
+
+func _make_sun_surface_boost(texture: Texture2D, sun_boost: float) -> ShaderMaterial:
+	if _SUN_SURFACE_BOOST == null:
+		_warn_sun_boost_once("Terrain sun surface boost skipped: sun_surface_boost.gdshader is missing.")
+		return null
+	var boost := ShaderMaterial.new()
+	boost.shader = _SUN_SURFACE_BOOST
+	boost.set_shader_parameter(&"albedo_texture", texture)
+	boost.set_shader_parameter(&"sun_boost", sun_boost)
+	return boost
+
+
+func _warn_sun_boost_once(message: String) -> void:
+	if _sun_boost_warned:
+		return
+	_sun_boost_warned = true
+	push_warning(message)
+	_append_setup_log(message)
+
+
+## One daylight wash pass for this cube. The sky rig writes the amount through set_terrain_wash.
+func _make_terrain_wash() -> ShaderMaterial:
+	if _TERRAIN_WASH == null:
+		_warn_terrain_wash_once("Terrain daylight wash skipped: terrain_wash.gdshader is missing.")
+		return null
+	var wash := ShaderMaterial.new()
+	wash.shader = _TERRAIN_WASH
+	wash.set_shader_parameter(&"wash", _terrain_wash_amount)
+	_terrain_washes.append(wash)
+	return wash
+
+
+## 0 is unwashed ground. Night and full shelter pass 0. The gas giant does not drive this.
+func set_terrain_wash(amount: float) -> void:
+	_terrain_wash_amount = clampf(amount, 0.0, 1.0)
+	for wash in _terrain_washes:
+		if wash == null:
+			continue
+		wash.set_shader_parameter(&"wash", _terrain_wash_amount)
+
+
+func _warn_terrain_wash_once(message: String) -> void:
+	if _terrain_wash_warned:
+		return
+	_terrain_wash_warned = true
+	push_warning(message)
+	_append_setup_log(message)
+
+
+func _append_setup_log(message: String) -> void:
+	var file := FileAccess.open("res://temp/game.log", FileAccess.READ_WRITE)
+	if file == null:
+		file = FileAccess.open("res://temp/game.log", FileAccess.WRITE)
+	else:
+		file.seek_end()
+	if file == null:
+		return
+	file.store_line(message)
+	file.close()
 
 
 func _player_node() -> Node:

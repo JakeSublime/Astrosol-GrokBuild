@@ -10,13 +10,21 @@ Voxel faces get mipmaps.
 ### Dust fog
 Dust fog in the air, faint, stronger with distance.
 
-### Screenshots
-F12 takes a screenshot in game.
-
 ## Render distance
 
 ### Farther view
 Raise how far the surface is drawn.
+
+## Sky and ice
+
+### Sun angle
+Adjust the sun's angle so craters keep shaded ground. The gas giant's angle may need the same pass so an eclipse can still happen.
+
+### Ice in shade
+Ice spawns only in those shaded crater floors.
+
+### Crater size
+Only craters at or above a set size can hold ice. A smaller crater does not shade enough to keep ice frozen.
 
 ## Code passes
 
@@ -79,3 +87,8 @@ A settings file that lets the player change some of those values comes after thi
 
 ### All stats
 The F1 menu gets an All row. Pause all freezes every stat at once. Refill all fills every stat. Empty all empties every stat. The per-stat buttons stay.
+
+## Spawn
+
+### Ground snap
+If spawn leaves the player high above the ground, place them on the ground before controls unlock, so they do not fall.

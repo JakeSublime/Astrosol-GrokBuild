@@ -30,8 +30,9 @@ const SUN_SURFACE_PATH := "res://assets/art/skybox/sun/sun_surface.png"
 const SUN_CORONA_PATH := "res://assets/art/skybox/sun/sun_corona.png"
 const GIANT_TEXTURE_PATH := "res://assets/art/skybox/gas giant/gas_giant_2.png"
 ## Sun surface keeps a hard cut so black corners do not paint a square.
+## Depth-tested so terrain in front of the card hides the disc.
 const _SUN_SURFACE_SHADER_CODE := """shader_type spatial;
-render_mode unshaded, shadows_disabled, cull_disabled;
+render_mode unshaded, shadows_disabled, cull_disabled, depth_draw_opaque, depth_test_default;
 
 uniform sampler2D albedo_tex : source_color, filter_linear, repeat_disable;
 const float BLACK_CUTOFF = 8.0 / 255.0;
@@ -46,8 +47,10 @@ void fragment() {
 """
 ## Corona is a straight-alpha sample of sun_corona.png. RGB is color, A is coverage.
 ## Outer fringe near radius 470 of 512 is faded to zero before the card edge.
+## Depth-tested so terrain hides the corona. Default depth write keeps the ring
+## from covering the nearer sun surface, because transparent pixels do not stamp depth.
 const _SUN_CORONA_SHADER_CODE := """shader_type spatial;
-render_mode unshaded, shadows_disabled, cull_disabled, blend_mix, depth_draw_never;
+render_mode unshaded, shadows_disabled, cull_disabled, blend_mix, depth_draw_opaque, depth_test_default;
 
 uniform sampler2D albedo_tex : source_color, filter_linear, repeat_disable;
 
@@ -88,6 +91,19 @@ var _elapsed: float = 0.0
 var _clock_cycle: float = 2400.0
 var _sun_dir: Vector3 = Vector3.RIGHT
 var _giant_offset: Vector3 = Vector3.UP
+## Camera-to-drawn-disc aim the lamp last used. Exposure and glare follow this, not the orbital ray.
+var _sun_lamp_dir: Vector3 = Vector3.RIGHT
+var _giant_lamp_dir: Vector3 = Vector3.UP
+## Last lamp fraction, including eclipse cover on the sun. 0 is dark, 1 is full.
+var _sun_lamp_fraction := 0.0
+var _giant_lamp_fraction := 0.0
+## Surface elevation the lamp last used. Dust timing reads this, not the orbital ray.
+var _sun_surface_elev := NAN
+var _giant_surface_elev := NAN
+var _sun_surface_elev_prev := NAN
+var _giant_surface_elev_prev := NAN
+## Clock step of the sky update now running. Dust rise and clear use this.
+var _dust_clock_delta := 0.0
 var _was_day: bool = false
 var _sun: DirectionalLight3D
 var _sun_surface: MeshInstance3D
@@ -96,6 +112,17 @@ var _giant_light: DirectionalLight3D
 var _giant: MeshInstance3D
 var _world_env: WorldEnvironment
 var _star_material: ShaderMaterial
+var _sun_glare: CanvasLayer
+var _terrain_bloom: Node
+## Last daylight wash written on the terrain. -1 forces the first write.
+var _daylight_wash := -1.0
+## One warning when the glare overlay cannot be built or driven.
+var _sun_glare_warned := false
+## One warning when the terrain bloom overlay cannot be built or driven.
+var _terrain_bloom_warned := false
+## One warning when daylight wash cannot write the terrain.
+var _daylight_wash_warned := false
+var _terrain_setup: Node
 ## One Shader per card kind, built once when that card's material is first made.
 var _sky_card_shaders := {}
 ## One warning when a card asks for a mode this rig does not know.
@@ -109,6 +136,9 @@ static var _bad_sun_span_warned := false
 static var _bad_giant_span_warned := false
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
+const _DustFog := preload("res://scripts/world/dust_fog.gd")
+const _SunGlare := preload("res://scripts/ui/sun_glare.gd")
+const _TerrainBloom := preload("res://scripts/ui/terrain_bloom.gd")
 var _player: Node3D
 var _terrain: Node3D
 var _generator: RefCounted
@@ -117,6 +147,7 @@ var _sim_has_shelter := false
 var _surface_cell := Vector2i(2147483647, 0)
 var _surface_y := 0
 var _have_surface := false
+var _dust_fog: Node
 
 func _ready() -> void:
 	add_to_group(&"sky_rig")
@@ -124,9 +155,15 @@ func _ready() -> void:
 	_build_sun()
 	_build_gas_giant()
 	_build_stars()
+	_build_dust_fog()
+	_build_sun_glare()
+	_build_terrain_bloom()
 	_elapsed = 0.0
 	_apply_bodies()
 	_update_ambient_from_shelter()
+	_dust_clock_delta = 0.0
+	_update_dust_fog()
+	_update_daylight_wash_and_glare()
 	_was_day = is_day()
 
 func _process(delta: float) -> void:
@@ -149,6 +186,9 @@ func _tick_sky(delta: float) -> void:
 		_elapsed = fposmod(_elapsed + step, _clock_cycle)
 	_apply_bodies()
 	_update_ambient_from_shelter()
+	_dust_clock_delta = step
+	_update_dust_fog()
+	_update_daylight_wash_and_glare()
 	if step <= 0.0:
 		return
 	var day_now := is_day()
@@ -170,6 +210,30 @@ func sun_elevation_degrees() -> float:
 func gas_giant_elevation_degrees() -> float:
 	return _elevation_degrees(_giant_offset)
 
+## Surface elevation the sun lamp last used. NAN when that point cannot be read.
+func sun_surface_elevation_degrees() -> float:
+	return _sun_surface_elev
+
+## Surface elevation the giant lamp last used. NAN when that point cannot be read.
+func giant_surface_elevation_degrees() -> float:
+	return _giant_surface_elev
+
+## True when the sun surface elevation rose since the previous sky update.
+func sun_is_rising() -> bool:
+	if is_nan(_sun_surface_elev) or is_nan(_sun_surface_elev_prev):
+		return false
+	return _sun_surface_elev > _sun_surface_elev_prev + 0.0001
+
+## True when the giant surface elevation rose since the previous sky update.
+func giant_is_rising() -> bool:
+	if is_nan(_giant_surface_elev) or is_nan(_giant_surface_elev_prev):
+		return false
+	return _giant_surface_elev > _giant_surface_elev_prev + 0.0001
+
+## Sky clock seconds. Dust rise prefers this clock over hardcoded span seconds.
+func sky_elapsed() -> float:
+	return _elapsed
+
 func sun_direction() -> Vector3:
 	return _sun_dir
 
@@ -177,6 +241,33 @@ func gas_giant_direction() -> Vector3:
 	if _giant_offset.length_squared() < 0.000001:
 		return Vector3.UP
 	return _giant_offset.normalized()
+
+## Camera-to-drawn-sun ray the sun lamp aims along. Orbital ray if that aim is missing.
+func sun_lamp_direction() -> Vector3:
+	if _sun_lamp_dir.length_squared() < 0.000001:
+		return _sun_dir
+	return _sun_lamp_dir
+
+## Camera-to-drawn-giant ray the giant lamp aims along.
+func giant_lamp_direction() -> Vector3:
+	if _giant_lamp_dir.length_squared() < 0.000001:
+		return gas_giant_direction()
+	return _giant_lamp_dir
+
+## Horizon span times eclipse cover. Same fraction the sun lamp energy uses.
+func sun_lamp_fraction() -> float:
+	return _sun_lamp_fraction
+
+## Horizon span the giant lamp energy uses. The giant has no eclipse cover.
+func giant_lamp_fraction() -> float:
+	return _giant_lamp_fraction
+
+## Surface height the lamp elevation already caches under the player. No new sample.
+func cached_surface_height() -> float:
+	return float(_surface_y)
+
+func has_cached_surface() -> bool:
+	return _have_surface
 
 func is_day() -> bool:
 	return sun_elevation_degrees() > 0.0
@@ -293,7 +384,40 @@ func _build_stars() -> void:
 	add_child(world_env)
 	_world_env = world_env
 
+
+func _build_dust_fog() -> void:
+	var fog := _DustFog.new()
+	fog.name = "DustFog"
+	add_child(fog)
+	_dust_fog = fog
+	fog.build(_world_env)
+
+
+func _build_sun_glare() -> void:
+	if _sun_glare != null:
+		return
+	var glare := CanvasLayer.new()
+	glare.set_script(_SunGlare)
+	add_child(glare)
+	_sun_glare = glare
+	if not _sun_glare.has_method(&"apply_sun_glare"):
+		_warn_sun_glare_once("Sky sun glare overlay is missing apply_sun_glare.")
+
+
+func _build_terrain_bloom() -> void:
+	if _terrain_bloom != null:
+		return
+	var bloom := Node.new()
+	bloom.set_script(_TerrainBloom)
+	add_child(bloom)
+	_terrain_bloom = bloom
+	if not _terrain_bloom.has_method(&"apply_terrain_bloom"):
+		_warn_terrain_bloom_once("Sky terrain bloom overlay is missing apply_terrain_bloom.")
+
+
 func _apply_bodies() -> void:
+	_sun_surface_elev_prev = _sun_surface_elev
+	_giant_surface_elev_prev = _giant_surface_elev
 	var day_length := maxf(Balance.day_length, 0.001)
 	var sun_angle := deg_to_rad(Balance.sun_start_elevation) + TAU * (_elapsed / day_length)
 	# Eastern horizon is +X. The path leans toward +Z, so noon is SUN_TILT_DEG off straight up.
@@ -317,22 +441,48 @@ func _apply_bodies() -> void:
 	_drive_visible_light(_giant_light, _giant.global_position, giant_dir, Balance.giant_light_energy, camera, &"giant", 1.0)
 
 func _drive_visible_light(light: DirectionalLight3D, disc_global: Vector3, orbital_dir: Vector3, full_energy: float, camera: Camera3D, lamp_name: StringName, cover_factor: float) -> void:
-	# The disc stays on the live orbital ray. Lamp energy uses that ray's elevation.
-	# Exposure, heat, and radiation keep using orbital elevation, not this lamp fraction.
+	# The disc stays on the live orbital ray. Lamp energy uses that drawn disc's surface elevation.
+	# Aim is the camera-to-disc ray. Fog, glare, heat, and radiation read that same aim and this lamp fraction.
 	# The sun cover factor is how much of the sun disc is still outside the giant.
 	var aim := orbital_dir
 	if camera != null:
 		aim = disc_global - camera.global_position
 	var elev := _surface_elevation_degrees(disc_global)
+	_store_surface_elevation(lamp_name, elev)
 	var fraction := 0.0
 	if not is_nan(elev):
 		fraction = _lamp_fraction(elev, lamp_name)
 	fraction *= cover_factor
+	_store_lamp_aim(lamp_name, aim, orbital_dir, fraction)
 	# Energy is the configured value times the elevation fraction and the cover factor.
 	_drive_light(light, aim, full_energy, fraction)
 	var energy := light.light_energy
 	light.visible = energy > 0.0
 	light.shadow_enabled = energy > 0.0
+
+
+## Keep the aim and fraction the lamp just used, so fog, glare, heat, and radiation can read the same light.
+func _store_lamp_aim(lamp_name: StringName, aim: Vector3, orbital_dir: Vector3, fraction: float) -> void:
+	var stored := aim
+	if stored.length_squared() < 0.000001:
+		stored = orbital_dir
+	if stored.length_squared() < 0.000001:
+		stored = Vector3.RIGHT if lamp_name == &"sun" else Vector3.UP
+	else:
+		stored = stored.normalized()
+	if lamp_name == &"sun":
+		_sun_lamp_dir = stored
+		_sun_lamp_fraction = clampf(fraction, 0.0, 1.0)
+	elif lamp_name == &"giant":
+		_giant_lamp_dir = stored
+		_giant_lamp_fraction = clampf(fraction, 0.0, 1.0)
+
+
+func _store_surface_elevation(lamp_name: StringName, elev: float) -> void:
+	if lamp_name == &"sun":
+		_sun_surface_elev = elev
+	elif lamp_name == &"giant":
+		_giant_surface_elev = elev
 
 
 ## Degrees above the horizontal plane through the terrain surface under the player.
@@ -607,6 +757,7 @@ func _terrain_node() -> Node3D:
 	_terrain = null
 	_generator = null
 	_have_surface = false
+	_terrain_setup = null
 	var tree := get_tree()
 	if tree == null:
 		return null
@@ -657,6 +808,140 @@ func _update_ambient_from_shelter() -> void:
 	var energy := lerpf(Balance.ambient_energy, Balance.ambient_cave_energy, shelter)
 	if not is_equal_approx(_world_env.environment.ambient_light_energy, energy):
 		_world_env.environment.ambient_light_energy = energy
+
+
+## Dust amount rides the sky update. Target is sky radiation from the lamp
+## fractions, including eclipse cover. The player's body rads are not used.
+func _update_dust_fog() -> void:
+	if _dust_fog == null or not _dust_fog.has_method(&"update_fog"):
+		return
+	var camera := get_viewport().get_camera_3d()
+	_dust_fog.call(
+		&"update_fog",
+		_sun_lamp_fraction,
+		_giant_lamp_fraction,
+		sun_lamp_direction(),
+		giant_lamp_direction(),
+		_dust_clock_delta,
+		camera
+	)
+
+
+## Daylight wash and look-at-sun glare. Same sky update as the lamps. No world walk.
+## Wash follows the sun lamp fraction and fades with shelter so a cave stays dark.
+## The wash is written on the terrain. Shared glow and adjustment stay off so the
+## skybox, stars, sun cards, corona, and gas giant keep their own color.
+func _update_daylight_wash_and_glare() -> void:
+	var shelter := 0.0
+	var sim := _environment_sim()
+	if sim != null and _sim_has_shelter:
+		shelter = clampf(float(sim.call(&"shelter_amount")), 0.0, 1.0)
+	_apply_daylight_wash(_sun_lamp_fraction, shelter)
+	var camera := get_viewport().get_camera_3d()
+	var wash := clampf(_sun_lamp_fraction, 0.0, 1.0) * (1.0 - clampf(shelter, 0.0, 1.0))
+	_apply_terrain_bloom(camera, wash)
+	if _sun_glare == null:
+		_warn_sun_glare_once("Sky sun glare overlay was not built.")
+		return
+	if not _sun_glare.has_method(&"apply_sun_glare"):
+		_warn_sun_glare_once("Sky sun glare overlay is missing apply_sun_glare.")
+		return
+	# Aura hide is the overlay's drawn-depth test at the sun. No voxel ray.
+	_sun_glare.call(&"apply_sun_glare", camera, sun_lamp_direction(), _sun_lamp_fraction, shelter)
+
+
+## Faint aura around sunlit faces. Same wash as the terrain. Headless does not build the overlay.
+func _apply_terrain_bloom(camera: Camera3D, wash: float) -> void:
+	if _terrain_bloom == null:
+		_warn_terrain_bloom_once("Sky terrain bloom overlay was not built.")
+		return
+	if not _terrain_bloom.has_method(&"apply_terrain_bloom"):
+		_warn_terrain_bloom_once("Sky terrain bloom overlay is missing apply_terrain_bloom.")
+		return
+	_terrain_bloom.call(&"apply_terrain_bloom", camera, wash)
+
+
+## Harsh daylight while the sun lamp is up: sunlit ground brighter, ice brighter still,
+## shadows still dark. Sun light energy stays Balance.sun_light_energy.
+## The gas giant does not drive this wash. Night and full shelter restore the unwashed ground.
+func _apply_daylight_wash(lamp_fraction: float, shelter: float) -> void:
+	_keep_frame_wash_off()
+	var wash := clampf(lamp_fraction, 0.0, 1.0) * (1.0 - clampf(shelter, 0.0, 1.0))
+	if is_equal_approx(_daylight_wash, wash):
+		return
+	var setup := _terrain_setup_node()
+	if setup == null or not setup.has_method(&"set_terrain_wash"):
+		_warn_daylight_wash_once("Sky daylight wash skipped: TerrainSetup cannot take the ground wash.")
+		return
+	_daylight_wash = wash
+	setup.call(&"set_terrain_wash", wash)
+
+
+## Glow and adjustment wash the whole frame, including the sky. Keep both off.
+func _keep_frame_wash_off() -> void:
+	if _world_env == null or _world_env.environment == null:
+		return
+	var environment := _world_env.environment
+	if environment.glow_enabled:
+		environment.glow_enabled = false
+	if environment.adjustment_enabled:
+		environment.adjustment_enabled = false
+	environment.adjustment_brightness = 1.0
+	environment.adjustment_contrast = 1.0
+	environment.adjustment_saturation = 1.0
+	environment.glow_intensity = 0.8
+	environment.glow_bloom = 0.0
+	environment.glow_hdr_threshold = 1.0
+	environment.glow_hdr_scale = 2.0
+	environment.glow_strength = 1.0
+
+
+func _terrain_setup_node() -> Node:
+	if is_instance_valid(_terrain_setup):
+		return _terrain_setup
+	_terrain_setup = null
+	var terrain := _terrain_node()
+	if terrain == null:
+		return null
+	_terrain_setup = terrain.get_node_or_null(^"TerrainSetup")
+	return _terrain_setup
+
+
+func _warn_terrain_bloom_once(message: String) -> void:
+	if _terrain_bloom_warned:
+		return
+	_terrain_bloom_warned = true
+	push_warning(message)
+	_append_game_log(message)
+
+
+func _warn_sun_glare_once(message: String) -> void:
+	if _sun_glare_warned:
+		return
+	_sun_glare_warned = true
+	push_warning(message)
+	_append_game_log(message)
+
+
+func _warn_daylight_wash_once(message: String) -> void:
+	if _daylight_wash_warned:
+		return
+	_daylight_wash_warned = true
+	push_warning(message)
+	_append_game_log(message)
+
+
+func _append_game_log(message: String) -> void:
+	var file := FileAccess.open("res://temp/game.log", FileAccess.READ_WRITE)
+	if file == null:
+		file = FileAccess.open("res://temp/game.log", FileAccess.WRITE)
+	else:
+		file.seek_end()
+	if file == null:
+		return
+	file.store_line(message)
+	file.close()
+
 
 func _orient_light(light: DirectionalLight3D, direction_to_body: Vector3) -> void:
 	# DirectionalLight3D emits along -Z. Point +Z at the body so rays travel inward.
