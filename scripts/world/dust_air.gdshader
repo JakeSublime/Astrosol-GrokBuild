@@ -15,23 +15,29 @@ shader_type spatial;
 // clips to the map square in XZ. Dust draw stays 256 m. That jump does not
 // use the camera column.
 // Neighboring map cells still blend across the whole dust view. Each march
-// sample reads the smooth air map once for height, loaded weight, and
-// blurred target gains, and reads the smooth ramp-air map once for previous
-// sun and giant gain. Nearby and far use that same field and that same live
-// mix. The live ramp reads the four neighboring ramp-map cells around the
-// sample, mixes each cell's previous gain toward the blurred target by that
-// cell's group progress, then blends those four mixed gains with the same
-// 2 m bilinear weights. A settled cell still uses the blurred target. A live
-// cell still eases over the grouped clock. Height and loaded weight still
-// come from the one air-map sample. Group ids stay on the discrete ramp map
-// for motes. Previous sun and giant gains come from the smooth ramp-air
-// field so a live ramp does not bring the 2 m cells back. One 2 m integrated
-// slice and one integrated 20 m layer weight run across the whole dust view,
-// including steep looks. Grit is the same two-octave noise across the whole
-// dust view. World lock stays on world-space samples. The march does not
-// split on 2 m planes, sample terrain color or voxels, or run a shadow
-// march. Terrain hits use drawn depth. Empty sky and far hits may march up
-// to 1024 m.
+// step reads the smooth air map at the middle for loaded weight and blurred
+// target gains, reads ground height at both ends of that step, and reads
+// the smooth ramp-air map once at the middle for previous sun and giant
+// gain. Nearby and far use that same field and that same live mix. The live
+// ramp reads the four neighboring ramp-map cells around the middle sample,
+// mixes each cell's previous gain toward the blurred target by that cell's
+// group progress, then blends those four mixed gains with the same 2 m
+// bilinear weights. A settled cell still uses the blurred target. A live
+// cell still eases over the grouped clock. Loaded weight and exposure stay
+// on the middle sample. Group ids stay on the discrete ramp map for motes.
+// Previous sun and giant gains come from the smooth ramp-air field so a
+// live ramp does not bring the 2 m cells back. The outer step stays 2 m
+// across the whole dust view, including steep looks. Ground between the two
+// end heights is a straight slope. An end outside the map or unloaded uses
+// the other end's height, so the step does not invent a cliff. Each step
+// averages the 20 m layer weight, including the 1 m onset, over eight pieces
+// of about 0.25 m, then multiplies that average by the outer step once.
+// That fine slope integral keeps a sunlit crater shadow from drawing
+// diagonal sheets that slide as you walk. Grit is the same two-octave noise
+// across the whole dust view. World lock stays on world-space samples. The
+// march does not split on 2 m planes, sample terrain color or voxels, or
+// run a shadow march. Terrain hits use drawn depth. Empty sky and far hits
+// may march up to 1024 m.
 // INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, SCREEN_UV, and CAMERA_POSITION_WORLD
 // stay in fragment(). Helpers must not name those builtins.
 
@@ -64,8 +70,10 @@ uniform float ramp_group_count = 0.0;
 // Map cell matches the 2 m snapped world map.
 const float CELL_M = 2.0;
 const int RAMP_GROUP_MAX = 16;
-// One integrated slice across the whole dust view, including steep looks.
+// Outer step across the whole dust view, including steep looks.
 const float SLICE_M = 2.0;
+// Fine pieces inside that step. Eight pieces of a 2 m step are 0.25 m.
+const int LAYER_PIECES = 8;
 // Short fade at the surface and at the top of the 20 m layer.
 const float ONSET_FADE_M = 1.0;
 // Height is stored in 0 to 255. Empty cells stay 0.
@@ -168,15 +176,48 @@ float height_layer_weight(float above, float fade, float onset) {
 	return weight;
 }
 
-// Average the 20 m fade across the slice instead of a midpoint sample.
-float integrate_layer_weight(float y0, float y1, float surface, float fade, float onset) {
-	float a0 = y0 - surface;
-	float a1 = y1 - surface;
-	float am = 0.5 * (a0 + a1);
-	float f0 = height_layer_weight(a0, fade, onset);
-	float f1 = height_layer_weight(a1, fade, onset);
-	float fm = height_layer_weight(am, fade, onset);
-	return (f0 + 4.0 * fm + f1) / 6.0;
+// Height at one end of the step. y is 1 when the end has a real ground
+// height. Outside the map or unloaded stays 0 so a zero sample is not a cliff.
+vec2 step_end_height(vec2 world_xz, float extent) {
+	vec2 uv = (world_xz - map_origin) / extent;
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+		return vec2(0.0, 0.0);
+	}
+	vec4 air = texture(air_map, uv);
+	if (air.g <= 0.0001 || air.r <= 0.0) {
+		return vec2(0.0, 0.0);
+	}
+	return vec2(air.r, 1.0);
+}
+
+// Straight slope between the two end heights. A missing end uses the valid
+// end. If neither end is valid, both stay on the middle height.
+vec2 slope_heights(vec2 start_sample, vec2 end_sample, float middle_height) {
+	float h0 = middle_height;
+	float h1 = middle_height;
+	if (start_sample.y > 0.5 && end_sample.y > 0.5) {
+		h0 = start_sample.x;
+		h1 = end_sample.x;
+	} else if (start_sample.y > 0.5) {
+		h0 = start_sample.x;
+		h1 = start_sample.x;
+	} else if (end_sample.y > 0.5) {
+		h0 = end_sample.x;
+		h1 = end_sample.x;
+	}
+	return vec2(h0, h1);
+}
+
+// Average height_layer_weight across eight pieces of this step. The caller
+// multiplies the outer step length once.
+float integrate_slope_layer(float y0, float y1, float h0, float h1, float fade, float onset) {
+	float sum = 0.0;
+	for (int i = 0; i < LAYER_PIECES; i++) {
+		float t = (float(i) + 0.5) / float(LAYER_PIECES);
+		float above = mix(y0, y1, t) - mix(h0, h1, t);
+		sum += height_layer_weight(above, fade, onset);
+	}
+	return sum / float(LAYER_PIECES);
 }
 
 // Two-octave grit across the whole dust view.
@@ -274,8 +315,8 @@ void fragment() {
 		t_exit = map_z.y;
 		if (t_exit > t_enter + 0.001) {
 			// After the empty-air jump, MAX_STEPS covers the in-layer path.
-			// The map square is up to 512 m. Slices stay 2 m across the whole
-			// dust view and integrate the 20 m fade.
+			// The map square is up to 512 m. The outer step stays 2 m. Each
+			// step integrates the sloping 20 m layer in eight fine pieces.
 			const int MAX_STEPS = 448;
 			ivec2 ramp_texels = textureSize(mote_map, 0);
 			float traveled = t_enter;
@@ -312,7 +353,12 @@ void fragment() {
 					if (loaded > 0.0001 && height > 0.0) {
 						float face_exp = face_exposure(mixed);
 						if (face_exp > 0.0001) {
-							float layer = integrate_layer_weight(p0.y, p1.y, height, fade, onset);
+							vec2 ends = slope_heights(
+								step_end_height(p0.xz, extent),
+								step_end_height(p1.xz, extent),
+								height
+							);
+							float layer = integrate_slope_layer(p0.y, p1.y, ends.x, ends.y, fade, onset);
 							float dens = face_exp * layer * loaded;
 							if (dens > 0.0001) {
 								float grit = nearby_grit(p);

@@ -214,6 +214,35 @@ def shell_between(p0, p1, radius, thick, angle_center, angle_span, segs=22, step
     return obj
 
 
+# Palms are built facing backward. Turn each glove around the forearm
+# axis at the wrist so the palm faces the thigh and the thumb points forward.
+WRIST_TURN = math.radians(75.0)
+
+
+def turn_hand(parts, wrist, elbow):
+    pivot = mathutils.Vector(wrist)
+    axis = pivot - mathutils.Vector(elbow)
+    if axis.length < 0.001:
+        raise RuntimeError("suit hand turn missing forearm axis")
+    axis.normalize()
+    # Back of the hand is +Y. It should land on the outside of the thigh.
+    outward = 1.0 if pivot.x > 0.0 else -1.0
+    angle = -WRIST_TURN if pivot.x > 0.0 else WRIST_TURN
+    back = mathutils.Vector((0.0, 1.0, 0.0))
+    spun = mathutils.Matrix.Rotation(angle, 4, axis) @ back
+    if spun.x * outward < 0.0:
+        angle = -angle
+    rot = mathutils.Matrix.Rotation(angle, 4, axis)
+    for obj in parts:
+        world = obj.matrix_world
+        inverse = world.inverted()
+        for vert in obj.data.vertices:
+            co = world @ vert.co
+            vert.co = inverse @ (pivot + rot @ (co - pivot))
+        obj.data.update()
+    say("turned glove at x=%.3f by %.1f deg" % (pivot.x, math.degrees(angle)))
+
+
 def build_body():
     # Dark undersuit is one overlapping body. Armor wraps it and overlaps the next piece.
     keep(SOFT, ball((0.0, 0.01, 0.28), (0.22, 0.145, 0.22), 36, 18))
@@ -254,7 +283,7 @@ def build_body():
         keep(SOFT, limb(shoulder, elbow, 0.074, 0.064, vertices=32))
         keep(SOFT, ball(elbow, (0.068, 0.068, 0.068), 24, 12))
         keep(SOFT, limb(elbow, wrist, 0.060, 0.052, vertices=32))
-        keep(SOFT, ball(wrist, (0.050, 0.054, 0.046), 22, 12))
+        hand_parts = [keep(SOFT, ball(wrist, (0.050, 0.054, 0.046), 22, 12))]
 
         # Pauldron overlaps the chest, the shoulder, and the top of the arm shell.
         keep(HARD, ball((side * 0.295, 0.02, 0.430), (0.128, 0.108, 0.095), 32, 16))
@@ -269,32 +298,33 @@ def build_body():
             (side * 0.330, 0.070, -0.125),
             0.062, 0.014, 0.0, math.radians(165), 18, 4,
         ))
-        keep(METAL, torus(wrist, (wrist[0] - elbow[0], wrist[1] - elbow[1], wrist[2] - elbow[2]), 0.054, 0.009, 24, 10))
+        hand_parts.append(keep(METAL, torus(wrist, (wrist[0] - elbow[0], wrist[1] - elbow[1], wrist[2] - elbow[2]), 0.054, 0.009, 24, 10)))
 
         # Glove overlaps the wrist ring. A short cuff fills the join into the palm.
-        keep(SOFT, ball(wrist, (0.056, 0.058, 0.048), 22, 12))
-        keep(SOFT, limb(
+        hand_parts.append(keep(SOFT, ball(wrist, (0.056, 0.058, 0.048), 22, 12)))
+        hand_parts.append(keep(SOFT, limb(
             (wrist[0], wrist[1] + 0.004, wrist[2] + 0.006),
             (wrist[0], wrist[1] + 0.010, wrist[2] - 0.052),
             0.050, 0.046, vertices=20, bury=0.0,
-        ))
+        )))
         palm = (wrist[0], wrist[1] + 0.010, wrist[2] - 0.032)
-        keep(SOFT, box(palm, (0.092, 0.054, 0.086), 0.016, 3, 1))
-        keep(HARD, box((palm[0], palm[1] + 0.028, palm[2] - 0.004), (0.060, 0.014, 0.036), 0.005, 2, 1))
+        hand_parts.append(keep(SOFT, box(palm, (0.092, 0.054, 0.086), 0.016, 3, 1)))
+        hand_parts.append(keep(HARD, box((palm[0], palm[1] + 0.028, palm[2] - 0.004), (0.060, 0.014, 0.036), 0.005, 2, 1)))
         finger_len = (0.050, 0.062, 0.060, 0.048)
         for xoff, length in zip((-0.032, -0.011, 0.011, 0.032), finger_len):
             knuckle = (palm[0] + xoff, palm[1] + 0.004, palm[2] - 0.034)
             mid = (palm[0] + xoff, palm[1] + 0.012, palm[2] - 0.034 - length * 0.55)
             tip = (palm[0] + xoff, palm[1] + 0.016, palm[2] - 0.034 - length)
-            keep(SOFT, limb(knuckle, mid, 0.015, 0.014, vertices=14, bury=0.014))
-            keep(SOFT, ball(mid, (0.0145, 0.0145, 0.0145), 12, 8))
-            keep(SOFT, limb(mid, tip, 0.014, 0.0115, vertices=14, bury=0.010))
-            keep(SOFT, ball(tip, (0.012, 0.012, 0.013), 12, 8))
-        # Thumb bends backward (-Y), opposite the forward curl it had.
+            hand_parts.append(keep(SOFT, limb(knuckle, mid, 0.015, 0.014, vertices=14, bury=0.014)))
+            hand_parts.append(keep(SOFT, ball(mid, (0.0145, 0.0145, 0.0145), 12, 8)))
+            hand_parts.append(keep(SOFT, limb(mid, tip, 0.014, 0.0115, vertices=14, bury=0.010)))
+            hand_parts.append(keep(SOFT, ball(tip, (0.012, 0.012, 0.013), 12, 8)))
+        # Thumb bends backward (-Y) before the wrist turn brings it forward.
         thumb_base = (palm[0] - side * 0.034, palm[1] - 0.004, palm[2] + 0.008)
         thumb_tip = (palm[0] - side * 0.062, palm[1] - 0.030, palm[2] - 0.034)
-        keep(SOFT, limb(thumb_base, thumb_tip, 0.016, 0.013, vertices=14, bury=0.014))
-        keep(SOFT, ball(thumb_tip, (0.014, 0.014, 0.014), 12, 8))
+        hand_parts.append(keep(SOFT, limb(thumb_base, thumb_tip, 0.016, 0.013, vertices=14, bury=0.014)))
+        hand_parts.append(keep(SOFT, ball(thumb_tip, (0.014, 0.014, 0.014), 12, 8)))
+        turn_hand(hand_parts, wrist, elbow)
 
         keep(SOFT, ball(hip, (0.108, 0.098, 0.10), 28, 14))
         keep(SOFT, limb(hip, knee, 0.100, 0.088, vertices=32))

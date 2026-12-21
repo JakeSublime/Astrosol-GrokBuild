@@ -1,5 +1,9 @@
 ﻿# Astrosol changelog
 
+## Each 2 m air step integrates the sloping dust layer
+
+The air march still steps 2 m at every distance. Each step reads ground height at both ends and treats the ground as a straight slope between them. An end outside the map or unloaded uses the other end's height. The 20 m layer, including the 1 m onset, is averaged over eight pieces of about 0.25 m inside that step, and the outer step length is applied once. Exposure and the live ramp mix stay one sample at the middle of the step. A sunlit crater shadow no longer draws diagonal sheets that slide as you walk. Density, motes, the 4 m air blur, grouped ramps, shadow map, and the 256 m draw stay. Dust stays air, not a coat. The frame stays near 75 FPS.
+
 ## The ice recipe row draws the tank pair at 32
 
 The oxygen and hydrogen pair texture stays 64, with the tanks closer together, for the queue square. The craft row draws that pair at 32, the same height as the other recipe pictures, so Min, Max, and Craft stay with the other rows. Slot icons stay 64. The queue square stays 64. Recipes, craft times, inventory layout, dust, dump art, the suit picture, and the 3D item models stay.

@@ -1,0 +1,163 @@
+"""Airborne float on the suit-and-helmet rig.
+
+A slow loop the body can hold after the jump leaves the ground. The jump,
+the landing, and both jogs stay as they are.
+"""
+import math
+import os
+import shutil
+
+import bpy
+
+DUMP = r"C:\Users\Jacob\Desktop\GitHub Projects\Astrosol (GrokBuild)\assets\art\_dump\suit"
+RAW = os.path.join(DUMP, "raw")
+FIN = os.path.join(DUMP, "finished")
+BLEND = os.path.join(RAW, "suit_rig.blend")
+GLB = os.path.join(FIN, "suit_with_helmet_rig.glb")
+
+FPS = 24
+KEEP = ("jog_forward", "jog_back", "jump", "float")
+
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def rad(degrees):
+    return math.radians(degrees)
+
+
+def clear_pose(arm):
+    for bone in arm.pose.bones:
+        bone.rotation_mode = "XYZ"
+        bone.rotation_euler = (0.0, 0.0, 0.0)
+        bone.location = (0.0, 0.0, 0.0)
+
+
+def key_pose(arm, frame, pose):
+    clear_pose(arm)
+    for name, values in pose.items():
+        bone = arm.pose.bones[name]
+        if "rot" in values:
+            bone.rotation_euler = tuple(rad(v) for v in values["rot"])
+        if "loc" in values:
+            bone.location = values["loc"]
+    for bone in arm.pose.bones:
+        bone.keyframe_insert(data_path="rotation_euler", frame=frame)
+        bone.keyframe_insert(data_path="location", frame=frame)
+
+
+def float_poses():
+    left = {
+        "Hips": {"rot": (-2.0, 0.0, 4.0)},
+        "Chest": {"rot": (-4.0, 0.0, -3.0)},
+        "Head": {"rot": (3.0, 0.0, 1.0)},
+        "Thigh.L": {"rot": (18.0, 0.0, 0.0)},
+        "Shin.L": {"rot": (-48.0, 0.0, 0.0)},
+        "Foot.L": {"rot": (8.0, 0.0, 0.0)},
+        "Thigh.R": {"rot": (6.0, 0.0, 0.0)},
+        "Shin.R": {"rot": (-32.0, 0.0, 0.0)},
+        "Foot.R": {"rot": (4.0, 0.0, 0.0)},
+        "UpperArm.L": {"rot": (6.0, 0.0, 16.0)},
+        "UpperArm.R": {"rot": (-4.0, 0.0, -18.0)},
+        "Forearm.L": {"rot": (18.0, 0.0, 0.0)},
+        "Forearm.R": {"rot": (16.0, 0.0, 0.0)},
+    }
+    right = {
+        "Hips": {"rot": (-2.0, 0.0, -4.0)},
+        "Chest": {"rot": (-4.0, 0.0, 3.0)},
+        "Head": {"rot": (3.0, 0.0, -1.0)},
+        "Thigh.R": {"rot": (18.0, 0.0, 0.0)},
+        "Shin.R": {"rot": (-48.0, 0.0, 0.0)},
+        "Foot.R": {"rot": (8.0, 0.0, 0.0)},
+        "Thigh.L": {"rot": (6.0, 0.0, 0.0)},
+        "Shin.L": {"rot": (-32.0, 0.0, 0.0)},
+        "Foot.L": {"rot": (4.0, 0.0, 0.0)},
+        "UpperArm.R": {"rot": (6.0, 0.0, -16.0)},
+        "UpperArm.L": {"rot": (-4.0, 0.0, 18.0)},
+        "Forearm.R": {"rot": (18.0, 0.0, 0.0)},
+        "Forearm.L": {"rot": (16.0, 0.0, 0.0)},
+    }
+    return ((1, left), (12, right), (24, left))
+
+
+def save_blend(path):
+    if os.path.exists(path):
+        old = path + ".old"
+        if os.path.exists(old):
+            os.remove(old)
+        os.replace(path, old)
+    bpy.context.preferences.filepaths.save_version = 0
+    bpy.ops.wm.save_as_mainfile(filepath=path)
+    say("saved %s" % path)
+
+
+def export_glb(path, arm):
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in bpy.data.objects:
+        if obj.type == "MESH":
+            obj.hide_set(False)
+            obj.select_set(True)
+    arm.select_set(True)
+    bpy.data.objects["CameraSocket"].select_set(True)
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.export_scene.gltf(
+        filepath=path,
+        export_format="GLB",
+        use_selection=True,
+        export_apply=False,
+        export_yup=True,
+        export_animations=True,
+        export_animation_mode="ACTIONS",
+        export_skins=True,
+        export_morph=False,
+        export_extras=True,
+        export_materials="EXPORT",
+        export_texcoords=True,
+        export_normals=True,
+        export_cameras=False,
+        export_lights=False,
+        export_frame_range=False,
+    )
+    say("exported %s" % path)
+
+
+def main():
+    if not os.path.isfile(BLEND):
+        raise RuntimeError("float missing rig %s" % BLEND)
+    bpy.ops.wm.open_mainfile(filepath=BLEND)
+    arm = bpy.data.objects.get("SuitRig")
+    for needed in ("jog_forward", "jog_back", "jump"):
+        if bpy.data.actions.get(needed) is None:
+            raise RuntimeError("float needs the existing %s action" % needed)
+
+    scene = bpy.context.scene
+    scene.render.fps = FPS
+    scene.frame_start = 1
+    scene.frame_end = 23
+
+    old = bpy.data.actions.get("float")
+    if old is not None:
+        bpy.data.actions.remove(old)
+    action = bpy.data.actions.new("float")
+    action.use_fake_user = True
+    arm.animation_data_create()
+    arm.animation_data.action = action
+    for frame, pose in float_poses():
+        key_pose(arm, frame, pose)
+        say("keyed float frame %d" % frame)
+
+    for name in KEEP:
+        kept = bpy.data.actions.get(name)
+        if kept is None:
+            raise RuntimeError("float lost %s" % name)
+        kept.use_fake_user = True
+
+    save_blend(BLEND)
+    export_glb(GLB, arm)
+    shutil.copy2(GLB, os.path.join(RAW, "suit_with_helmet_rig.glb"))
+    say("float done actions %s" % ",".join(sorted(a.name for a in bpy.data.actions)))
+
+
+if __name__ == "__main__":
+    main()
