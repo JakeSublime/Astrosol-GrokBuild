@@ -10,7 +10,7 @@ extends CanvasLayer
 ## look-at-sun depth shader, and looking toward the sun blacked the view. Keep
 ## that return out. The skip of the 30 rim samples uses if/else.
 
-const _LOG_PATH := "res://temp/game.log"
+const _GameLog := preload("res://scripts/debug/game_log.gd")
 ## Drawn disc sits this far along the look ray, matching the sky cards.
 const _SUN_DRAW_DISTANCE := 2500.0
 ## Same drawn disc radius as sky_rig SUN_DISC_RADIUS. Glow uses the disc, not the corona.
@@ -387,12 +387,4 @@ func _warn_once(message: String, build_failure: bool) -> void:
 			return
 		_build_warned = true
 	push_warning(message)
-	var file := FileAccess.open(_LOG_PATH, FileAccess.READ_WRITE)
-	if file == null:
-		file = FileAccess.open(_LOG_PATH, FileAccess.WRITE)
-	else:
-		file.seek_end()
-	if file == null:
-		return
-	file.store_line(message)
-	file.close()
+	_GameLog.append_line(message)

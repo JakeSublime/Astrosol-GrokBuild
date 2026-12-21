@@ -1,5 +1,21 @@
 ﻿# Astrosol changelog
 
+## HUD meter warn tint still follows the raw value
+
+A skipped meter write left the warn tint on the previous snapshot when the shown integer stayed the same. Dose at 39.6 shows 40 without a warn, and dose at 40.1 still shows 40 and now tints. Health at 15.4 and 15.0 do the same. Bar value and readout text still skip when the shown integer did not change. Inventory, crafting, dust, streaming, and the other current features stay.
+
+## Inventory cells reuse one scene and leftover script APIs are gone
+
+Backpack, equipment, and craft-queue squares instance `inv_cell.tscn`. Inventory change paints those cells and does not rebuild the grid while they exist. Suit recipes are cached. Hover plus a number still assigns the hotbar shortcut. Session log lines go through one helper that opens `temp/game.log` with READ_WRITE and seek_end, or WRITE when the file is missing. Unused `bind_hotbar`, `Recipes.all`, and `MaterialDB.all_solid_ids` are gone. Grox reads uraninite and crystal from MaterialDB. Inventory, crafting, dust, streaming, and the other current features stay.
+
+## Frame ticks skip unchanged writes and drop the HUD load overlay
+
+Air and mote uniforms, overlay placement, the mote box, particle flags, fog fields, star lock, viewer distance, and HUD meters now skip when the value did not change. The HUD Loading world overlay is gone. LoadingBar stays the blank screen, bar, and visible mouse until the gate opens. The player asks is_area_meshed once per 32 m block each frame, and an unmeshed block still stops the move. Dust, motes, glare, bloom, wash, the helmet lamp, spawn 16 m, growth 4 voxels, 256 m view, mesh 32 m, inventory, and crafting stay.
+
+## Terrain generation drops unused helpers and bakes ore curves
+
+Unused surface helpers and unused cache restore APIs are gone. peek_type_bytes still returns a copied snapshot, and callers stay read-only. Ore curves are baked once into a depth table. 8-bit bedrock fills in one pass. Claim ranking keeps the same score order in one pass. Cave gather still looks past the block edge, and ore pockets still continue across chunk walls. Terrain, ores, caves, craters, ice ring, streaming, dust, and the other current features stay.
+
 ## Look-at-sun depth shader compiles without a fragment return
 
 Looking toward the sun blacked the view again. Godot 4.8 rejected return in the look-at-sun depth shader fragment(), so the shader failed to compile. The shader keeps the 30-point skip with if/else and does not return from fragment(). Notes left in the glare script and GAME_RULES so a later pass does not put that return back.

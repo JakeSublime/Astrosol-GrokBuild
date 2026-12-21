@@ -8,6 +8,7 @@ extends Node
 ## A thin unshaded outline sits on the aimed face only, a few pixels proud of that face.
 
 const DevFlagsScript := preload("res://scripts/dev/dev_flags.gd")
+const _GameLog := preload("res://scripts/debug/game_log.gd")
 
 const REACH: float = 6.0
 const AIR_ID: int = 0
@@ -26,7 +27,6 @@ const _COLOR_BODY := Color(0.22, 0.24, 0.27, 1)
 const _COLOR_PLASMA := Color(0.4, 0.86, 1.0, 1)
 const _CONVERTER_SCENE := "res://assets/art/equipment/matter converter/matter_converter.glb"
 const _CONVERTER_LENGTH := 0.12
-const _LOG_PATH := "res://temp/game.log"
 
 var _place_wait: float = 0.0
 var _instant_mine_wait: float = 0.0
@@ -762,15 +762,7 @@ func _warn_converter_model(reason: String) -> void:
 	_converter_model_warned = true
 	var message := "MatterConverter model load: failed to load %s because %s. Keeping the box prop." % [_CONVERTER_SCENE, reason]
 	push_warning(message)
-	var file := FileAccess.open(_LOG_PATH, FileAccess.READ_WRITE)
-	if file == null:
-		file = FileAccess.open(_LOG_PATH, FileAccess.WRITE)
-	else:
-		file.seek_end()
-	if file == null:
-		return
-	file.store_line(message)
-	file.close()
+	_GameLog.append_line(message)
 
 
 func _collect_mesh_bounds(model: Node3D, include_root: bool) -> Dictionary:

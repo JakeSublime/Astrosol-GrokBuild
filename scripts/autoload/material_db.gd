@@ -394,13 +394,3 @@ func blurb(id: int) -> String:
 func model_count() -> int:
 	# Terrain models stop at bedrock. Later ids are carried items, not voxels.
 	return ID_BEDROCK + 1
-
-
-func all_solid_ids() -> Array:
-	var ids: Array = []
-	for key in _DEFS:
-		var id := int(key)
-		if id != ID_AIR:
-			ids.append(id)
-	ids.sort()
-	return ids

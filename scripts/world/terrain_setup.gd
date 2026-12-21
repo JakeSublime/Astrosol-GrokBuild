@@ -67,6 +67,7 @@ static var _face_load_warned: Dictionary = {}
 
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
+const _GameLog := preload("res://scripts/debug/game_log.gd")
 const _LightShell := preload("res://scripts/world/light_shell.gd")
 const _SessionCache := preload("res://scripts/world/session_cache.gd")
 const _LoadingBar := preload("res://scripts/ui/loading_bar.gd")
@@ -273,8 +274,15 @@ func _apply_viewer(shelter: float, allow_growth: bool) -> void:
 			_surface_view = mini(_surface_view + _VIEW_GROW_VOXELS, _full_view)
 		distance = mini(_surface_view, maxi(_full_view, 1))
 	distance = maxi(distance, 1)
-	_viewer.view_distance = distance
-	_viewer.view_distance_vertical_ratio = _viewer_vertical_m(shelter) / float(distance)
+	var ratio := _viewer_vertical_m(shelter) / float(distance)
+	# The engine treats a write as a view change. Skip both when this frame's
+	# distance and vertical ratio already match the viewer.
+	if int(_viewer.view_distance) == distance and is_equal_approx(float(_viewer.view_distance_vertical_ratio), ratio):
+		return
+	if int(_viewer.view_distance) != distance:
+		_viewer.view_distance = distance
+	if not is_equal_approx(float(_viewer.view_distance_vertical_ratio), ratio):
+		_viewer.view_distance_vertical_ratio = ratio
 
 
 ## True on the frame the gate opens. A few remembered blocks are probed, not the whole square.
@@ -710,15 +718,7 @@ func _warn_terrain_wash_once(message: String) -> void:
 
 
 func _append_setup_log(message: String) -> void:
-	var file := FileAccess.open("res://temp/game.log", FileAccess.READ_WRITE)
-	if file == null:
-		file = FileAccess.open("res://temp/game.log", FileAccess.WRITE)
-	else:
-		file.seek_end()
-	if file == null:
-		return
-	file.store_line(message)
-	file.close()
+	_GameLog.append_line(message)
 
 
 func _player_node() -> Node:

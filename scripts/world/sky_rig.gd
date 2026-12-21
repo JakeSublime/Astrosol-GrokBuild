@@ -112,6 +112,8 @@ var _giant_light: DirectionalLight3D
 var _giant: MeshInstance3D
 var _world_env: WorldEnvironment
 var _star_material: ShaderMaterial
+## Day angle last written to star_lock. NAN forces the first write.
+var _star_lock_angle := NAN
 var _sun_glare: CanvasLayer
 var _terrain_bloom: Node
 ## Last daylight wash written on the terrain. -1 forces the first write.
@@ -136,6 +138,7 @@ static var _bad_sun_span_warned := false
 static var _bad_giant_span_warned := false
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
+const _GameLog := preload("res://scripts/debug/game_log.gd")
 const _DustFog := preload("res://scripts/world/dust_fog.gd")
 const _SunGlare := preload("res://scripts/ui/sun_glare.gd")
 const _TerrainBloom := preload("res://scripts/ui/terrain_bloom.gd")
@@ -434,8 +437,10 @@ func _apply_bodies(camera: Camera3D) -> void:
 	var sun_sin := sin(sun_angle)
 	_sun_dir = Vector3(cos(sun_angle), sun_sin * cos(sun_tilt), sun_sin * sin(sun_tilt)).normalized()
 	# Same day angle as the sun direction. One uniform, not a walk of the world.
-	if _star_material != null:
+	# Skip the write when that angle did not change.
+	if _star_material != null and (is_nan(_star_lock_angle) or not is_equal_approx(_star_lock_angle, sun_angle)):
 		_star_material.set_shader_parameter(&"star_lock", _star_lock_basis(sun_angle, sun_tilt))
+		_star_lock_angle = sun_angle
 	_giant_offset = _gas_giant_offset(_elapsed)
 
 	var giant_dir := gas_giant_direction()
@@ -626,15 +631,7 @@ func _warn_sky_card_mode(mode: StringName) -> void:
 	_card_mode_warned = true
 	var message := "Sky card shader mode %s is not SunSurface, SunCorona, or GasGiant. Using the sun surface cut." % mode
 	push_warning(message)
-	var file := FileAccess.open("res://temp/game.log", FileAccess.READ_WRITE)
-	if file == null:
-		file = FileAccess.open("res://temp/game.log", FileAccess.WRITE)
-	else:
-		file.seek_end()
-	if file == null:
-		return
-	file.store_line(message)
-	file.close()
+	_GameLog.append_line(message)
 
 
 func _load_sky_texture(path: String, label: String) -> Texture2D:
@@ -725,15 +722,7 @@ func _warn_sun_seat_once(message: String) -> void:
 		return
 	_sun_seat_warned = true
 	push_warning(message)
-	var file := FileAccess.open("res://temp/game.log", FileAccess.READ_WRITE)
-	if file == null:
-		file = FileAccess.open("res://temp/game.log", FileAccess.WRITE)
-	else:
-		file.seek_end()
-	if file == null:
-		return
-	file.store_line(message)
-	file.close()
+	_GameLog.append_line(message)
 
 
 func _balance_float(key: StringName, fallback: float) -> float:
@@ -947,15 +936,7 @@ func _warn_daylight_wash_once(message: String) -> void:
 
 
 func _append_game_log(message: String) -> void:
-	var file := FileAccess.open("res://temp/game.log", FileAccess.READ_WRITE)
-	if file == null:
-		file = FileAccess.open("res://temp/game.log", FileAccess.WRITE)
-	else:
-		file.seek_end()
-	if file == null:
-		return
-	file.store_line(message)
-	file.close()
+	_GameLog.append_line(message)
 
 
 func _orient_light(light: DirectionalLight3D, direction_to_body: Vector3) -> void:

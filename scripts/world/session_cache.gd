@@ -8,15 +8,15 @@ extends RefCounted
 ## Desktop debug and release libraries are in addons/godot-sqlite/bin/.
 ##
 ## _mutex guards the in-memory chunk map, the pending list, and _db.
-## Voxel workers call try_restore, peek_type_bytes, and store_type_bytes. Those only
+## Voxel workers call peek_type_bytes and store_type_bytes. Those only
 ## copy bytes under the mutex. They do not call SQLite.
 ##
 ## flush_pending runs on the main thread and holds _mutex for the whole write.
-## A worker therefore cannot be inside try_restore or store_type_channel while
+## A worker therefore cannot be inside peek_type_bytes or store_type_bytes while
 ## query_with_bindings runs. That is the only SQL path during play. There is no
 ## SELECT. The map is not loaded from SQL: open_session deletes the file and
 ## starts empty. Flush writes a copy. The dictionary keeps every chunk for the
-## rest of the run so a later try_restore still skips noise.
+## rest of the run so a later peek still skips noise.
 ##
 ## Schema version 1:
 ## schema_meta(version INTEGER)
@@ -69,53 +69,6 @@ func open_session(world_seed: int) -> bool:
 	return opened
 
 
-## True when this run's type channel was copied into the buffer. Caller skips noise.
-## Missing keys return false. This does not query SQLite.
-func try_restore(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> bool:
-	var key := _chunk_key(origin_in_voxels, lod)
-	_mutex.lock()
-	var found := _chunks.has(key)
-	var bytes := PackedByteArray()
-	if found:
-		bytes = (_chunks[key] as PackedByteArray).duplicate()
-	_mutex.unlock()
-	if not found:
-		return false
-	return _apply_type_channel(out_buffer, bytes)
-
-
-## Same as try_restore, but returns false immediately when a fill already holds the lock.
-## The surface sample uses this so it does not wait on _generate_block.
-func try_restore_nowait(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) -> bool:
-	var key := _chunk_key(origin_in_voxels, lod)
-	if not _mutex.try_lock():
-		return false
-	var found := _chunks.has(key)
-	var bytes := PackedByteArray()
-	if found:
-		bytes = (_chunks[key] as PackedByteArray).duplicate()
-	_mutex.unlock()
-	if not found:
-		return false
-	return _apply_type_channel(out_buffer, bytes)
-
-
-## Copies the type channel into the memory map and queues the key for a later flush.
-## Does not call SQLite.
-func store_type_channel(origin_in_voxels: Vector3i, lod: int, out_buffer: VoxelBuffer) -> void:
-	var bytes := out_buffer.get_channel_as_byte_array(VoxelBuffer.CHANNEL_TYPE)
-	if _depth_for_byte_count(_voxel_count(out_buffer), bytes.size()) < 0:
-		return
-	var stored := bytes.duplicate()
-	var key := _chunk_key(origin_in_voxels, lod)
-	_mutex.lock()
-	_chunks[key] = stored
-	if not _pending_set.has(key):
-		_pending_set[key] = true
-		_pending_order.append(key)
-	_mutex.unlock()
-
-
 ## Stores type-channel bytes the generator already built. Does not read a buffer.
 func store_type_bytes(origin_in_voxels: Vector3i, lod: int, bytes: PackedByteArray) -> void:
 	if bytes.is_empty():
@@ -131,6 +84,9 @@ func store_type_bytes(origin_in_voxels: Vector3i, lod: int, bytes: PackedByteArr
 
 
 ## A copy of stored bytes, or empty when this run has not filled that block.
+## The returned bytes are a snapshot. Callers may read them. They must not write
+## them. The only write path stays store_type_bytes. A later pass must not drop
+## this copy to save a duplicate.
 func peek_type_bytes(origin_in_voxels: Vector3i, lod: int) -> PackedByteArray:
 	var key := _chunk_key(origin_in_voxels, lod)
 	_mutex.lock()
@@ -289,42 +245,6 @@ func _exec(sql: String, bindings: Array = []) -> bool:
 	_broken = true
 	push_error("Session cache SQL failed: %s" % str(_db.get(&"error_message")))
 	return false
-
-
-func _apply_type_channel(buffer: VoxelBuffer, bytes: PackedByteArray) -> bool:
-	var count := _voxel_count(buffer)
-	var depth := _depth_for_byte_count(count, bytes.size())
-	if depth < 0:
-		return false
-	# The buffer already has a depth. Keep it when the saved bytes match.
-	# Otherwise the saved length picks the depth so the raw copy fits.
-	if buffer.get_channel_depth(VoxelBuffer.CHANNEL_TYPE) != depth:
-		buffer.set_channel_depth(VoxelBuffer.CHANNEL_TYPE, depth)
-	buffer.set_channel_from_byte_array(VoxelBuffer.CHANNEL_TYPE, bytes)
-	return true
-
-
-func _voxel_count(buffer: VoxelBuffer) -> int:
-	var size := buffer.get_size()
-	return size.x * size.y * size.z
-
-
-func _depth_for_byte_count(voxel_count: int, byte_count: int) -> int:
-	if voxel_count <= 0 or byte_count <= 0 or byte_count % voxel_count != 0:
-		return -1
-	return _depth_for_bytes(int(byte_count / voxel_count))
-
-
-func _depth_for_bytes(bpp: int) -> int:
-	if bpp == 1:
-		return VoxelBuffer.DEPTH_8_BIT
-	if bpp == 2:
-		return VoxelBuffer.DEPTH_16_BIT
-	if bpp == 4:
-		return VoxelBuffer.DEPTH_32_BIT
-	if bpp == 8:
-		return VoxelBuffer.DEPTH_64_BIT
-	return -1
 
 
 static func _delete_database_files() -> bool:

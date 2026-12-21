@@ -8,7 +8,7 @@ const SIZE := 64
 const RECIPE_SIZE := 32
 const RATION_FALLBACK := Color(0.64, 0.42, 0.26, 1)
 const _CONVERTER_ICON := "res://assets/art/equipment/matter converter/matter_converter_item.png"
-const _LOG_PATH := "res://temp/game.log"
+const _GameLog := preload("res://scripts/debug/game_log.gd")
 const _TerrainSetup := preload("res://scripts/world/terrain_setup.gd")
 
 static var _cache: Dictionary = {}
@@ -161,15 +161,7 @@ static func _log_converter_icon_failure(reason: String) -> void:
 	_converter_icon_logged = true
 	var message := "ItemIcon converter png: failed to load %s because %s. Falling back to the drawn converter." % [_CONVERTER_ICON, reason]
 	push_warning(message)
-	var file := FileAccess.open(_LOG_PATH, FileAccess.READ_WRITE)
-	if file == null:
-		file = FileAccess.open(_LOG_PATH, FileAccess.WRITE)
-	else:
-		file.seek_end()
-	if file == null:
-		return
-	file.store_line(message)
-	file.close()
+	_GameLog.append_line(message)
 
 
 static func _resized_face(src: Image) -> Image:

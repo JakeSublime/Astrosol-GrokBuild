@@ -1,6 +1,6 @@
 <mxfile host="Electron" agent="Grok">
   <diagram name="Astrosol Design Overview" id="astrosol-overview">
-    <mxGraphModel dx="1580" dy="1240" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1580" pageHeight="2020" math="0" shadow="0">
+    <mxGraphModel dx="1580" dy="1240" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1580" pageHeight="2180" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
@@ -106,7 +106,7 @@
         <mxCell id="feel_dust_suit" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Dust on the suit&lt;/b&gt;&lt;br&gt;A faint coat on the visor, not a bar. It builds while you are exposed, slows as you go deeper, and stops fully underground.&lt;br&gt;No integrity loss under 50% cover. Minor above 50%. Severe above 75%. Extreme above 90%.&lt;br&gt;Suit energy shakes it off. A cleaning-room block does it better." vertex="1">
           <mxGeometry x="1181" y="1428" width="377" height="200" as="geometry" />
         </mxCell>
-        <mxCell id="later_mods" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Mod content&lt;/b&gt;&lt;br&gt;A dropped-in folder can add voxels, items, tools, and crafting recipes.&lt;br&gt;Each piece is its own folder. Generation and crafting read those folders with the built-in content." vertex="1">
+        <mxCell id="later_mods" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Mod content&lt;/b&gt;&lt;br&gt;A dropped-in folder can add voxels, items, tools, and crafting recipes.&lt;br&gt;Voxels, items, and tools and equipment are each a class. A new piece is an instance of that class. Mods use the same classes." vertex="1">
           <mxGeometry x="20" y="1640" width="377" height="160" as="geometry" />
         </mxCell>
         <mxCell id="later_depth" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Deep moon&lt;/b&gt;&lt;br&gt;The column goes to about 2000 blocks. A large part of the game is the deep mine. Specific things wait far down.&lt;br&gt;The surface is split into biomes." vertex="1">
@@ -120,6 +120,15 @@
         </mxCell>
         <mxCell id="later_ores" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Ores&lt;/b&gt;&lt;br&gt;Carbon shows up as graphite.&lt;br&gt;An ore block keeps its layer's look, with the ore showing in that rock. Copper and iron sit in basalt. The layers below do the same.&lt;br&gt;Ores spawn at their own depths and altitudes." vertex="1">
           <mxGeometry x="1181" y="1812" width="377" height="170" as="geometry" />
+        </mxCell>
+        <mxCell id="later_companion" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Companion&lt;/b&gt;&lt;br&gt;Early on, a robot can travel with you.&lt;br&gt;Later, the companion can be an insect." vertex="1">
+          <mxGeometry x="20" y="1994" width="377" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="later_leave" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Leave or stay&lt;/b&gt;&lt;br&gt;Around 1000 to 1200 blocks down you can build what you need to leave. Leaving ends the game.&lt;br&gt;You can stay and go deeper to learn what anomaly caused the crash. Each choice has its own cost." vertex="1">
+          <mxGeometry x="407" y="1994" width="377" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="later_tick" parent="1" style="rounded=1;whiteSpace=wrap;html=1;overflow=hidden;align=left;verticalAlign=top;spacingLeft=8;spacingRight=8;spacingTop=6;fontFamily=Segoe UI;fontSize=11;fontColor=#1F2933;fillColor=#F7F4EF;strokeColor=#C4B8A5;" value="&lt;b&gt;Game tick&lt;/b&gt;&lt;br&gt;An internal tick runs on game time, not on the frame rate.&lt;br&gt;Electricity, machines, crop growth, and slow buildup such as water or dust on machines advance on that tick." vertex="1">
+          <mxGeometry x="794" y="1994" width="377" height="150" as="geometry" />
         </mxCell>
       </root>
     </mxGraphModel>

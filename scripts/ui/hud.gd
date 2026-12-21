@@ -45,6 +45,8 @@ const RecipesScript := preload("res://scripts/crafting/recipes.gd")
 const ItemIcon := preload("res://scripts/ui/item_icon.gd")
 const DevFlagsScript := preload("res://scripts/dev/dev_flags.gd")
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
+const InvCellScene := preload("res://scenes/ui/inv_cell.tscn")
+const DEFAULT_EQUIPMENT_SLOTS := 5
 
 @onready var _crosshair: Control = $"%Crosshair"
 @onready var _health_bar: ProgressBar = $"%HealthBar"
@@ -106,7 +108,12 @@ var _slot_hot: StyleBoxFlat
 var _cell_idle: StyleBoxFlat
 var _cell_hot: StyleBoxFlat
 var _inventory_cells: Array[PanelContainer] = []
+var _backpack_cells: Array[PanelContainer] = []
+var _equipment_cells: Array[PanelContainer] = []
 var _craft_cells: Array[PanelContainer] = []
+## Suit recipes from Recipes.for_station("suit"). Filled once, then reused on queue paint.
+var _suit_recipe_cache: Array = []
+var _suit_recipes_ready := false
 
 var _stats: Node
 var _inventory: Node
@@ -166,17 +173,12 @@ var _sky: Node
 var _sky_has_clock := false
 var _player: Node
 var _interactor: Node
-var _loading_overlay: Control
-var _load_bar: ProgressBar
-var _load_setup: Node
 
 
 func _ready() -> void:
 	add_to_group(&"game_hud")
 	# Escape is read here while the tree is running and while it is paused.
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	_build_loading_overlay()
-	_connect_load_gate()
 	_pause_overlay.process_mode = Node.PROCESS_MODE_WHEN_PAUSED
 	_cache_slots()
 	_prepare_slot_styles()
@@ -209,7 +211,6 @@ func _ready() -> void:
 		waits += 1
 	_connect_death()
 	_sync_already_dead()
-	_connect_load_gate()
 
 
 func _input(event: InputEvent) -> void:
@@ -468,7 +469,6 @@ func _process(_delta: float) -> void:
 
 
 func _process_body(_delta: float) -> void:
-	_refresh_load_bar()
 	var fps_text := str(Engine.get_frames_per_second())
 	if _fps_label.text != fps_text:
 		_fps_label.text = fps_text
@@ -690,9 +690,13 @@ func _apply_suit_line(integrity: float) -> void:
 
 func _set_meter(bar: ProgressBar, readout: Label, value: float, warn_when_high: bool) -> void:
 	var clamped := clampf(value, bar.min_value, bar.max_value)
-	bar.value = clamped
-	readout.text = str(int(round(clamped)))
+	var shown := int(round(clamped))
 	var warn := clamped >= 40.0 if warn_when_high else clamped <= 15.0
+	# Scene readouts start at "0". The first snapshot still writes so warn tint can land.
+	# Warn uses the raw value, so a 39.6 to 40.1 dose still tints when the shown integer stays 40.
+	if not (_has_previous and readout.text == str(shown)):
+		bar.value = clamped
+		readout.text = str(shown)
 	_tint(readout, warn)
 
 
@@ -936,10 +940,15 @@ func _flush_craft_rebuild() -> void:
 
 
 func _suit_recipes() -> Array:
+	if _suit_recipes_ready:
+		return _suit_recipe_cache
 	var found: Variant = RecipesScript.for_station("suit")
 	if found is Array:
-		return found
-	return []
+		_suit_recipe_cache = found
+	else:
+		_suit_recipe_cache = []
+	_suit_recipes_ready = true
+	return _suit_recipe_cache
 
 
 func _rebuild_craft_rows() -> void:
@@ -1182,7 +1191,7 @@ func _refresh_craft_queue() -> void:
 			child.free()
 		_craft_cells.clear()
 		for _i in slot_count:
-			var cell := _make_square(false, QUEUE_CELL)
+			var cell := _instance_inv_cell(false, QUEUE_CELL)
 			_craft_queue.add_child(cell)
 			_craft_cells.append(cell)
 	var icons: Array = []
@@ -1340,6 +1349,19 @@ func _refresh_inventory_list() -> void:
 	if not _inventory_open:
 		return
 	_hide_use_popup()
+	_ensure_inventory_grid()
+	_paint_inventory_grid()
+	if _detail_id > 0 and _visible_stack_count(_detail_id) <= 0:
+		_detail_id = 0
+	_mark_selected_cell()
+	_sync_detail_panel()
+	_lock_inventory_card()
+	call_deferred(&"_resync_hovered_inventory_row")
+
+
+func _ensure_inventory_grid() -> void:
+	if _inventory_grid_alive():
+		return
 	_clear_inventory_rows()
 	var cell_px := _backpack_cell_px()
 	var equipment := _make_equipment_row(cell_px)
@@ -1354,20 +1376,35 @@ func _refresh_inventory_list() -> void:
 	_inventory_list.add_child(grid)
 	var slots := _backpack_slot_count()
 	for i in slots:
-		var stack := _backpack_stack(i)
-		var id := int(stack.get("id", 0))
-		var amount := int(stack.get("count", 0))
-		var cell := _make_square(true, cell_px)
-		_paint_square(cell, id, amount)
-		_bind_storage_cell(cell, "backpack", i, id, true)
+		var cell := _instance_inv_cell(true, cell_px)
+		_bind_storage_cell(cell, "backpack", i, true)
 		grid.add_child(cell)
+		_backpack_cells.append(cell)
 		_inventory_cells.append(cell)
-	if _detail_id > 0 and _visible_stack_count(_detail_id) <= 0:
-		_detail_id = 0
-	_mark_selected_cell()
-	_sync_detail_panel()
-	_lock_inventory_card()
-	call_deferred(&"_resync_hovered_inventory_row")
+
+
+func _inventory_grid_alive() -> bool:
+	var backpack_n := _backpack_slot_count()
+	var equipment_n := _equipment_slot_count()
+	if _backpack_cells.size() != backpack_n or _equipment_cells.size() != equipment_n:
+		return false
+	if _inventory_cells.size() != backpack_n + equipment_n:
+		return false
+	if _inventory_list == null or _inventory_list.get_child_count() < 2:
+		return false
+	for cell in _inventory_cells:
+		if not is_instance_valid(cell) or cell.get_parent() == null:
+			return false
+	return true
+
+
+func _paint_inventory_grid() -> void:
+	for i in _equipment_cells.size():
+		var stack := _equipment_stack(i)
+		_paint_square(_equipment_cells[i], int(stack.get("id", 0)), int(stack.get("count", 0)))
+	for i in _backpack_cells.size():
+		var stack := _backpack_stack(i)
+		_paint_square(_backpack_cells[i], int(stack.get("id", 0)), int(stack.get("count", 0)))
 
 
 func _lock_inventory_card() -> void:
@@ -1402,20 +1439,14 @@ func _make_equipment_row(cell_px: int) -> HBoxContainer:
 	row.add_theme_constant_override("separation", 8)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	var count := 5
-	if _inventory != null and _inventory.has_method(&"equipment_capacity"):
-		count = int(_inventory.call(&"equipment_capacity"))
+	var count := _equipment_slot_count()
 	for i in count:
-		var stack := _equipment_stack(i)
-		var id := int(stack.get("id", 0))
-		var amount := int(stack.get("count", 0))
 		var column := VBoxContainer.new()
 		column.add_theme_constant_override("separation", 2)
 		column.mouse_filter = Control.MOUSE_FILTER_STOP
 		column.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-		var cell := _make_square(true, cell_px)
-		_paint_square(cell, id, amount)
-		_bind_storage_cell(cell, "equipment", i, id, false)
+		var cell := _instance_inv_cell(true, cell_px)
+		_bind_storage_cell(cell, "equipment", i, false)
 		column.add_child(cell)
 		var caption := Label.new()
 		caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1427,9 +1458,10 @@ func _make_equipment_row(cell_px: int) -> HBoxContainer:
 		caption.add_theme_font_size_override("font_size", 11)
 		caption.add_theme_color_override("font_color", COLOR_MUTED)
 		column.add_child(caption)
-		column.gui_input.connect(_on_cell_gui_input.bind(id, false))
+		column.gui_input.connect(_on_cell_gui_input.bind(cell, false))
 		column.set_drag_forwarding(_cancel_drag, _can_drop_storage.bind("equipment", i), _drop_storage.bind("equipment", i))
 		row.add_child(column)
+		_equipment_cells.append(cell)
 		_inventory_cells.append(cell)
 	return row
 
@@ -1467,6 +1499,8 @@ func _clear_inventory_rows() -> void:
 	_hide_use_popup()
 	_hovered_material_id = 0
 	_inventory_cells.clear()
+	_backpack_cells.clear()
+	_equipment_cells.clear()
 	_hide_tooltip()
 	for child in _inventory_list.get_children():
 		_inventory_list.remove_child(child)
@@ -1479,9 +1513,31 @@ func _held_count(id: int) -> int:
 	return int(_inventory.call(&"count", id))
 
 
-func _make_square(interactive: bool, size: int = -1) -> PanelContainer:
+func _instance_inv_cell(interactive: bool, size: int = -1) -> PanelContainer:
 	if size < 0:
 		size = CELL_SIZE
+	var made: Node = InvCellScene.instantiate()
+	var cell := made as PanelContainer
+	if cell == null:
+		if made != null:
+			made.free()
+		push_error("HUD inv_cell.tscn did not instance a PanelContainer")
+		cell = _make_square_fallback(interactive, size)
+	cell.custom_minimum_size = Vector2(size, size)
+	cell.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	cell.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	cell.mouse_filter = Control.MOUSE_FILTER_STOP if interactive else Control.MOUSE_FILTER_IGNORE
+	cell.focus_mode = Control.FOCUS_NONE
+	cell.clip_contents = true
+	if _cell_idle != null:
+		cell.add_theme_stylebox_override("panel", _cell_idle)
+	var count := cell.get_node_or_null("Count") as Label
+	if count != null:
+		count.add_theme_font_size_override("font_size", 12 if size >= 40 else 10)
+	return cell
+
+
+func _make_square_fallback(interactive: bool, size: int) -> PanelContainer:
 	var cell := PanelContainer.new()
 	cell.custom_minimum_size = Vector2(size, size)
 	cell.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -1525,10 +1581,10 @@ func _paint_square(cell: PanelContainer, id: int, amount: int) -> void:
 	count.text = str(amount)
 
 
-func _bind_storage_cell(cell: Control, source: String, index: int, id: int, allow_use: bool) -> void:
-	cell.gui_input.connect(_on_cell_gui_input.bind(id, allow_use))
-	cell.mouse_entered.connect(_on_cell_hover.bind(id, cell))
-	cell.mouse_exited.connect(_on_cell_unhover.bind(id, cell))
+func _bind_storage_cell(cell: Control, source: String, index: int, allow_use: bool) -> void:
+	cell.gui_input.connect(_on_cell_gui_input.bind(cell, allow_use))
+	cell.mouse_entered.connect(_on_cell_hover.bind(cell))
+	cell.mouse_exited.connect(_on_cell_unhover.bind(cell))
 	cell.set_drag_forwarding(
 		_drag_storage.bind(cell, source, index),
 		_can_drop_storage.bind(source, index),
@@ -1536,10 +1592,17 @@ func _bind_storage_cell(cell: Control, source: String, index: int, id: int, allo
 	)
 
 
-func _on_cell_gui_input(event: InputEvent, id: int, allow_use: bool) -> void:
+func _cell_material_id(cell: Control) -> int:
+	if cell == null or not is_instance_valid(cell):
+		return 0
+	return int(cell.get_meta(&"material_id", 0))
+
+
+func _on_cell_gui_input(event: InputEvent, cell: Control, allow_use: bool) -> void:
 	if event is not InputEventMouseButton:
 		return
 	var mouse := event as InputEventMouseButton
+	var id := _cell_material_id(cell)
 	if mouse.button_index == MOUSE_BUTTON_RIGHT and mouse.pressed:
 		if allow_use:
 			_open_use_popup(id, mouse.global_position)
@@ -1614,13 +1677,14 @@ func _try_bind_hovered_hotbar(event: InputEvent) -> bool:
 			continue
 		if event is InputEventKey and (event as InputEventKey).echo:
 			return true
-		# assign_hotbar only. bind_hotbar also selects the slot; number keys must not.
+		# Hover plus a number assigns the shortcut. Number keys must not select the slot.
 		_inventory.call(&"assign_hotbar", slot, id)
 		return true
 	return false
 
 
-func _on_cell_hover(id: int, cell: Control) -> void:
+func _on_cell_hover(cell: Control) -> void:
+	var id := _cell_material_id(cell)
 	_hovered_material_id = id
 	if id <= 0:
 		cell.modulate = Color(1, 1, 1, 1)
@@ -1630,8 +1694,9 @@ func _on_cell_hover(id: int, cell: Control) -> void:
 	_arm_tooltip(id, cell)
 
 
-func _on_cell_unhover(id: int, cell: Control) -> void:
+func _on_cell_unhover(cell: Control) -> void:
 	cell.modulate = Color(1, 1, 1, 1)
+	var id := _cell_material_id(cell)
 	if _hovered_material_id == id:
 		_hovered_material_id = 0
 	if _tooltip_cell == cell:
@@ -1918,6 +1983,12 @@ func _backpack_slot_count() -> int:
 	return maxi(0, _balance_int("backpack_slots", DEFAULT_BACKPACK_SLOTS))
 
 
+func _equipment_slot_count() -> int:
+	if _inventory != null and _inventory.has_method(&"equipment_capacity"):
+		return maxi(0, int(_inventory.call(&"equipment_capacity")))
+	return DEFAULT_EQUIPMENT_SLOTS
+
+
 func _craft_queue_slot_count() -> int:
 	return maxi(0, _balance_int("craft_queue_slots", DEFAULT_CRAFT_QUEUE_SLOTS))
 
@@ -2127,106 +2198,6 @@ func _on_dev_instant_craft_toggled(on: bool) -> void:
 
 func _on_dev_fly_toggled(on: bool) -> void:
 	DevFlagsScript.fly = on
-
-
-func _build_loading_overlay() -> void:
-	if _loading_overlay != null:
-		return
-	var dim := ColorRect.new()
-	dim.name = "LoadingWorld"
-	# Opaque so the world stays hidden. This control does not pause the tree.
-	dim.color = Color(0.02, 0.022, 0.028, 1.0)
-	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	dim.mouse_filter = Control.MOUSE_FILTER_STOP
-	dim.focus_mode = Control.FOCUS_NONE
-	dim.z_index = 80
-	var column := VBoxContainer.new()
-	column.name = "LoadingColumn"
-	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	column.focus_mode = Control.FOCUS_NONE
-	column.set_anchors_preset(Control.PRESET_CENTER)
-	column.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	column.grow_vertical = Control.GROW_DIRECTION_BOTH
-	column.alignment = BoxContainer.ALIGNMENT_CENTER
-	column.add_theme_constant_override("separation", 10)
-	column.custom_minimum_size = Vector2(280, 0)
-	column.offset_left = -140.0
-	column.offset_top = -28.0
-	column.offset_right = 140.0
-	column.offset_bottom = 28.0
-	var label := Label.new()
-	label.text = "Loading world"
-	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	label.focus_mode = Control.FOCUS_NONE
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.add_theme_color_override("font_color", COLOR_READOUT)
-	label.add_theme_font_size_override("font_size", 18)
-	column.add_child(label)
-	var bar := ProgressBar.new()
-	bar.name = "LoadBar"
-	bar.min_value = 0.0
-	bar.max_value = 1.0
-	bar.value = 0.0
-	bar.show_percentage = false
-	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bar.focus_mode = Control.FOCUS_NONE
-	bar.custom_minimum_size = Vector2(280, 12)
-	var track := StyleBoxFlat.new()
-	track.bg_color = Color(0.12, 0.13, 0.15, 1.0)
-	var fill := StyleBoxFlat.new()
-	fill.bg_color = COLOR_READOUT
-	bar.add_theme_stylebox_override("background", track)
-	bar.add_theme_stylebox_override("fill", fill)
-	column.add_child(bar)
-	_load_bar = bar
-	dim.add_child(column)
-	_loading_overlay = dim
-	add_child(dim)
-
-
-func _connect_load_gate() -> void:
-	var setup := _terrain_setup()
-	if setup == null or not setup.has_signal(&"load_gate_ready"):
-		return
-	if not setup.is_connected(&"load_gate_ready", _on_load_gate_ready):
-		setup.connect(&"load_gate_ready", _on_load_gate_ready)
-	if setup.has_method(&"is_load_gate_ready") and bool(setup.call(&"is_load_gate_ready")):
-		_on_load_gate_ready()
-
-
-func _terrain_setup() -> Node:
-	if is_instance_valid(_load_setup):
-		return _load_setup
-	_load_setup = null
-	var tree := get_tree()
-	if tree == null:
-		return null
-	var terrain := tree.get_first_node_in_group(&"voxel_terrain")
-	if terrain == null:
-		return null
-	_load_setup = terrain.get_node_or_null(^"TerrainSetup")
-	return _load_setup
-
-
-func _refresh_load_bar() -> void:
-	if _loading_overlay == null or not _loading_overlay.visible:
-		return
-	# Keep trying until TerrainSetup exists. Nothing here waits, so --quit-after still counts frames.
-	_connect_load_gate()
-	var setup := _terrain_setup()
-	if setup != null and setup.has_method(&"is_load_gate_ready") and bool(setup.call(&"is_load_gate_ready")):
-		_on_load_gate_ready()
-		return
-	if _load_bar == null:
-		return
-	if setup == null or not setup.has_method(&"load_progress"):
-		return
-	_load_bar.value = clampf(float(setup.call(&"load_progress")), 0.0, 1.0)
-
-
-func _on_load_gate_ready() -> void:
-	if _loading_overlay != null:
-		_loading_overlay.visible = false
 
 
 func _build_clock_label() -> void:

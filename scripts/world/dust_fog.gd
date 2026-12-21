@@ -11,7 +11,7 @@ extends Node
 ## fraction.
 
 const REGOLITH_PATH := "res://assets/art/voxels/regolith/regolith.png"
-const _LOG_PATH := "res://temp/game.log"
+const _GameLog := preload("res://scripts/debug/game_log.gd")
 const _AIR_SHADER := preload("res://scripts/world/dust_air.gdshader")
 const _MOTE_SHADER := preload("res://scripts/world/dust_motes.gdshader")
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
@@ -85,6 +85,23 @@ var _cache_unread_logged := false
 var _first_map_late_logged := false
 var _first_map_unloaded_logged := false
 var _first_map_camera_logged := false
+## Last air and mote uniforms written. A sky tick writes a uniform only when that value changed.
+var _air_look := {}
+var _mote_look := {}
+var _placed_camera: Camera3D
+var _placed_fov := -1.0
+var _placed_near := -1.0
+var _placed_aspect := -1.0
+var _last_overlay_near := -1.0
+var _last_overlay_far := -1.0
+var _mote_box_chunk := Vector2(INF, INF)
+var _mote_box_y := INF
+var _mote_box_map_origin := Vector2(INF, INF)
+var _mote_box_map_extent := -1.0
+var _mote_box_have_map := false
+var _mote_box_written := false
+var _last_mote_opacity := -1.0
+var _emission_box_written := false
 ## Live map worker. Held until the finished map is taken, or until the worker returns without one.
 var _map_task: _MapTask
 var _generator: Object
@@ -95,6 +112,7 @@ var _viewer: VoxelViewer
 ## Worker fills one snapped height and loaded-cell map. The frame never waits.
 class _MapTask extends RefCounted:
 	const _Moon := preload("res://scripts/world/moon_generator.gd")
+	const _GameLog := preload("res://scripts/debug/game_log.gd")
 	static var _mutex := Mutex.new()
 	static var stopping := false
 	static var _busy := false
@@ -342,15 +360,7 @@ class _MapTask extends RefCounted:
 			return
 		_exposure_bake_logged = true
 		push_warning(message)
-		var file := FileAccess.open("res://temp/game.log", FileAccess.READ_WRITE)
-		if file == null:
-			file = FileAccess.open("res://temp/game.log", FileAccess.WRITE)
-		else:
-			file.seek_end()
-		if file == null:
-			return
-		file.store_line(message)
-		file.close()
+		_GameLog.append_line(message)
 
 	func _map_height_at(heights: PackedFloat32Array, loaded: PackedByteArray, wx: float, wz: float) -> float:
 		if cell_m <= 0.0 or side <= 1:
@@ -562,6 +572,8 @@ class _MapTask extends RefCounted:
 	func _stored_voxel(x: int, y: int, z: int, scratch: Dictionary) -> int:
 		if cache == null or not is_instance_valid(cache):
 			return -1
+		# peek_type_bytes returns a snapshot. This caller may read it and must not write it.
+		# The only write path stays store_type_bytes.
 		if not cache.has_method(&"peek_type_bytes"):
 			return -1
 		if store_block != STORE_EDGE_16 and store_block != STORE_EDGE_32:
@@ -600,6 +612,8 @@ class _MapTask extends RefCounted:
 		return id
 
 	## Peek 32 m and 16 m candidate origins. Exact byte size names the stored edge.
+	## peek_type_bytes returns a snapshot. This caller may read it and must not write it.
+	## The only write path stays store_type_bytes.
 	func _learn_store_block(x: int, y: int, z: int, scratch: Dictionary) -> void:
 		var origin_32 := Vector3i(
 			_floor_div(x, STORE_EDGE_32) * STORE_EDGE_32,
@@ -631,12 +645,15 @@ class _MapTask extends RefCounted:
 		if not bytes_16.is_empty():
 			_note_store_size(origin_16, bytes_16.size(), 0)
 
+	## peek_type_bytes returns a snapshot. Callers may read those bytes. They must not write them.
+	## The only write path stays store_type_bytes. Scratch keeps the same snapshot for later reads.
 	func _peek_block_bytes(origin_block: Vector3i, scratch: Dictionary) -> PackedByteArray:
 		var key := "%d,%d,%d" % [origin_block.x, origin_block.y, origin_block.z]
 		if scratch.has(key) and scratch[key] is bool:
 			return PackedByteArray()
 		if scratch.has(key) and scratch[key] is PackedByteArray:
 			return scratch[key]
+		# Snapshot of stored type bytes. Read only. Do not write this array.
 		var bytes: PackedByteArray = cache.call(&"peek_type_bytes", origin_block, 0)
 		if bytes.is_empty():
 			scratch[key] = false
@@ -867,6 +884,8 @@ func _maybe_start_map(camera: Camera3D) -> void:
 			_append_game_log("Dust fog surprise: session cache is missing, so the world map cannot read loaded columns.")
 		return
 	# First map starts as soon as the cache can be read. Lamp fractions are not a start gate.
+	# peek_type_bytes returns a snapshot. The map worker may read those bytes and must not write them.
+	# The only write path stays store_type_bytes.
 	if not cache_obj.has_method(&"peek_type_bytes"):
 		if not _cache_unread_logged:
 			_cache_unread_logged = true
@@ -962,41 +981,55 @@ func _viewer_view_distance(camera: Camera3D) -> float:
 
 
 func _keep_environment_fog_off(environment: Environment) -> void:
-	environment.fog_enabled = false
-	environment.fog_density = 0.0
-	environment.fog_height_density = 0.0
-	environment.fog_sky_affect = 0.0
-	environment.fog_aerial_perspective = 0.0
-	environment.fog_sun_scatter = 0.0
+	if environment.fog_enabled:
+		environment.fog_enabled = false
+	if environment.fog_density != 0.0:
+		environment.fog_density = 0.0
+	if environment.fog_height_density != 0.0:
+		environment.fog_height_density = 0.0
+	if environment.fog_sky_affect != 0.0:
+		environment.fog_sky_affect = 0.0
+	if environment.fog_aerial_perspective != 0.0:
+		environment.fog_aerial_perspective = 0.0
+	if environment.fog_sun_scatter != 0.0:
+		environment.fog_sun_scatter = 0.0
 
 
-func _write_shared_uniforms(material: ShaderMaterial) -> void:
+func _write_param_if_changed(material: ShaderMaterial, cache: Dictionary, param: StringName, value: Variant) -> void:
+	if cache.has(param) and cache[param] == value:
+		return
+	material.set_shader_parameter(param, value)
+	cache[param] = value
+
+
+func _write_shared_uniforms(material: ShaderMaterial, cache: Dictionary) -> void:
 	if material == null:
 		return
-	material.set_shader_parameter(&"dust_color", Vector3(_dust_color.r, _dust_color.g, _dust_color.b))
-	material.set_shader_parameter(&"dust_amount", _strength)
-	material.set_shader_parameter(&"map_origin", _map_origin)
-	material.set_shader_parameter(&"map_extent", _map_extent)
-	material.set_shader_parameter(&"height_fade_m", HEIGHT_FADE_M)
-	material.set_shader_parameter(&"sun_dir", _live_sun_dir)
-	material.set_shader_parameter(&"giant_dir", _live_giant_dir)
-	material.set_shader_parameter(&"sun_frac", _live_sun_frac)
-	material.set_shader_parameter(&"giant_frac", _live_giant_frac)
+	_write_param_if_changed(material, cache, &"dust_color", Vector3(_dust_color.r, _dust_color.g, _dust_color.b))
+	_write_param_if_changed(material, cache, &"dust_amount", _strength)
+	_write_param_if_changed(material, cache, &"map_origin", _map_origin)
+	_write_param_if_changed(material, cache, &"map_extent", _map_extent)
+	_write_param_if_changed(material, cache, &"height_fade_m", HEIGHT_FADE_M)
+	_write_param_if_changed(material, cache, &"sun_dir", _live_sun_dir)
+	_write_param_if_changed(material, cache, &"giant_dir", _live_giant_dir)
+	# Live lamp fraction stays on the shaders. Write it when the fraction changed.
+	_write_param_if_changed(material, cache, &"sun_frac", _live_sun_frac)
+	_write_param_if_changed(material, cache, &"giant_frac", _live_giant_frac)
 	if _map_texture != null:
-		material.set_shader_parameter(&"dust_map", _map_texture)
+		_write_param_if_changed(material, cache, &"dust_map", _map_texture)
 	if _mote_texture != null:
-		material.set_shader_parameter(&"mote_map", _mote_texture)
+		_write_param_if_changed(material, cache, &"mote_map", _mote_texture)
 
 
 func _write_look() -> void:
 	if _world_env != null and _world_env.environment != null:
 		_keep_environment_fog_off(_world_env.environment)
 	if _overlay_material != null:
-		_write_shared_uniforms(_overlay_material)
-		_overlay_material.set_shader_parameter(&"view_edge_m", EDGE_M)
-		_overlay_material.set_shader_parameter(&"have_map", 1.0 if _have_map else 0.0)
+		_write_shared_uniforms(_overlay_material, _air_look)
+		_write_param_if_changed(_overlay_material, _air_look, &"view_edge_m", EDGE_M)
+		_write_param_if_changed(_overlay_material, _air_look, &"have_map", 1.0 if _have_map else 0.0)
 	if _mote_material != null:
-		_write_shared_uniforms(_mote_material)
+		_write_shared_uniforms(_mote_material, _mote_look)
 	_set_particles(_strength)
 
 
@@ -1033,26 +1066,41 @@ func _build_overlay() -> void:
 func _place_overlay(camera: Camera3D) -> void:
 	if _overlay == null or _overlay_quad == null or camera == null:
 		return
-	if _overlay.get_parent() != camera:
-		var old_parent := _overlay.get_parent()
-		if old_parent != null:
-			old_parent.remove_child(_overlay)
-		camera.add_child(_overlay)
 	var viewport := get_viewport()
 	var aspect := 1.777
 	if viewport != null:
 		var view_size := viewport.get_visible_rect().size
 		if view_size.y >= 1.0:
 			aspect = view_size.x / view_size.y
-	var dist := maxf(camera.near * 4.0, 0.2)
-	var half_h := tan(deg_to_rad(camera.fov) * 0.5) * dist
-	var half_w := half_h * maxf(aspect, 0.01)
-	_overlay_quad.size = Vector2(half_w * 2.2, half_h * 2.2)
-	_overlay.position = Vector3(0.0, 0.0, -dist)
-	_overlay.rotation = Vector3.ZERO
+	if (
+		_placed_camera != camera
+		or _overlay.get_parent() != camera
+		or not is_equal_approx(_placed_fov, camera.fov)
+		or not is_equal_approx(_placed_near, camera.near)
+		or not is_equal_approx(_placed_aspect, aspect)
+	):
+		if _overlay.get_parent() != camera:
+			var old_parent := _overlay.get_parent()
+			if old_parent != null:
+				old_parent.remove_child(_overlay)
+			camera.add_child(_overlay)
+		var dist := maxf(camera.near * 4.0, 0.2)
+		var half_h := tan(deg_to_rad(camera.fov) * 0.5) * dist
+		var half_w := half_h * maxf(aspect, 0.01)
+		_overlay_quad.size = Vector2(half_w * 2.2, half_h * 2.2)
+		_overlay.position = Vector3(0.0, 0.0, -dist)
+		_overlay.rotation = Vector3.ZERO
+		_placed_camera = camera
+		_placed_fov = camera.fov
+		_placed_near = camera.near
+		_placed_aspect = aspect
 	if _overlay_material != null:
-		_overlay_material.set_shader_parameter(&"camera_near", camera.near)
-		_overlay_material.set_shader_parameter(&"camera_far", camera.far)
+		if not is_equal_approx(_last_overlay_near, camera.near):
+			_overlay_material.set_shader_parameter(&"camera_near", camera.near)
+			_last_overlay_near = camera.near
+		if not is_equal_approx(_last_overlay_far, camera.far):
+			_overlay_material.set_shader_parameter(&"camera_far", camera.far)
+			_last_overlay_far = camera.far
 
 
 func _follow_motes(camera: Camera3D) -> void:
@@ -1071,16 +1119,37 @@ func _follow_motes(camera: Camera3D) -> void:
 		floor(camera.global_position.x / MOTE_CHUNK_M) * MOTE_CHUNK_M,
 		floor(camera.global_position.z / MOTE_CHUNK_M) * MOTE_CHUNK_M
 	)
-	var mote_min := Vector3(chunk.x - MOTE_CHUNK_M, camera.global_position.y - 8.0, chunk.y - MOTE_CHUNK_M)
-	var mote_size := Vector3(MOTE_CHUNK_M * 3.0, 28.0, MOTE_CHUNK_M * 3.0)
-	if _particles != null:
-		_particles.global_position = Vector3(chunk.x + MOTE_CHUNK_M * 0.5, camera.global_position.y, chunk.y + MOTE_CHUNK_M * 0.5)
+	var camera_y := camera.global_position.y
+	var mote_box_changed := (
+		not _mote_box_written
+		or chunk != _mote_box_chunk
+		or camera_y != _mote_box_y
+		or _map_origin != _mote_box_map_origin
+		or _map_extent != _mote_box_map_extent
+		or _have_map != _mote_box_have_map
+	)
+	if mote_box_changed:
+		var mote_min := Vector3(chunk.x - MOTE_CHUNK_M, camera_y - 8.0, chunk.y - MOTE_CHUNK_M)
+		var mote_size := Vector3(MOTE_CHUNK_M * 3.0, 28.0, MOTE_CHUNK_M * 3.0)
+		if _particles != null:
+			_particles.global_position = Vector3(chunk.x + MOTE_CHUNK_M * 0.5, camera_y, chunk.y + MOTE_CHUNK_M * 0.5)
+		if _mote_material != null:
+			_mote_material.set_shader_parameter(&"mote_min", mote_min)
+			_mote_material.set_shader_parameter(&"mote_size", mote_size)
+		_mote_box_chunk = chunk
+		_mote_box_y = camera_y
+		_mote_box_map_origin = _map_origin
+		_mote_box_map_extent = _map_extent
+		_mote_box_have_map = _have_map
+		_mote_box_written = true
 	if _mote_material != null:
-		_mote_material.set_shader_parameter(&"mote_min", mote_min)
-		_mote_material.set_shader_parameter(&"mote_size", mote_size)
-		_mote_material.set_shader_parameter(&"mote_opacity", _mote_opacity(_strength))
-	if _mote_process != null:
+		var opacity := _mote_opacity(_strength)
+		if opacity != _last_mote_opacity:
+			_mote_material.set_shader_parameter(&"mote_opacity", opacity)
+			_last_mote_opacity = opacity
+	if _mote_process != null and not _emission_box_written:
 		_mote_process.emission_box_extents = Vector3(MOTE_CHUNK_M * 1.5, 10.0, MOTE_CHUNK_M * 1.5)
+		_emission_box_written = true
 	if _mote_draw != null:
 		_mote_draw.albedo_color = Color(_dust_color.r, _dust_color.g, _dust_color.b, 0.88)
 
@@ -1089,18 +1158,26 @@ func _set_particles(strength: float) -> void:
 	if _particles == null:
 		return
 	if strength <= 0.0 or not _have_map:
-		_particles.emitting = false
-		_particles.amount_ratio = 0.0
-		_particles.visible = false
+		if _particles.emitting:
+			_particles.emitting = false
+		if _particles.amount_ratio != 0.0:
+			_particles.amount_ratio = 0.0
+		if _particles.visible:
+			_particles.visible = false
 		return
-	_particles.visible = true
+	if not _particles.visible:
+		_particles.visible = true
 	var count := _mote_count(strength)
 	var pool := maxi(_particles.amount, 1)
 	if count > pool and not _mote_pool_logged:
 		_mote_pool_logged = true
 		_append_game_log("Dust fog surprise: mote count %d is above the pool of %d, so the pool stays filled at its size." % [count, pool])
-	_particles.amount_ratio = clampf(float(count) / float(pool), 0.0, 1.0)
-	_particles.emitting = count > 0
+	var ratio := clampf(float(count) / float(pool), 0.0, 1.0)
+	if _particles.amount_ratio != ratio:
+		_particles.amount_ratio = ratio
+	var want_emitting := count > 0
+	if _particles.emitting != want_emitting:
+		_particles.emitting = want_emitting
 
 
 func _mote_count(amount: float) -> int:
@@ -1160,6 +1237,7 @@ func _build_particles() -> void:
 		var process := ParticleProcessMaterial.new()
 		process.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
 		process.emission_box_extents = Vector3(MOTE_CHUNK_M * 1.5, 10.0, MOTE_CHUNK_M * 1.5)
+		_emission_box_written = true
 		process.direction = Vector3(0.0, 1.0, 0.0)
 		process.spread = 18.0
 		process.initial_velocity_min = 0.10
@@ -1276,12 +1354,4 @@ func _log_once_build(message: String) -> void:
 
 func _append_game_log(message: String) -> void:
 	push_warning(message)
-	var file := FileAccess.open(_LOG_PATH, FileAccess.READ_WRITE)
-	if file == null:
-		file = FileAccess.open(_LOG_PATH, FileAccess.WRITE)
-	else:
-		file.seek_end()
-	if file == null:
-		return
-	file.store_line(message)
-	file.close()
+	_GameLog.append_line(message)

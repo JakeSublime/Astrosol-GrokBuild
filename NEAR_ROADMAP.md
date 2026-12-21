@@ -75,6 +75,9 @@ The mined and processed form lives beside that. For silver, the ingot's look, it
 ### Everything else
 Voxels, items, tools, and crafting recipes, and the other content, can be added the same way. The game calls into that folder instead of a fixed list.
 
+### Content classes
+Voxels are one class. Items are one class. Tools and equipment are one class. A new piece is an instance of that class, including pieces that come from a mod.
+
 ## Balance files
 
 ### Split the config

@@ -3,7 +3,7 @@ extends Node
 
 const _TEMP_DIR := "res://temp"
 const _SHOT_DIR := "res://temp/screenshots"
-const _LOG_PATH := "res://temp/game.log"
+const _GameLog := preload("res://scripts/debug/game_log.gd")
 const _NAME_PREFIX := "screenshot_"
 const _NAME_SUFFIX := ".png"
 
@@ -126,12 +126,4 @@ func _log_failure(reason: String) -> void:
 	push_warning(message)
 	if not _ensure_temp_dir():
 		return
-	var file := FileAccess.open(_LOG_PATH, FileAccess.READ_WRITE)
-	if file == null:
-		file = FileAccess.open(_LOG_PATH, FileAccess.WRITE)
-	else:
-		file.seek_end()
-	if file == null:
-		return
-	file.store_line(message)
-	file.close()
+	_GameLog.append_line(message)

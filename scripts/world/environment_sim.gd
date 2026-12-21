@@ -8,6 +8,7 @@ extends Node
 ## Uraninite is the only source that ignores the sky. Rates live in balance.cfg.
 
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
+const _GameLog := preload("res://scripts/debug/game_log.gd")
 
 const URANINITE_ID := 8
 const AIR_ID := 0
@@ -18,7 +19,6 @@ const RING_COUNT := 8
 const RING_REACH := 6.0
 ## Horizontal samples around the player when the body ray is blocked. Closest couple of blocks.
 const _NEARBY_COUNT := 8
-const _LOG_PATH := "res://temp/game.log"
 ## Uraninite cells read per frame after the player moves a block. The rest of the cube waits.
 const _ORE_PER_FRAME := 96
 const _SCAN_IDLE := 0
@@ -620,15 +620,7 @@ func _warn_lamp_dir_once(lamp_name: StringName) -> void:
 ## Failure or surprise only. Ordinary success is not logged.
 func _log_surprise(message: String) -> void:
 	push_warning(message)
-	var file := FileAccess.open(_LOG_PATH, FileAccess.READ_WRITE)
-	if file == null:
-		file = FileAccess.open(_LOG_PATH, FileAccess.WRITE)
-	else:
-		file.seek_end()
-	if file == null:
-		return
-	file.store_line(message)
-	file.close()
+	_GameLog.append_line(message)
 
 func _sky_rig() -> Node:
 	if is_instance_valid(_sky) and _sky.is_in_group(&"sky_rig"):

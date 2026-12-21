@@ -7,6 +7,7 @@ extends CharacterBody3D
 
 const DevFlagsScript := preload("res://scripts/dev/dev_flags.gd")
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
+const _GameLog := preload("res://scripts/debug/game_log.gd")
 
 const MOVE_SPEED: float = 5.0
 const FLY_SPEED: float = 8.0
@@ -44,6 +45,9 @@ var _downward_speed: float = 0.0
 var _touched_ground: bool = false
 ## Cached VoxelTerrain from group voxel_terrain. Missing until the world exists.
 var _mesh_terrain: Node3D
+## is_area_meshed results for this physics frame, keyed by 32 m block. Cleared when the frame changes.
+var _mesh_block_ready_cache: Dictionary = {}
+var _mesh_block_ready_cache_frame: int = -1
 var _shape: CollisionShape3D
 var _capsule: CapsuleShape3D
 var _stats: Node
@@ -414,16 +418,26 @@ func _fly_vertical_meshed(terrain: Node3D, vertical: float, delta: float) -> boo
 
 
 func _is_mesh_block_ready(terrain: Node3D, global_point: Vector3) -> bool:
+	var frame := Engine.get_physics_frames()
+	if frame != _mesh_block_ready_cache_frame:
+		_mesh_block_ready_cache.clear()
+		_mesh_block_ready_cache_frame = frame
 	var local := terrain.to_local(global_point)
 	var block := Vector3i(
 		floori(local.x / float(MESH_BLOCK_SIZE)),
 		floori(local.y / float(MESH_BLOCK_SIZE)),
 		floori(local.z / float(MESH_BLOCK_SIZE))
 	)
+	# Feet, fall, and leading-step probes often share one 32 m block. Ask once.
+	# A cached miss is still a miss, so an unmeshed block still stops the move.
+	if _mesh_block_ready_cache.has(block):
+		return bool(_mesh_block_ready_cache[block])
 	# One voxel short of the next block, matching TerrainSetup's is_area_meshed box.
 	var origin := Vector3i(block.x, block.y, block.z) * MESH_BLOCK_SIZE
 	var extent := Vector3(MESH_BLOCK_SIZE, MESH_BLOCK_SIZE, MESH_BLOCK_SIZE) - Vector3.ONE
-	return bool(terrain.call(&"is_area_meshed", AABB(Vector3(origin), extent)))
+	var ready := bool(terrain.call(&"is_area_meshed", AABB(Vector3(origin), extent)))
+	_mesh_block_ready_cache[block] = ready
+	return ready
 
 
 func _body_feet_global() -> Vector3:
@@ -554,15 +568,7 @@ func _log_spawn_probe_miss_if_meshed() -> void:
 	_spawn_probe_miss_logged = true
 	var message := "Spawn hold: column-depth ray missed collision under the spawn point after the 32 m mesh block under the feet was ready."
 	push_warning(message)
-	var file := FileAccess.open("res://temp/game.log", FileAccess.READ_WRITE)
-	if file == null:
-		file = FileAccess.open("res://temp/game.log", FileAccess.WRITE)
-	else:
-		file.seek_end()
-	if file == null:
-		return
-	file.store_line(message)
-	file.close()
+	_GameLog.append_line(message)
 
 
 func _survival_stats() -> Node:

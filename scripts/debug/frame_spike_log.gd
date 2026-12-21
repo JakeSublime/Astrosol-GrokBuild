@@ -4,14 +4,14 @@ extends Logger
 ## every _process and before the next physics tick. That commit writes the
 ## previous frame when its stashed delta, process time, or inverse frame rate
 ## exceeded 15 ms, then stashes the open bucket. Yaw and pitch stay in that
-## stash until the write. One FileAccess stays open for the session.
+## stash until the write. The session log helper keeps one FileAccess open.
 ## The deferred write is the existing flush. It runs only after a frame was
 ## already slow, so the samples from that frame stay on one line. Slow lines
 ## are stored without a disk flush. Engine errors still flush when they are
 ## raised. This does not walk the world.
 
+const _GameLog := preload("res://scripts/debug/game_log.gd")
 const _THRESHOLD_SEC := 0.015
-const _LOG_PATH := "res://temp/game.log"
 const _OLD_LOG_PATH := "res://temp/frame_spikes.log"
 
 static var _terrain_ms := NAN
@@ -70,7 +70,6 @@ static var _armed_frame := -1
 static var _applied_frame := -1
 static var _runner: Logger
 static var _registered := false
-static var _file: FileAccess
 static var _opened := false
 static var _warned_open := false
 static var _io := Mutex.new()
@@ -80,7 +79,7 @@ static var _writer_thread := -1
 static func install() -> void:
 	_ensure_runner()
 	_open_log()
-	if _file == null or _runner == null or _registered:
+	if not _GameLog.ensure_open() or _runner == null or _registered:
 		return
 	OS.add_logger(_runner)
 	_registered = true
@@ -318,40 +317,29 @@ static func _open_log() -> void:
 	if _opened:
 		return
 	_opened = true
-	var path := ProjectSettings.globalize_path(_LOG_PATH)
+	var path := ProjectSettings.globalize_path(_GameLog.PATH)
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
 	var old_path := ProjectSettings.globalize_path(_OLD_LOG_PATH)
 	if FileAccess.file_exists(old_path):
 		DirAccess.remove_absolute(old_path)
-	# Godot 4.8 WRITE_READ clears an existing file. READ_WRITE keeps it.
-	# A missing file is created with WRITE. The cursor then seeks to the end once.
-	var flags := FileAccess.WRITE
-	if FileAccess.file_exists(path):
-		flags = FileAccess.READ_WRITE
-	var handle := FileAccess.open(path, flags)
-	if handle == null:
+	if not _GameLog.ensure_open():
 		if not _warned_open:
 			_warned_open = true
 			push_warning("Session log could not open %s" % path)
 		return
-	handle.seek_end()
-	_file = handle
 
 
 static func _write_line(line: String, force_flush: bool = false) -> void:
 	var caller := OS.get_thread_caller_id()
 	if caller == _writer_thread:
 		return
-	if _file == null and not _opened and caller == OS.get_main_thread_id():
+	if not _opened and caller == OS.get_main_thread_id():
 		_open_log()
-	if _file == null:
+	if not _opened:
 		return
 	_io.lock()
 	_writer_thread = caller
-	if _file != null:
-		_file.store_line(line)
-		if force_flush:
-			_file.flush()
+	_GameLog.append_line(line, force_flush)
 	_writer_thread = -1
 	_io.unlock()
 

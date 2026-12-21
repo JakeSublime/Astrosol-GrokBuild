@@ -5,8 +5,6 @@ signal spoke(text: String)
 
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 
-const URANINITE := 8
-const CRYSTAL := 12
 const HISTORY_LIMIT := 40
 const MINE_STREAK := 20
 const MINE_WINDOW_SEC := 30.0
@@ -131,9 +129,9 @@ func _on_material_discovered(id: int) -> void:
 		return
 	_seen_materials[id] = true
 	var label := _material_label(id)
-	if id == URANINITE:
+	if id == MaterialDB.ID_URANINITE:
 		_say("%s logged. It is radioactive. Limit exposure. It can feed an RTG later." % label)
-	elif id == CRYSTAL:
+	elif id == MaterialDB.ID_CRYSTAL:
 		_say("%s confirmed. High-value find. Keep it intact." % label)
 	else:
 		_say("%s identified. %s" % [label, _material_note(id)])

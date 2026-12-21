@@ -67,6 +67,14 @@ Each ore keeps the look of the layer it sits in, with the ore showing in that ro
 ### Deep life
 Insects or other life appear deeper underground, or with rare anomalies. The surface stays empty. Nothing in this implies a built civilization.
 
+## Companion
+
+### Early robot
+Early on, a robot can travel with you.
+
+### Later insect
+Later, the companion can be an insect.
+
 ## Player and suit
 
 ### Modular plates
@@ -136,6 +144,11 @@ Food grows past emergency rations, from simple production up to crops.
 ### Fabrication chains
 Recipes extend from raw ore through components and finished parts to higher tiers.
 
+## Game tick
+
+### Timed tick
+An internal tick runs on game time. It is not tied to the frame rate. Electricity, machines, crop growth, and slow buildup such as water or dust on machines advance on that tick.
+
 ## Power
 
 ### Cable grids
@@ -197,6 +210,9 @@ Weapons, turrets, barriers, and suit armor are researched and built for the deep
 ### Mod folders
 A mod is a folder dropped in. It can add voxels, items, tools, and crafting recipes. Each piece is its own folder. Generation and crafting read those folders along with the built-in content.
 
+### Content classes
+Voxels are one class. Items are one class. Tools and equipment are one class. A new piece is an instance of that class. Built-in content and mods use the same classes.
+
 ## Session
 
 ### Saves
@@ -229,6 +245,12 @@ Grow power and compute, refine materials, automate, dig deeper, and handle threa
 
 ### Late
 Extreme depths, the ultimate compute level, and advanced fabrication. Full memory recovery stays optional.
+
+### Leave
+Around 1000 to 1200 blocks down, in a column about 2000 deep, you have the resources and technology to leave the moon. Leaving ends the game.
+
+### Stay
+You can stay instead. The crash came from an anomaly, and going deeper is how you learn what it was. Leaving and staying each have their own cost.
 
 ## Technical
 

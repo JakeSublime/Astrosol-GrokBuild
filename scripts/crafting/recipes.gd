@@ -3,10 +3,6 @@ extends RefCounted
 ## inputs and outputs map MaterialDB ids to counts.
 
 
-static func all() -> Array:
-	return _rows()
-
-
 static func for_station(station: String) -> Array:
 	var picked: Array = []
 	for row in _rows():

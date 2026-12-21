@@ -128,6 +128,7 @@ const _POCKET_THRESHOLD := 0.82
 
 # Copied from Balance on the main thread in _init. Workers only read these.
 const _SessionCache := preload("res://scripts/world/session_cache.gd")
+const _GameLog := preload("res://scripts/debug/game_log.gd")
 
 var _cache = null
 ## One column's surface and ice flag. A fill reuses the column a band sample already walked.
@@ -142,6 +143,8 @@ var _ore_maxs := PackedInt32Array()
 var _ore_salts := PackedInt32Array()
 var _ore_spans := PackedInt32Array()
 var _ore_points: Array = []
+## Curve percent at each integer depth. Index is depth. Built once in _bind_ore_tables.
+var _ore_curve_at: Array = []
 var _column_depth := 150
 var _bedrock_thickness := 6
 var _regolith_depth := 3
@@ -406,6 +409,7 @@ func _run_skipped_fill(origin: Vector3i, lod: int, block_size: int, key: Vector4
 		return
 	var saved := PackedByteArray()
 	if _cache != null:
+		# Peeked bytes are a snapshot. Callers may read them. They must not write them.
 		saved = _cache.peek_type_bytes(origin, lod)
 	if not saved.is_empty():
 		if shutting_down or epoch != _epoch_now():
@@ -858,6 +862,10 @@ func _bytes_uniform(count: int, bpp: int, id: int) -> PackedByteArray:
 	bytes.resize(count * bpp)
 	if id == AIR:
 		return bytes
+	# 8-bit bedrock is one fill. Wider channels still write each voxel.
+	if bpp == 1:
+		bytes.fill(id)
+		return bytes
 	for i in count:
 		_write_type(bytes, i * bpp, bpp, id)
 	return bytes
@@ -945,6 +953,7 @@ static func _paste_type_channel(terrain: VoxelTerrain, origin: Vector3i, buffer:
 func _restore_cached(out_buffer: VoxelBuffer, origin: Vector3i, lod: int) -> bool:
 	if _cache == null or out_buffer == null:
 		return false
+	# Peeked bytes are a snapshot. Callers may read them. They must not write them.
 	var saved: PackedByteArray = _cache.peek_type_bytes(origin, lod)
 	if saved.is_empty():
 		return false
@@ -990,13 +999,6 @@ static func _block_key(origin: Vector3i, lod: int) -> Vector4i:
 
 static func _on_main_thread() -> bool:
 	return OS.get_thread_caller_id() == OS.get_main_thread_id()
-
-
-static func _view_is_ready() -> bool:
-	_view_mutex.lock()
-	var ready := _view_sphere_set
-	_view_mutex.unlock()
-	return ready
 
 
 static func _work_pending() -> bool:
@@ -1428,17 +1430,22 @@ func _claim_next_few() -> Dictionary:
 		if not band_pending:
 			_note_idle(int(snap["serial"]))
 		return {}
+	# One pass. Keep the best few in _score_before order. Equal scores keep the earlier entry.
 	var picked: Array = []
-	var few := mini(_CLAIM_FEW, ranked.size())
-	for _slot in few:
+	for entry in ranked:
 		if shutting_down:
 			return {}
-		var best_i := 0
-		for i in range(1, ranked.size()):
-			if _score_before(ranked[i]["score"], ranked[best_i]["score"]):
-				best_i = i
-		picked.append(ranked[best_i])
-		ranked.remove_at(best_i)
+		var score: Array = entry["score"]
+		var at := picked.size()
+		for i in picked.size():
+			if _score_before(score, picked[i]["score"]):
+				at = i
+				break
+		if picked.size() >= _CLAIM_FEW and at >= _CLAIM_FEW:
+			continue
+		picked.insert(at, entry)
+		if picked.size() > _CLAIM_FEW:
+			picked.remove_at(picked.size() - 1)
 	if _current_token() != token:
 		return {}
 	var claimed_rows: Array = []
@@ -1572,32 +1579,11 @@ func surface_height(x: int, z: int) -> int:
 	return _column_land(x, z).x
 
 
-## Far-ground height. Hills, craters, and rims, then lower where an open mouth, ravine,
-## or cavern breaks the surface. A roofed cave stays at the solid surface.
-## A dug shaft counts only when this run already stored that column and the air reaches
-## the surface. No ore, no voxel fill, no session write, no scene tree, no SQLite.
-## cave_cache is the caller's dictionary for one mesh. Null starts a fresh one.
-func sample_surface_column(x: int, z: int, cave_cache: Variant = null) -> int:
-	if shutting_down:
-		return _column_depth
-	var cache: Dictionary = cave_cache if cave_cache is Dictionary else {}
-	var surface := surface_height(x, z)
-	surface = _lower_open_surface(x, z, surface, cache)
-	# Dug-shaft cache peeks stay off the gameplay frame. A fill on this same
-	# thread already owns the cache lock. Skipping the dug walk leaves the seed
-	# surface and does not wait on that fill.
-	if _runs_on_main_thread() or _on_main_thread():
-		return surface
-	if _inside_fill():
-		return surface
-	return _lower_dug_shaft(x, z, surface, cache)
-
-
-func _lower_open_surface(x: int, z: int, surface: int, cache: Dictionary) -> int:
+func _lower_open_surface(x: int, z: int, surface: int, _cave_cache: Dictionary) -> int:
 	var top := surface - 1
 	if top < _bedrock_thickness:
 		return surface
-	var features := _caves_near(x, z, surface, cache)
+	var features := _caves_near(x, z, surface)
 	if features.is_empty():
 		return surface
 	var floor_y := surface
@@ -1740,6 +1726,7 @@ func _peek_generated_bytes(origin: Vector3i, scratch: Dictionary) -> PackedByteA
 		_note_dug_shaft_log("Moon generator failure: session cache has no peek_type_bytes.")
 		scratch[key] = false
 		return PackedByteArray()
+	# Peeked bytes are a snapshot. Callers may read them. They must not write them.
 	var bytes: PackedByteArray = _cache.peek_type_bytes(origin, 0)
 	if bytes.is_empty():
 		scratch[key] = false
@@ -1764,16 +1751,8 @@ func _note_dug_shaft_log(message: String) -> void:
 	if seen:
 		return
 	push_warning(message)
-	var file := FileAccess.open("res://temp/game.log", FileAccess.READ_WRITE)
-	if file == null:
-		file = FileAccess.open("res://temp/game.log", FileAccess.WRITE)
-	else:
-		file.seek_end()
-	if file == null:
+	if not _GameLog.append_line(message):
 		push_warning("Moon generator failure: could not write temp/game.log for a dug-shaft surprise.")
-		return
-	file.store_line(message)
-	file.close()
 
 
 static func _remember_main_thread() -> void:
@@ -1812,10 +1791,6 @@ static func _inside_fill() -> bool:
 	var depth := int(_reenter_depth.get(id, 0))
 	_reenter_mutex.unlock()
 	return depth > 0
-
-
-func _surface_from_hill(x: int, z: int, hill: float) -> int:
-	return _surface_from_drop(hill, _crater_drop(x, z))
 
 
 func _surface_from_drop(hill: float, drop: float) -> int:
@@ -1916,15 +1891,6 @@ func _sample_column(x: int, z: int) -> Vector2i:
 
 
 func _copy_balance() -> void:
-	_tiers = [
-		{"cell": 8, "radius_min": 2, "radius_max": 4, "rarity": 0.75, "salt": 41, "flat": false, "rim": 0},
-		{"cell": 14, "radius_min": 3, "radius_max": 7, "rarity": 0.90, "salt": 17, "flat": false, "rim": 0},
-		{"cell": 32, "radius_min": 6, "radius_max": 15, "rarity": 0.70, "salt": 91, "flat": false, "rim": 0},
-		{"cell": 96, "radius_min": 12, "radius_max": 25, "rarity": 0.40, "salt": 240, "flat": false, "rim": 0},
-		{"cell": 120, "radius_min": 22, "radius_max": 40, "rarity": 0.32, "salt": 613, "flat": false, "rim": 0},
-		{"cell": 180, "radius_min": 40, "radius_max": 70, "rarity": 0.28, "salt": 503, "flat": false, "rim": 0},
-		{"cell": 280, "radius_min": 90, "radius_max": 150, "rarity": 0.24, "salt": 809, "flat": true, "rim": 10},
-	]
 	_hill_amplitude = 1.0
 	_crater_rim_min_radius = 8
 	_crater_rim_gain = 0.08
@@ -1934,6 +1900,15 @@ func _copy_balance() -> void:
 	_crater_rim_width_max = 28
 	var balance := _balance_node()
 	if balance == null:
+		_tiers = [
+			{"cell": 8, "radius_min": 2, "radius_max": 4, "rarity": 0.75, "salt": 41, "flat": false, "rim": 0},
+			{"cell": 14, "radius_min": 3, "radius_max": 7, "rarity": 0.90, "salt": 17, "flat": false, "rim": 0},
+			{"cell": 32, "radius_min": 6, "radius_max": 15, "rarity": 0.70, "salt": 91, "flat": false, "rim": 0},
+			{"cell": 96, "radius_min": 12, "radius_max": 25, "rarity": 0.40, "salt": 240, "flat": false, "rim": 0},
+			{"cell": 120, "radius_min": 22, "radius_max": 40, "rarity": 0.32, "salt": 613, "flat": false, "rim": 0},
+			{"cell": 180, "radius_min": 40, "radius_max": 70, "rarity": 0.28, "salt": 503, "flat": false, "rim": 0},
+			{"cell": 280, "radius_min": 90, "radius_max": 150, "rarity": 0.24, "salt": 809, "flat": true, "rim": 10},
+		]
 		_ore_curves = _default_ore_curves()
 		_bind_ore_tables()
 		_remember_sky_cap()
@@ -1978,6 +1953,8 @@ func _bind_ore_tables() -> void:
 	var salts := PackedInt32Array()
 	var spans := PackedInt32Array()
 	var points: Array = []
+	var curve_at: Array = []
+	var table_len := maxi(_column_depth, 1) + int(ceili(_hill_amplitude)) + _crater_rim_height_max + 2
 	for curve in _ore_curves:
 		if not (curve is Dictionary):
 			continue
@@ -1987,20 +1964,29 @@ func _bind_ore_tables() -> void:
 			continue
 		ids.append(ore_id)
 		mins.append(int(entry.get("min_depth", 0)))
-		maxs.append(int(entry.get("max_depth", -1)))
+		var max_depth := int(entry.get("max_depth", -1))
+		maxs.append(max_depth)
 		salts.append(_ore_salt(ore_id))
 		spans.append(_ore_host_span(ore_id))
 		var raw_points: Variant = entry.get("points", PackedVector2Array())
+		var ore_points := PackedVector2Array()
 		if raw_points is PackedVector2Array:
-			points.append(raw_points)
-		else:
-			points.append(PackedVector2Array())
+			ore_points = raw_points
+		points.append(ore_points)
+		table_len = maxi(table_len, max_depth + 1)
+	for i in points.size():
+		var table := PackedFloat64Array()
+		table.resize(table_len)
+		for depth in table_len:
+			table[depth] = _curve_percent(points[i], depth)
+		curve_at.append(table)
 	_ore_ids = ids
 	_ore_mins = mins
 	_ore_maxs = maxs
 	_ore_salts = salts
 	_ore_spans = spans
 	_ore_points = points
+	_ore_curve_at = curve_at
 	_ore_count = ids.size()
 
 
@@ -2078,10 +2064,6 @@ func _hills(x: int, z: int) -> float:
 	n += sin(fx * -0.011 + fz * 0.021 + 1.3 + phase) * 0.30
 	n += (_value_noise2(x, z, 24) * 2.0 - 1.0) * 0.05
 	return n * _hill_amplitude
-
-
-func _crater_drop(x: int, z: int) -> float:
-	return _crater_sample(x, z).x
 
 
 ## Drop in x. Y is 2 on an ice ring, 1 on the regolith middle of a floor, 0 off every floor.
@@ -2242,7 +2224,7 @@ func _cave_height_may_hit(defn: Dictionary, y_bottom: int, y_top: int) -> bool:
 
 
 ## One column, for a surface sample outside a block fill. Same defs and the same bind.
-func _caves_near(x: int, z: int, surface: int, _cache: Dictionary) -> Array:
+func _caves_near(x: int, z: int, surface: int) -> Array:
 	var defs := _gather_block_caves(Vector3i(x, _bedrock_thickness, z), Vector3i.ONE, 1, _bedrock_thickness, surface)
 	return _caves_for_column(defs, x, z, surface, _bedrock_thickness, surface)
 
@@ -2684,7 +2666,8 @@ func _solid_id(x: int, y: int, z: int, surface: int, ice_top: bool, passed: Pack
 	for i in _ore_count:
 		if depth < _ore_mins[i] or depth > _ore_maxs[i]:
 			continue
-		if _curve_percent(_ore_points[i], depth) <= 0.0:
+		var curve_at: PackedFloat64Array = _ore_curve_at[i]
+		if depth < 0 or depth >= curve_at.size() or curve_at[depth] <= 0.0:
 			continue
 		var salt := _ore_salts[i]
 		if not _ore_site_hit(x, y, z, salt, _ore_spans[i]):

@@ -6,7 +6,7 @@ extends Node
 ## so the window draws this on a spatial overlay. Headless dummy renderer access-violates
 ## on that depth sample, so the headless check does not build this overlay.
 
-const _LOG_PATH := "res://temp/game.log"
+const _GameLog := preload("res://scripts/debug/game_log.gd")
 ## Sky cards sit at 2500 m. Terrain view is 256 m, so this cutoff keeps the sun,
 ## corona, giant, and starfield out of the aura.
 const _TERRAIN_CUTOFF_M := 2000.0
@@ -236,12 +236,4 @@ func _warn_once(message: String, build_failure: bool) -> void:
 			return
 		_build_warned = true
 	push_warning(message)
-	var file := FileAccess.open(_LOG_PATH, FileAccess.READ_WRITE)
-	if file == null:
-		file = FileAccess.open(_LOG_PATH, FileAccess.WRITE)
-	else:
-		file.seek_end()
-	if file == null:
-		return
-	file.store_line(message)
-	file.close()
+	_GameLog.append_line(message)
