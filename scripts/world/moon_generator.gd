@@ -46,6 +46,8 @@ static var _shelter_amount := 0.0
 ## _hole_keys marks a block a worker asked for because an opening continued through the floor.
 static var _skipped := {}
 static var _inflight := {}
+## Keys a worker or voxel request is filling right now. A missing active mark is a stuck in-flight key.
+static var _active_fills := {}
 static var _hole_keys := {}
 ## Bumps when the waiting list or the reach token changes. An idle scan does not queue more tasks.
 static var _list_serial := 0
@@ -64,6 +66,9 @@ static var _reject_logged := {}
 ## One session line per dug-shaft cache surprise. Not a second world cache.
 static var _dug_log_mutex := Mutex.new()
 static var _dug_logged := {}
+## One session line per kept in-circle block left empty, forgotten, or stuck in flight.
+static var _kept_log_mutex := Mutex.new()
+static var _kept_logged := {}
 static var _cached_type_bpp := 0
 static var _epoch := 0
 ## WorkerThreadPool fills in flight. Capped so the pool is not flooded.
@@ -228,6 +233,8 @@ func _generate_block_work(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, l
 	if shutting_down:
 		return
 	if _restore_cached(out_buffer, origin_in_voxels, lod):
+		_drop_paste_for_key(_block_key(origin_in_voxels, lod))
+		_clear_inflight(_block_key(origin_in_voxels, lod))
 		return
 	var block_size := out_buffer.get_size().x
 	if block_size <= 0:
@@ -241,41 +248,63 @@ func _generate_block_work(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, l
 	# Do not walk the waiting list and do not add_task: a busy pool would fill on this caller.
 	if _on_main_thread():
 		_defer_unsampled(origin_in_voxels, lod, block_size)
+		_note_kept_if_forgotten(origin_in_voxels, lod, block_size, "gameplay request left no waiting or in-flight record")
 		return
 	if shutting_down:
 		return
 	# The viewer handed this thread one block. A kept block is written here.
-	# An unfinished block is remembered and left as the empty buffer the engine keeps.
+	# A waiting or in-flight key does not skip that write. An unfinished block is remembered.
+	# If this call cannot finish the fill, the key stays waiting or in flight for a later paste.
 	# Do not add_task: a busy pool would fill on this caller.
 	var key := _block_key(origin_in_voxels, lod)
-	var took_paste := _drop_paste_for_key(key)
-	if not took_paste and _key_inflight(key):
-		return
-	if not took_paste and not _try_claim(key):
-		return
+	var paste_job := _take_paste_for_key(key)
+	if not paste_job.is_empty():
+		if _apply_paste_job_to_buffer(out_buffer, paste_job):
+			_forget_skipped(key)
+			_clear_inflight(key)
+			return
+		_restore_skipped(paste_job)
+	if not _key_inflight(key) and not _try_claim(key):
+		if not _key_inflight(key):
+			_defer_unsampled(origin_in_voxels, lod, block_size)
+			_note_kept_if_left_empty(origin_in_voxels, lod, block_size, "voxel request could not claim the block")
+			return
+	_mark_fill_active(key)
+	_remember_inflight_record(key, block_size, origin_in_voxels, lod)
 	var result := _fill_block(out_buffer, origin_in_voxels, lod)
 	if shutting_down:
-		_clear_inflight(key)
+		_publish_unfinished(key, _make_record(block_size, origin_in_voxels, lod, _BAND_UNKNOWN, _is_hole(key)))
+		_mark_fill_done_key(key)
 		return
 	if str(result.get("status", "")) == "abort":
 		_publish_unfinished(key, _make_record(block_size, origin_in_voxels, lod, _BAND_UNKNOWN, _is_hole(key)))
+		_mark_fill_done_key(key)
+		_note_kept_if_left_empty(origin_in_voxels, lod, block_size, "voxel request aborted before the kept fill finished")
 		return
 	if str(result.get("status", "")) == "unfinished":
 		var unfinished: Variant = result.get("record", {})
 		if unfinished is Dictionary:
 			_publish_unfinished(key, unfinished)
+			var band := int((unfinished as Dictionary).get("band", _BAND_UNKNOWN))
+			if band == _BAND_SURFACE or band == _BAND_SKY or band == _BAND_HOLE:
+				_note_kept_if_left_empty(origin_in_voxels, lod, block_size, "kept surface, sky, or hole fill returned unfinished")
 		else:
-			_clear_inflight(key)
+			_publish_unfinished(key, _make_record(block_size, origin_in_voxels, lod, _BAND_UNKNOWN, _is_hole(key)))
+			_note_kept_if_left_empty(origin_in_voxels, lod, block_size, "unfinished fill had no waiting record")
+		_mark_fill_done_key(key)
 		return
 	if str(result.get("status", "")) == "skip":
 		_forget_skipped(key)
 		_clear_inflight(key)
+		_mark_fill_done_key(key)
 		return
 	var raw_bytes: Variant = result.get("bytes", PackedByteArray())
 	if raw_bytes is PackedByteArray and _cache != null:
 		_cache.store_type_bytes(origin_in_voxels, lod, raw_bytes)
+	_drop_paste_for_key(key)
 	_forget_skipped(key)
 	_clear_inflight(key)
+	_mark_fill_done_key(key)
 
 
 ## Stores the viewer copy workers read. Does not touch the scene tree or sample terrain.
@@ -376,7 +405,8 @@ func _fill_skipped_on_worker(epoch: int) -> void:
 		return
 	# A new world already dropped this block. Do not put it back and do not sample.
 	if epoch != _epoch_now() or shutting_down:
-		_release_inflight(claimed["key"])
+		if shutting_down and epoch == _epoch_now():
+			_release_inflight(claimed["key"])
 		_note_fill_done()
 		return
 	if _on_main_thread() or str(claimed.get("token", "")) != _current_token():
@@ -401,8 +431,11 @@ func _run_skipped_fill(origin: Vector3i, lod: int, block_size: int, key: Vector4
 		return
 	if epoch != _epoch_now():
 		return
-	if shutting_down or block_size <= 0:
+	if shutting_down:
 		_release_inflight(key)
+		return
+	if block_size <= 0:
+		_restore_skipped(packed)
 		return
 	if not block_in_view_sphere(origin, block_size):
 		_restore_skipped(packed)
@@ -413,8 +446,10 @@ func _run_skipped_fill(origin: Vector3i, lod: int, block_size: int, key: Vector4
 		saved = _cache.peek_type_bytes(origin, lod)
 	if not saved.is_empty():
 		if shutting_down or epoch != _epoch_now():
-			if epoch == _epoch_now():
+			if shutting_down and epoch == _epoch_now():
 				_release_inflight(key)
+			elif epoch == _epoch_now():
+				_restore_skipped(packed)
 			return
 		if not block_in_view_sphere(origin, block_size):
 			_restore_skipped(packed)
@@ -424,20 +459,24 @@ func _run_skipped_fill(origin: Vector3i, lod: int, block_size: int, key: Vector4
 			_note_cache_reject(origin, saved.size())
 		else:
 			_enqueue_paste(origin, block_size, key, saved, epoch, record)
+			_mark_fill_done_key(key)
 			return
 	var buffer := VoxelBuffer.new()
 	buffer.create(block_size, block_size, block_size)
 	if shutting_down or epoch != _epoch_now() or _on_main_thread():
 		if epoch == _epoch_now():
-			if _on_main_thread():
-				_restore_skipped(packed)
-			else:
+			if shutting_down:
 				_release_inflight(key)
+			else:
+				_restore_skipped(packed)
 		return
+	_mark_fill_active(key)
 	var result := _fill_block(buffer, origin, lod)
 	if shutting_down or epoch != _epoch_now():
-		if epoch == _epoch_now():
+		if shutting_down and epoch == _epoch_now():
 			_release_inflight(key)
+		elif epoch == _epoch_now():
+			_restore_skipped(packed)
 		return
 	if _on_main_thread() or str(result.get("status", "")) == "abort":
 		_restore_skipped(packed)
@@ -447,11 +486,17 @@ func _run_skipped_fill(origin: Vector3i, lod: int, block_size: int, key: Vector4
 		if unfinished is Dictionary:
 			_publish_unfinished(key, unfinished)
 		else:
-			_release_inflight(key)
+			_restore_skipped(packed)
 		return
 	if str(result.get("status", "")) == "skip":
-		_forget_skipped(key)
-		_release_inflight(key)
+		# Sky bytes belong on the placeholder the engine still holds as empty.
+		var skip_bytes: Variant = result.get("bytes", PackedByteArray())
+		if skip_bytes is PackedByteArray and not (skip_bytes as PackedByteArray).is_empty():
+			_enqueue_paste(origin, block_size, key, skip_bytes, epoch, record, false)
+		else:
+			_restore_skipped(packed)
+			_note_kept_chunk_log(origin, lod, "Moon generator surprise: skip fill at (%d, %d, %d) lod %d had no sky bytes to paste." % [origin.x, origin.y, origin.z, lod])
+		_mark_fill_done_key(key)
 		return
 	if not block_in_view_sphere(origin, block_size):
 		_restore_skipped(packed)
@@ -461,13 +506,16 @@ func _run_skipped_fill(origin: Vector3i, lod: int, block_size: int, key: Vector4
 		_restore_skipped(packed)
 		return
 	# Bytes stay off the session map until the frame pastes them onto the placeholder.
-	_enqueue_paste(origin, block_size, key, raw_bytes, epoch, record)
+	_enqueue_paste(origin, block_size, key, raw_bytes, epoch, record, true)
+	_mark_fill_done_key(key)
 
 
-func _enqueue_paste(origin: Vector3i, block_size: int, key: Vector4i, bytes: PackedByteArray, epoch: int, record: Dictionary) -> void:
+func _enqueue_paste(origin: Vector3i, block_size: int, key: Vector4i, bytes: PackedByteArray, epoch: int, record: Dictionary, store_bytes: bool = true) -> void:
 	if epoch != _epoch_now() or shutting_down:
-		if epoch == _epoch_now():
+		if shutting_down and epoch == _epoch_now():
 			_release_inflight(key)
+		elif epoch == _epoch_now():
+			_restore_skipped({"key": key, "block_size": block_size, "record": record})
 		return
 	_paste_mutex.lock()
 	_pending_pastes.append({
@@ -477,8 +525,10 @@ func _enqueue_paste(origin: Vector3i, block_size: int, key: Vector4i, bytes: Pac
 		"bytes": bytes,
 		"epoch": epoch,
 		"record": record,
+		"store": store_bytes,
 	})
 	_paste_mutex.unlock()
+	_wake_waiting_list()
 
 
 ## Main thread. Pastes one buffer a worker already finished. Returns immediately when none is waiting.
@@ -556,7 +606,7 @@ static func _commit_paste(terrain: VoxelTerrain, job: Dictionary) -> void:
 	var origin: Vector3i = job["origin"]
 	var block_size := int(job["block_size"])
 	if not is_instance_valid(terrain):
-		_release_inflight(key)
+		_restore_skipped(job)
 		return
 	if not block_in_view_sphere(origin, block_size):
 		_restore_skipped(job)
@@ -578,14 +628,17 @@ static func _commit_paste(terrain: VoxelTerrain, job: Dictionary) -> void:
 		_restore_skipped(job)
 		return
 	if _paste_type_channel(terrain, origin, buffer as VoxelBuffer):
-		_store_pasted_bytes(terrain, origin, int(key.w), block_bytes)
+		if bool(job.get("store", true)):
+			_store_pasted_bytes(terrain, origin, int(key.w), block_bytes)
 		_forget_skipped(key)
 		_release_inflight(key)
 		_pasted_ready_block = true
 		return
 	if shutting_down or epoch != _epoch_now():
-		if epoch == _epoch_now():
+		if shutting_down and epoch == _epoch_now():
 			_release_inflight(key)
+		elif epoch == _epoch_now():
+			_restore_skipped(job)
 		return
 	# The fill is already done. Try these same bytes on a later frame.
 	_paste_mutex.lock()
@@ -673,8 +726,14 @@ static func _drop_pending_pastes(release_inflight: bool) -> void:
 		return
 	var epoch := _epoch_now()
 	for job in jobs:
-		if int(job["epoch"]) == epoch:
+		if not (job is Dictionary):
+			continue
+		if int(job["epoch"]) != epoch:
+			continue
+		if shutting_down:
 			_release_inflight(job["key"])
+		else:
+			_restore_skipped(job)
 
 
 static func _epoch_now() -> int:
@@ -964,7 +1023,9 @@ func _restore_cached(out_buffer: VoxelBuffer, origin: Vector3i, lod: int) -> boo
 	if not _apply_type_bytes(out_buffer, saved):
 		return false
 	# Saved bytes win over a later refill, including when the block is outside the play radius.
-	_forget_skipped(_block_key(origin, lod))
+	var key := _block_key(origin, lod)
+	_forget_skipped(key)
+	_clear_inflight(key)
 	return true
 
 
@@ -978,6 +1039,7 @@ static func _clear_view_state() -> void:
 	_epoch += 1
 	_skipped.clear()
 	_inflight.clear()
+	_active_fills.clear()
 	_hole_keys.clear()
 	_handoff.clear()
 	_list_serial += 1
@@ -991,6 +1053,9 @@ static func _clear_view_state() -> void:
 	_dug_log_mutex.lock()
 	_dug_logged.clear()
 	_dug_log_mutex.unlock()
+	_kept_log_mutex.lock()
+	_kept_logged.clear()
+	_kept_log_mutex.unlock()
 
 
 static func _block_key(origin: Vector3i, lod: int) -> Vector4i:
@@ -1002,8 +1067,15 @@ static func _on_main_thread() -> bool:
 
 
 static func _work_pending() -> bool:
+	_paste_mutex.lock()
+	var paste_waiting := not _pending_pastes.is_empty()
+	_paste_mutex.unlock()
 	_view_mutex.lock()
-	var pending := (not _skipped.is_empty() or not _handoff.is_empty()) and (_idle_serial != _list_serial or not _handoff.is_empty())
+	# Ranking stays awake while a kept block is skipped, in flight, or waiting to paste.
+	# Far depth and none records alone do not keep this true after the list is marked idle.
+	var pending := paste_waiting or not _handoff.is_empty() or not _inflight.is_empty()
+	if not pending:
+		pending = not _skipped.is_empty() and _idle_serial != _list_serial
 	_view_mutex.unlock()
 	return pending
 
@@ -1029,7 +1101,12 @@ static func _reach_token_of(center: Vector3, shelter: float, horizontal: float) 
 static func _defer_unsampled(origin: Vector3i, lod: int, block_size: int) -> void:
 	var key := _block_key(origin, lod)
 	_view_mutex.lock()
-	if not _inflight.has(key) and not _skipped.has(key):
+	if _inflight.has(key):
+		# A fill is already running, or a paste is still owed. Keep that record.
+		_view_mutex.unlock()
+		_recover_one_stale_inflight(key)
+		return
+	if not _skipped.has(key):
 		var hole := _hole_keys.has(key)
 		var band := _BAND_UNKNOWN
 		if hole:
@@ -1044,8 +1121,12 @@ static func _try_claim(key: Vector4i) -> bool:
 	if _inflight.has(key):
 		_view_mutex.unlock()
 		return false
+	var kept: Variant = true
+	if _skipped.has(key):
+		kept = _skipped[key]
 	_skipped.erase(key)
-	_inflight[key] = true
+	_inflight[key] = kept
+	_active_fills[key] = true
 	_view_mutex.unlock()
 	return true
 
@@ -1061,6 +1142,7 @@ static func _restore_skipped(entry: Dictionary) -> void:
 	var key: Vector4i = entry["key"]
 	_view_mutex.lock()
 	_inflight.erase(key)
+	_active_fills.erase(key)
 	if not _skipped.has(key):
 		var record: Variant = entry.get("record", null)
 		if record is Dictionary:
@@ -1092,6 +1174,7 @@ static func _forget_skipped(key: Vector4i) -> void:
 static func _release_inflight(key: Vector4i) -> void:
 	_view_mutex.lock()
 	_inflight.erase(key)
+	_active_fills.erase(key)
 	_hole_keys.erase(key)
 	_view_mutex.unlock()
 
@@ -1099,6 +1182,32 @@ static func _release_inflight(key: Vector4i) -> void:
 static func _clear_inflight(key: Vector4i) -> void:
 	_view_mutex.lock()
 	_inflight.erase(key)
+	_active_fills.erase(key)
+	_view_mutex.unlock()
+
+
+static func _mark_fill_active(key: Vector4i) -> void:
+	_view_mutex.lock()
+	_active_fills[key] = true
+	if not _inflight.has(key):
+		_inflight[key] = true
+	_view_mutex.unlock()
+
+
+static func _mark_fill_done_key(key: Vector4i) -> void:
+	_view_mutex.lock()
+	_active_fills.erase(key)
+	_view_mutex.unlock()
+
+
+static func _remember_inflight_record(key: Vector4i, block_size: int, origin: Vector3i, lod: int) -> void:
+	_view_mutex.lock()
+	if not (_inflight.get(key, null) is Dictionary):
+		var hole := _hole_keys.has(key)
+		var band := _BAND_UNKNOWN
+		if hole:
+			band = _BAND_HOLE
+		_inflight[key] = _make_record(block_size, origin, lod, band, hole)
 	_view_mutex.unlock()
 
 
@@ -1106,11 +1215,12 @@ static func _clear_inflight(key: Vector4i) -> void:
 ## The record is origin, lod, and block size, plus the terrain band and chunk steps.
 static func _publish_unfinished(key: Vector4i, record: Dictionary) -> void:
 	if record.is_empty():
-		_clear_inflight(key)
+		_restore_skipped(_inflight_entry(key))
 		return
 	var copy := record.duplicate()
 	_view_mutex.lock()
 	_inflight.erase(key)
+	_active_fills.erase(key)
 	if _hole_keys.has(key) or bool(copy.get("hole", false)):
 		copy["hole"] = true
 		_hole_keys[key] = true
@@ -1122,18 +1232,209 @@ static func _publish_unfinished(key: Vector4i, record: Dictionary) -> void:
 
 
 static func _drop_paste_for_key(key: Vector4i) -> bool:
+	return not _take_paste_for_key(key).is_empty()
+
+
+static func _take_paste_for_key(key: Vector4i) -> Dictionary:
 	_paste_mutex.lock()
-	var found := false
+	var found := {}
 	var kept: Array = []
 	for job in _pending_pastes:
-		if job is Dictionary and (job as Dictionary).get("key", null) == key:
-			found = true
+		if found.is_empty() and job is Dictionary and (job as Dictionary).get("key", null) == key:
+			found = job
 			continue
 		kept.append(job)
-	if found:
+	if not found.is_empty():
 		_pending_pastes = kept
 	_paste_mutex.unlock()
 	return found
+
+
+static func _pending_paste_has(key: Vector4i) -> bool:
+	_paste_mutex.lock()
+	var found := false
+	for job in _pending_pastes:
+		if job is Dictionary and (job as Dictionary).get("key", null) == key:
+			found = true
+			break
+	_paste_mutex.unlock()
+	return found
+
+
+static func _wake_waiting_list() -> void:
+	_view_mutex.lock()
+	_list_serial += 1
+	_view_mutex.unlock()
+
+
+static func _hole_keys_has(key: Vector4i) -> bool:
+	_view_mutex.lock()
+	var hole := _hole_keys.has(key)
+	_view_mutex.unlock()
+	return hole
+
+
+static func _handoff_has(key: Vector4i) -> bool:
+	_view_mutex.lock()
+	var found := false
+	for entry in _handoff:
+		if entry is Dictionary and (entry as Dictionary).get("key", null) == key:
+			found = true
+			break
+	_view_mutex.unlock()
+	return found
+
+
+static func _key_skipped(key: Vector4i) -> bool:
+	_view_mutex.lock()
+	var found := _skipped.has(key)
+	_view_mutex.unlock()
+	return found
+
+
+static func _inflight_entry(key: Vector4i) -> Dictionary:
+	_view_mutex.lock()
+	var raw: Variant = _inflight.get(key, true)
+	var hole := _hole_keys.has(key)
+	_view_mutex.unlock()
+	var origin := Vector3i(key.x, key.y, key.z)
+	var record: Dictionary
+	var block_size := 32
+	if raw is Dictionary:
+		record = (raw as Dictionary).duplicate()
+		block_size = int(record.get("block_size", 32))
+	else:
+		var band := _BAND_UNKNOWN
+		if hole:
+			band = _BAND_HOLE
+		record = _make_record(block_size, origin, int(key.w), band, hole)
+	return {
+		"key": key,
+		"origin": origin,
+		"lod": int(key.w),
+		"block_size": block_size,
+		"record": record,
+	}
+
+
+static func _kept_stream_busy() -> bool:
+	_paste_mutex.lock()
+	var paste_waiting := not _pending_pastes.is_empty()
+	_paste_mutex.unlock()
+	if paste_waiting:
+		return true
+	_view_mutex.lock()
+	var busy := not _handoff.is_empty() or not _inflight.is_empty()
+	_view_mutex.unlock()
+	return busy
+
+
+func _kept_record_pending(record: Dictionary, origin: Vector3i, lod: int, block_size: int, snap: Dictionary) -> bool:
+	if not bool(snap.get("ready", false)):
+		return true
+	var hole := bool(record.get("hole", false))
+	if not _geometry_allows(origin, block_size, lod, snap["center"], float(snap["shelter"]), hole, float(snap["horizontal"])):
+		return false
+	if float(snap["shelter"]) >= 1.0:
+		return true
+	var band := int(record.get("band", _BAND_UNKNOWN))
+	if band == _BAND_UNKNOWN or hole or band == _BAND_HOLE or band == _BAND_SURFACE or band == _BAND_SKY:
+		return true
+	if band == _BAND_DEPTH and _stored_step(record, snap["center"]) <= _NEAR_STEP:
+		return true
+	# Far depth and none stay on the list. They do not keep ranking awake by themselves.
+	return false
+
+
+func _recover_stale_inflight() -> void:
+	if shutting_down or _on_main_thread():
+		return
+	_view_mutex.lock()
+	var keys: Array = _inflight.keys()
+	_view_mutex.unlock()
+	for key in keys:
+		if shutting_down:
+			return
+		_recover_one_stale_inflight(key)
+
+
+static func _recover_one_stale_inflight(key: Vector4i) -> void:
+	if shutting_down:
+		return
+	_view_mutex.lock()
+	var inflight := _inflight.has(key)
+	var active := _active_fills.has(key)
+	_view_mutex.unlock()
+	if not inflight or active:
+		return
+	if _pending_paste_has(key) or _handoff_has(key):
+		return
+	var entry := _inflight_entry(key)
+	_restore_skipped(entry)
+	var origin: Vector3i = entry["origin"]
+	var block_size := int(entry["block_size"])
+	if not block_in_view_sphere(origin, block_size):
+		return
+	_note_kept_chunk_log(
+		origin,
+		int(key.w),
+		"Moon generator surprise: kept in-circle block at (%d, %d, %d) lod %d was stuck in flight and is waiting again."
+		% [origin.x, origin.y, origin.z, int(key.w)]
+	)
+
+
+func _apply_paste_job_to_buffer(out_buffer: VoxelBuffer, job: Dictionary) -> bool:
+	var raw_bytes: Variant = job.get("bytes", PackedByteArray())
+	if not (raw_bytes is PackedByteArray):
+		return false
+	var bytes: PackedByteArray = raw_bytes
+	if not _type_bytes_fit_buffer(out_buffer, bytes):
+		return false
+	if not _apply_type_bytes(out_buffer, bytes):
+		return false
+	if bool(job.get("store", true)) and _cache != null:
+		var origin: Vector3i = job["origin"]
+		_cache.store_type_bytes(origin, int((job["key"] as Vector4i).w), bytes)
+	return true
+
+
+static func _note_kept_if_forgotten(origin: Vector3i, lod: int, block_size: int, reason: String) -> void:
+	if not block_in_view_sphere(origin, block_size):
+		return
+	var key := _block_key(origin, lod)
+	if _key_skipped(key) or _key_inflight(key) or _pending_paste_has(key) or _handoff_has(key):
+		return
+	_note_kept_chunk_log(
+		origin,
+		lod,
+		"Moon generator surprise: kept in-circle block at (%d, %d, %d) lod %d was forgotten (%s)."
+		% [origin.x, origin.y, origin.z, lod, reason]
+	)
+
+
+static func _note_kept_if_left_empty(origin: Vector3i, lod: int, block_size: int, reason: String) -> void:
+	if not block_in_view_sphere(origin, block_size):
+		return
+	_note_kept_chunk_log(
+		origin,
+		lod,
+		"Moon generator surprise: kept in-circle block at (%d, %d, %d) lod %d was left empty (%s)."
+		% [origin.x, origin.y, origin.z, lod, reason]
+	)
+
+
+static func _note_kept_chunk_log(origin: Vector3i, lod: int, message: String) -> void:
+	var id := "%d,%d,%d,%d,%s" % [origin.x, origin.y, origin.z, lod, message]
+	_kept_log_mutex.lock()
+	var seen: bool = _kept_logged.has(id)
+	if not seen:
+		_kept_logged[id] = true
+	_kept_log_mutex.unlock()
+	if seen:
+		return
+	push_warning(message)
+	if not _GameLog.append_line(message):
+		push_warning("Moon generator failure: could not write temp/game.log for a kept-chunk surprise.")
 
 
 static func _store_pasted_bytes(terrain: VoxelTerrain, origin: Vector3i, lod: int, bytes: PackedByteArray) -> void:
@@ -1153,7 +1454,14 @@ func _store_type_bytes(origin: Vector3i, lod: int, bytes: PackedByteArray) -> vo
 
 
 static func _note_idle(serial: int) -> void:
+	_paste_mutex.lock()
+	var paste_waiting := not _pending_pastes.is_empty()
+	_paste_mutex.unlock()
 	_view_mutex.lock()
+	# Far depth and none records do not mark the list idle while kept work is still owed.
+	if paste_waiting or not _handoff.is_empty() or not _inflight.is_empty():
+		_view_mutex.unlock()
+		return
 	if _list_serial == serial:
 		_idle_serial = serial
 	_view_mutex.unlock()
@@ -1399,6 +1707,7 @@ static func _push_handoff(entry: Dictionary) -> void:
 func _claim_next_few() -> Dictionary:
 	if shutting_down or _on_main_thread():
 		return {}
+	_recover_stale_inflight()
 	var snap := _read_view()
 	var token := _current_token()
 	var pending := _snapshot_skipped()
@@ -1420,14 +1729,15 @@ func _claim_next_few() -> Dictionary:
 		var score := _score_stored(record, origin, lod, block_size, snap)
 		if score.is_empty():
 			# A column still needs its one sample. Do not treat the list as idle.
-			if int(record["band"]) == _BAND_UNKNOWN and float(snap["shelter"]) < 1.0:
-				if _geometry_allows(origin, block_size, lod, snap["center"], float(snap["shelter"]), bool(record.get("hole", false)), float(snap["horizontal"])):
-					band_pending = true
+			# Far depth and none score empty. They do not mark the list idle by themselves
+			# while an in-circle kept block is still waiting, in flight, or owed a paste.
+			if _kept_record_pending(record, origin, lod, block_size, snap):
+				band_pending = true
 			continue
 		entry["score"] = score
 		ranked.append(entry)
 	if ranked.is_empty():
-		if not band_pending:
+		if not band_pending and not _kept_stream_busy():
 			_note_idle(int(snap["serial"]))
 		return {}
 	# One pass. Keep the best few in _score_before order. Equal scores keep the earlier entry.

@@ -1,36 +1,45 @@
 shader_type spatial;
 
 // Airborne regolith dust. The block faces stay unpainted.
-// dust_map holds local surface height, a loaded mark, and target unscaled
-// sun and giant face gain. mote_map is the ramp map: group id, previous
-// settled sun and giant gain, and a loaded mark. Group id 0 uses the target.
-// Any other group mixes previous settled gain toward the target by that
-// group's progress 0-1. The look then combines lamps as the stronger of
-// mixed sun times sun fraction and mixed giant times giant fraction.
+// air_map is the smooth field: R height in meters, G loaded weight, B/A
+// blurred target unscaled sun and giant face gain. ramp_air_map is the
+// smooth previous-gain field: R/G blurred previous sun and giant gain.
+// mote_map is the discrete ramp map: group id, previous settled sun and
+// giant gain, and a loaded mark. Group id 0 uses the blurred target. Any
+// other group mixes previous gain from the smooth ramp-air field toward
+// that blurred target by the group's progress 0-1. The look then combines
+// lamps as the stronger of mixed sun times sun fraction and mixed giant
+// times giant fraction.
 // The march first jumps to the conservative dust band: stored height 0-255,
 // minus the 1 m onset, up to 255 plus the 20 m fade plus onset. It also
 // clips to the map square in XZ. Dust draw stays 256 m. That jump does not
 // use the camera column.
-// Neighboring map cells blend across the whole dust view: each sample
-// averages a 3 by 3 of map cell centers over about 4 m. Inside the nearby
-// 3 by 3 of 16 m chunks around camera_xz, that blend still ramps per cell.
-// About 1 m slices run only while the ray is steep and inside that nearby
-// dust, so looking straight up there still has no 2 m grid. Outside that
-// 3 by 3, the same cloud blend reads dust_map only and uses the stored face
-// target, skipping the ramp map. The 20 m height fade is integrated across
-// that far slice. A short fade at the nearby edge covers leftover ramp and
-// slice differences. The matched cloud keeps that fade from drawing a
-// moving square. Grit is the same two-octave noise on both sides of that
-// edge. World lock stays on world-space samples. The march does not split
-// on 2 m planes, sample terrain color or voxels, or run a shadow march.
-// Terrain hits use drawn depth. Empty sky and far hits may march up to 1024 m.
+// Neighboring map cells still blend across the whole dust view. Each march
+// sample reads the smooth air map once for height, loaded weight, and
+// blurred target gains, and reads the smooth ramp-air map once for previous
+// sun and giant gain. Nearby and far use that same field and that same live
+// mix. The live ramp reads the four neighboring ramp-map cells around the
+// sample, mixes each cell's previous gain toward the blurred target by that
+// cell's group progress, then blends those four mixed gains with the same
+// 2 m bilinear weights. A settled cell still uses the blurred target. A live
+// cell still eases over the grouped clock. Height and loaded weight still
+// come from the one air-map sample. Group ids stay on the discrete ramp map
+// for motes. Previous sun and giant gains come from the smooth ramp-air
+// field so a live ramp does not bring the 2 m cells back. One 2 m integrated
+// slice and one integrated 20 m layer weight run across the whole dust view,
+// including steep looks. Grit is the same two-octave noise across the whole
+// dust view. World lock stays on world-space samples. The march does not
+// split on 2 m planes, sample terrain color or voxels, or run a shadow
+// march. Terrain hits use drawn depth. Empty sky and far hits may march up
+// to 1024 m.
 // INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, SCREEN_UV, and CAMERA_POSITION_WORLD
 // stay in fragment(). Helpers must not name those builtins.
 
 render_mode unshaded, shadows_disabled, fog_disabled, cull_disabled, blend_mix, depth_draw_never, depth_test_disabled;
 
 uniform sampler2D depth_texture : hint_depth_texture, filter_nearest, repeat_disable;
-uniform sampler2D dust_map : filter_nearest, repeat_disable;
+uniform sampler2D air_map : filter_linear, repeat_disable;
+uniform sampler2D ramp_air_map : filter_linear, repeat_disable;
 uniform sampler2D mote_map : filter_nearest, repeat_disable;
 uniform vec3 dust_color = vec3(0.55, 0.52, 0.48);
 uniform float dust_amount = 0.0;
@@ -51,37 +60,19 @@ uniform float giant_frac = 0.0;
 // ramp_progress[i] is group i+1. Group id 0 is settled and uses the target.
 uniform float ramp_progress[16];
 uniform float ramp_group_count = 0.0;
-// Camera XZ from the fog overlay. Nearby 3 by 3 of 16 m chunks uses this.
-uniform vec2 camera_xz = vec2(0.0);
 
 // Map cell matches the 2 m snapped world map.
 const float CELL_M = 2.0;
 const int RAMP_GROUP_MAX = 16;
-// Short march slices so a near-vertical nearby sky ray still samples the dust layer.
-const float SLICE_CAP_M = 1.0;
-// Nearby shallow and far slices follow the 2 m map.
-const float FAR_SLICE_M = 2.0;
-// 3 by 3 cell centers span 4 m. Weight falls to 0 at this radius.
-const float BLEND_RADIUS_M = 4.0;
+// One integrated slice across the whole dust view, including steep looks.
+const float SLICE_M = 2.0;
 // Short fade at the surface and at the top of the 20 m layer.
 const float ONSET_FADE_M = 1.0;
 // Height is stored in 0 to 255. Empty cells stay 0.
 const float HEIGHT_STORE_MAX = 255.0;
-// 16 m play chunks. Nearby ramp and 1 m steep slices stay in the 3 by 3 around camera_xz.
-const float CHUNK_M = 16.0;
-// Short fade at the nearby edge for leftover ramp and slice differences.
-const float NEAR_EDGE_FADE_M = 4.0;
-// A look more than about 33 degrees from horizontal is steep.
-const float STEEP_Y = 0.55;
 // Dust draw stays on the 256 m map. A high camera may view that dust from view_from_m.
 // 1 - exp(-optical) reaches the 0.97 alpha cap at this optical depth.
 const float OPTICAL_ALPHA_CAP = 3.506557897;
-
-struct AirCell {
-	float loaded;
-	float height;
-	vec2 mixed;
-};
 
 float hash21(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -112,137 +103,48 @@ float ramp_progress_for_group(float group_id) {
 	return progress;
 }
 
-// Target unscaled sun/giant gain is dust_map B/A. Ramp map R is group id
-// 0-255, G/B are previous settled sun/giant gain. Group 0 uses the target.
-vec2 mixed_face_gains(vec4 dust_cell, vec4 ramp_cell) {
-	float target_sun = dust_cell.b;
-	float target_giant = dust_cell.a;
+// Target unscaled sun/giant gain is the blurred air-map B/A. Previous sun
+// and giant gain come from the smooth ramp-air field. Ramp map R is group
+// id 0-255. Group 0 uses the blurred target.
+vec2 mixed_face_gains(vec2 target, vec2 previous, vec4 ramp_cell) {
 	float group_id = round(ramp_cell.r * 255.0);
-	vec2 mixed = vec2(target_sun, target_giant);
+	vec2 mixed = target;
 	if (group_id >= 0.5) {
 		float progress = ramp_progress_for_group(group_id);
-		mixed.x = mix(ramp_cell.g, target_sun, progress);
-		mixed.y = mix(ramp_cell.b, target_giant, progress);
+		mixed.x = mix(previous.x, target.x, progress);
+		mixed.y = mix(previous.y, target.y, progress);
 	}
 	return mixed;
-}
-
-ivec2 map_texel_count() {
-	return textureSize(dust_map, 0);
 }
 
 bool cell_in_map(ivec2 cell, ivec2 texels) {
 	return cell.x >= 0 && cell.y >= 0 && cell.x < texels.x && cell.y < texels.y;
 }
 
-// Packed nearest cell. Height 0 or unloaded adds no dust.
-AirCell read_dust_texel(ivec2 cell, ivec2 texels, bool use_ramp) {
-	AirCell out_cell;
-	out_cell.loaded = 0.0;
-	out_cell.height = 0.0;
-	out_cell.mixed = vec2(0.0);
+// One neighboring ramp-map cell. A settled cell uses the blurred target. A
+// live cell mixes the smooth previous gain toward that target by that
+// cell's group progress. A cell outside the map stays on the target.
+vec2 mixed_cell_gains(vec2 target, vec2 previous, ivec2 cell, ivec2 texels) {
+	vec2 mixed = target;
 	if (cell_in_map(cell, texels)) {
-		vec4 dust_cell = texelFetch(dust_map, cell, 0);
-		float surface_y = dust_cell.r * 255.0;
-		if (surface_y > 0.0 && dust_cell.g >= 0.5) {
-			out_cell.loaded = 1.0;
-			out_cell.height = surface_y;
-			if (use_ramp) {
-				vec4 ramp_cell = texelFetch(mote_map, cell, 0);
-				out_cell.mixed = mixed_face_gains(dust_cell, ramp_cell);
-			} else {
-				out_cell.mixed = vec2(dust_cell.b, dust_cell.a);
-			}
-		}
-	}
-	return out_cell;
-}
-
-ivec2 nearest_cell_index(vec2 world_xz) {
-	vec2 local = (world_xz - map_origin) / CELL_M - vec2(0.5);
-	vec2 nearest = floor(local + vec2(0.5));
-	return ivec2(nearest);
-}
-
-// Smooth weight over the 4 m cloud neighborhood. Distance is world meters
-// from the sample to that cell center.
-float blend_weight(vec2 world_xz, ivec2 cell) {
-	vec2 cell_center = map_origin + (vec2(cell) + vec2(0.5)) * CELL_M;
-	float dist_m = length(world_xz - cell_center);
-	float radius = max(BLEND_RADIUS_M, 0.001);
-	float t = clamp(1.0 - dist_m / radius, 0.0, 1.0);
-	return t * t * (3.0 - 2.0 * t);
-}
-
-// Nine cell centers around world XZ, about a 4 m neighborhood. Nearby
-// samples pass use_ramp so ramp mix stays per cell. Far samples pass
-// false and read dust_map only, using the stored face target. Height
-// averages only loaded cells so an empty neighbor does not pull the
-// surface down. Mixed gains keep the unloaded zeros, so empty air adds
-// no dust. Loaded weight is the same neighborhood blend.
-AirCell blend_air_column(vec2 world_xz, bool use_ramp) {
-	AirCell blended;
-	blended.loaded = 0.0;
-	blended.height = 0.0;
-	blended.mixed = vec2(0.0);
-	ivec2 texels = map_texel_count();
-	ivec2 nearest = nearest_cell_index(world_xz);
-	float weight_sum = 0.0;
-	float loaded_sum = 0.0;
-	float height_w = 0.0;
-	float height_sum = 0.0;
-	vec2 mixed_sum = vec2(0.0);
-	for (int iz = 0; iz < 3; iz++) {
-		for (int ix = 0; ix < 3; ix++) {
-			ivec2 cell = nearest + ivec2(ix - 1, iz - 1);
-			AirCell sample_cell = read_dust_texel(cell, texels, use_ramp);
-			float w = blend_weight(world_xz, cell);
-			weight_sum += w;
-			loaded_sum += w * sample_cell.loaded;
-			height_w += w * sample_cell.loaded;
-			height_sum += w * sample_cell.height * sample_cell.loaded;
-			mixed_sum += w * sample_cell.mixed;
-		}
-	}
-	if (weight_sum > 0.0001) {
-		blended.loaded = loaded_sum / weight_sum;
-		blended.mixed = mixed_sum / weight_sum;
-	}
-	if (height_w > 0.0001) {
-		blended.height = height_sum / height_w;
-	}
-	return blended;
-}
-
-// Same 3 by 3 / 4 m cloud as nearby air. Stored face target from dust_map
-// B/A. No ramp map.
-AirCell far_air_column(vec2 world_xz) {
-	return blend_air_column(world_xz, false);
-}
-
-AirCell mix_air_column(AirCell far_cell, AirCell near_cell, float near_w) {
-	AirCell mixed;
-	mixed.loaded = mix(far_cell.loaded, near_cell.loaded, near_w);
-	mixed.mixed = mix(far_cell.mixed, near_cell.mixed, near_w);
-	mixed.height = far_cell.height;
-	if (far_cell.loaded > 0.0001 && near_cell.loaded > 0.0001) {
-		mixed.height = mix(far_cell.height, near_cell.height, near_w);
-	} else if (near_cell.loaded > 0.0001) {
-		mixed.height = near_cell.height;
+		vec4 ramp_cell = texelFetch(mote_map, cell, 0);
+		mixed = mixed_face_gains(target, previous, ramp_cell);
 	}
 	return mixed;
 }
 
-// Nearby 3 by 3 of 16 m chunks around camera_xz, matching the mote box.
-float nearby_weight(vec2 world_xz) {
-	vec2 chunk = floor(camera_xz / CHUNK_M) * CHUNK_M;
-	vec2 box_min = chunk - vec2(CHUNK_M);
-	vec2 box_max = chunk + vec2(CHUNK_M * 2.0);
-	vec2 outside = max(box_min - world_xz, world_xz - box_max);
-	outside = max(outside, vec2(0.0));
-	float dist_m = length(outside);
-	float fade_m = max(NEAR_EDGE_FADE_M, 0.001);
-	return 1.0 - smoothstep(0.0, fade_m, dist_m);
+// Four neighboring ramp-map cells around the sample, mixed per cell, then
+// blended with the same 2 m bilinear weights as a linear map sample.
+vec2 bilinear_live_ramp_mix(vec2 world_xz, vec2 target, vec2 previous, ivec2 texels) {
+	vec2 local = (world_xz - map_origin) / CELL_M - vec2(0.5);
+	vec2 base = floor(local);
+	vec2 f = fract(local);
+	ivec2 cell00 = ivec2(base);
+	vec2 g00 = mixed_cell_gains(target, previous, cell00, texels);
+	vec2 g10 = mixed_cell_gains(target, previous, cell00 + ivec2(1, 0), texels);
+	vec2 g01 = mixed_cell_gains(target, previous, cell00 + ivec2(0, 1), texels);
+	vec2 g11 = mixed_cell_gains(target, previous, cell00 + ivec2(1, 1), texels);
+	return mix(mix(g00, g10, f.x), mix(g01, g11, f.x), f.y);
 }
 
 float face_exposure(vec2 mixed) {
@@ -266,7 +168,7 @@ float height_layer_weight(float above, float fade, float onset) {
 	return weight;
 }
 
-// Average the 20 m fade across a far slice instead of many 1 m midpoints.
+// Average the 20 m fade across the slice instead of a midpoint sample.
 float integrate_layer_weight(float y0, float y1, float surface, float fade, float onset) {
 	float a0 = y0 - surface;
 	float a1 = y1 - surface;
@@ -277,8 +179,7 @@ float integrate_layer_weight(float y0, float y1, float surface, float fade, floa
 	return (f0 + 4.0 * fm + f1) / 6.0;
 }
 
-// Two-octave grit on both sides of the nearby edge, so a one-octave far
-// grit cannot redraw the ring.
+// Two-octave grit across the whole dust view.
 float nearby_grit(vec3 p) {
 	float grit_a = value_noise(p.xz * 0.37 + vec2(p.y * 0.11, 0.0));
 	float grit_b = value_noise(p.xz * 1.15 + vec2(4.7, p.y * 0.29));
@@ -373,11 +274,11 @@ void fragment() {
 		t_exit = map_z.y;
 		if (t_exit > t_enter + 0.001) {
 			// After the empty-air jump, MAX_STEPS covers the in-layer path.
-			// The map square is up to 512 m. Nearby steep slices are 1 m over
-			// about 56 m. The rest of a long in-band path uses 2 m slices.
+			// The map square is up to 512 m. Slices stay 2 m across the whole
+			// dust view and integrate the 20 m fade.
 			const int MAX_STEPS = 448;
+			ivec2 ramp_texels = textureSize(mote_map, 0);
 			float traveled = t_enter;
-			bool steep = abs(ray_dir.y) >= STEEP_Y;
 			for (int i = 0; i < MAX_STEPS; i++) {
 				if (optical >= OPTICAL_ALPHA_CAP) {
 					break;
@@ -387,12 +288,7 @@ void fragment() {
 					break;
 				}
 				vec3 p_now = cam + ray_dir * traveled;
-				float near_w_now = nearby_weight(p_now.xz);
-				float slice_cap = FAR_SLICE_M;
-				if (near_w_now > 0.0 && steep) {
-					slice_cap = SLICE_CAP_M;
-				}
-				float slice = min(remain, slice_cap);
+				float slice = min(remain, SLICE_M);
 				if (slice <= 0.000001) {
 					slice = min(remain, 0.0001);
 				}
@@ -402,32 +298,22 @@ void fragment() {
 				traveled += slice;
 				vec2 uv = (p.xz - map_origin) / extent;
 				if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
-					float near_w = nearby_weight(p.xz);
-					AirCell column;
-					column.loaded = 0.0;
-					column.height = 0.0;
-					column.mixed = vec2(0.0);
-					if (near_w >= 0.999) {
-						column = blend_air_column(p.xz, true);
-					} else if (near_w <= 0.001) {
-						column = far_air_column(p.xz);
-					} else {
-						column = mix_air_column(far_air_column(p.xz), blend_air_column(p.xz, true), near_w);
-					}
-					if (column.loaded > 0.0001 && column.height > 0.0) {
-						float face_exp = face_exposure(column.mixed);
+					vec4 air = texture(air_map, uv);
+					float loaded = air.g;
+					float height = air.r;
+					vec2 target = vec2(air.b, air.a);
+					vec4 ramp_air = texture(ramp_air_map, uv);
+					vec2 mixed = bilinear_live_ramp_mix(
+						p.xz,
+						target,
+						vec2(ramp_air.r, ramp_air.g),
+						ramp_texels
+					);
+					if (loaded > 0.0001 && height > 0.0) {
+						float face_exp = face_exposure(mixed);
 						if (face_exp > 0.0001) {
-							float layer = 0.0;
-							if (near_w >= 0.999) {
-								layer = height_layer_weight(p.y - column.height, fade, onset);
-							} else if (near_w <= 0.001) {
-								layer = integrate_layer_weight(p0.y, p1.y, column.height, fade, onset);
-							} else {
-								float near_layer = height_layer_weight(p.y - column.height, fade, onset);
-								float far_layer = integrate_layer_weight(p0.y, p1.y, column.height, fade, onset);
-								layer = mix(far_layer, near_layer, near_w);
-							}
-							float dens = face_exp * layer * column.loaded;
+							float layer = integrate_layer_weight(p0.y, p1.y, height, fade, onset);
+							float dens = face_exp * layer * loaded;
 							if (dens > 0.0001) {
 								float grit = nearby_grit(p);
 								optical += dust_amount * dens * grit * density_scale * slice;

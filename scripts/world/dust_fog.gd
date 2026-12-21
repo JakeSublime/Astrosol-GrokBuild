@@ -3,17 +3,25 @@ extends Node
 ## Environment depth fog stays off. Block faces stay unpainted.
 ## One eased amount follows sky radiation. A worker fills a snapped world map
 ## of local surface height, loaded cells, and unscaled majority-lit top-face
-## lamp exposure. Fog and motes share that one bake. Each lamp gets one
-## heightfield horizon sweep across the 2 m map, walked from the lamp side. A
-## top face is shown only when it sits above the incoming horizon. A lit wall
-## does not fill a shaded floor. The old mote map now holds ramp-group ids and
+## lamp exposure. After that discrete bake, the same worker writes a smooth
+## air map of blurred height, loaded weight, and target sun and giant gain,
+## using the 3 by 3 / about 4 m weights the air shader used to walk. After
+## that blur, the same worker writes a second smooth ramp-air map of blurred
+## previous sun and giant gain with those same weights. Unloaded neighbors
+## add no dust. Fog air reads the smooth air field and the smooth ramp-air
+## field. Motes stay on the discrete maps. Each lamp gets one heightfield
+## horizon sweep across the 2 m map, walked from the lamp side. A top face
+## is shown only when it sits above the incoming horizon. A lit wall does
+## not fill a shaded floor. The old mote map now holds ramp-group ids and
 ## previous sun and giant gains. The first map covers the loaded nearby view.
-## Later maps grow with that view out to the 256 m edge. Bake, displayed-gain
+## Later maps grow with that view out to the 256 m edge. Bake, blur, displayed-gain
 ## lookup, and ramp grouping stay on the worker. The frame pastes at most one
-## finished map, writes live lamp uniforms, camera XZ, and advances the few
+## finished map, installing the discrete maps, the air map, and the ramp-air
+## map together, writes live lamp uniforms, camera XZ, and advances the few
 ## ramp clocks from world time. Scripts stay off the frame unless the frame
-## itself must update them. Shaders mix previous sun and giant gain toward the
-## stored target by group progress, then scale by the live lamp fraction.
+## itself must update them. Air dust mixes previous sun and giant gain toward
+## the blurred target by group progress across the whole dust view, then
+## scales by the live lamp fraction.
 
 const REGOLITH_PATH := "res://assets/art/voxels/regolith/regolith.png"
 const _GameLog := preload("res://scripts/debug/game_log.gd")
@@ -28,6 +36,10 @@ const VIEW_FROM_M := 1024.0
 const HEIGHT_FADE_M := 20.0
 ## Map cell. The map stays locked to world xz.
 const MAP_CELL_M := 2.0
+## Same 3 by 3 / about 4 m neighborhood the air shader used to walk.
+const AIR_BLEND_RADIUS_M := 4.0
+## Overlay covers the view with this small margin. Full resolution stays.
+const OVERLAY_COVER := 1.08
 ## 16 m play chunks. Motes stay in the 3 by 3 around the player.
 const MOTE_CHUNK_M := 16.0
 ## Candidate stored edges. The worker reads the real edge from cache byte size.
@@ -79,6 +91,10 @@ var _map_texture: ImageTexture
 var _map_image: Image
 var _mote_texture: ImageTexture
 var _mote_image: Image
+var _air_texture: ImageTexture
+var _air_image: Image
+var _ramp_air_texture: ImageTexture
+var _ramp_air_image: Image
 var _map_origin := Vector2.ZERO
 var _map_extent := 512.0
 var _have_map := false
@@ -169,6 +185,8 @@ class _MapTask extends RefCounted:
 	static var _pending_ready := false
 	static var _pending_bytes := PackedByteArray()
 	static var _pending_mote_bytes := PackedByteArray()
+	static var _pending_air_bytes := PackedByteArray()
+	static var _pending_ramp_air_bytes := PackedByteArray()
 	static var _pending_origin := Vector2.ZERO
 	static var _pending_extent := 512.0
 	static var _pending_side := 0
@@ -223,6 +241,8 @@ class _MapTask extends RefCounted:
 	var store_block := 0
 	var _store_size_logged := false
 	var _exposure_bake_logged := false
+	var _air_bake_logged := false
+	var _ramp_air_bake_logged := false
 	var _ramp_overflow_logged := false
 	var _ramp_keep_join_logged := false
 
@@ -254,6 +274,8 @@ class _MapTask extends RefCounted:
 		var job := {
 			"bytes": _pending_bytes,
 			"mote_bytes": _pending_mote_bytes,
+			"air_bytes": _pending_air_bytes,
+			"ramp_air_bytes": _pending_ramp_air_bytes,
 			"origin": _pending_origin,
 			"extent": _pending_extent,
 			"side": _pending_side,
@@ -272,6 +294,8 @@ class _MapTask extends RefCounted:
 		}
 		_pending_bytes = PackedByteArray()
 		_pending_mote_bytes = PackedByteArray()
+		_pending_air_bytes = PackedByteArray()
+		_pending_ramp_air_bytes = PackedByteArray()
 		_pending_slot_keys = PackedStringArray()
 		_pending_lock_sun = {}
 		_pending_lock_giant = {}
@@ -284,6 +308,8 @@ class _MapTask extends RefCounted:
 	static func _publish(
 		bytes: PackedByteArray,
 		mote_bytes: PackedByteArray,
+		air_bytes: PackedByteArray,
+		ramp_air_bytes: PackedByteArray,
 		map_origin: Vector2,
 		map_extent: float,
 		map_side: int,
@@ -307,6 +333,8 @@ class _MapTask extends RefCounted:
 			return
 		_pending_bytes = bytes
 		_pending_mote_bytes = mote_bytes
+		_pending_air_bytes = air_bytes
+		_pending_ramp_air_bytes = ramp_air_bytes
 		_pending_origin = map_origin
 		_pending_extent = map_extent
 		_pending_side = map_side
@@ -406,6 +434,8 @@ class _MapTask extends RefCounted:
 				_publish(
 					PackedByteArray(),
 					PackedByteArray(),
+					PackedByteArray(),
+					PackedByteArray(),
 					origin,
 					extent,
 					side,
@@ -432,10 +462,26 @@ class _MapTask extends RefCounted:
 			_note_exposure_bake("Dust fog failed: exposure bake produced a short world map, so that map was not published.")
 			release_worker()
 			return
+		var air_bytes := _bake_air_map(bytes)
+		if air_bytes.size() != side * side * 16:
+			_note_slow_shadow_bake(Time.get_ticks_msec() - bake_started)
+			if not _Moon.shutting_down and not stopping:
+				_note_air_bake("Dust fog failed: air map blur could not be built, so the last good maps stay.")
+			release_worker()
+			return
+		var ramp_air_bytes := _bake_ramp_air_map(bytes, mote_bytes)
+		if ramp_air_bytes.size() != side * side * 16:
+			_note_slow_shadow_bake(Time.get_ticks_msec() - bake_started)
+			if not _Moon.shutting_down and not stopping:
+				_note_ramp_air_bake("Dust fog failed: ramp-air map blur could not be built, so the last good maps stay.")
+			release_worker()
+			return
 		_note_slow_shadow_bake(Time.get_ticks_msec() - bake_started)
 		_publish(
 			bytes,
 			mote_bytes,
+			air_bytes,
+			ramp_air_bytes,
 			origin,
 			extent,
 			side,
@@ -459,6 +505,146 @@ class _MapTask extends RefCounted:
 		_exposure_bake_logged = true
 		push_warning(message)
 		_GameLog.append_line(message)
+
+	func _note_air_bake(message: String) -> void:
+		if _air_bake_logged:
+			return
+		_air_bake_logged = true
+		push_warning(message)
+		_GameLog.append_line(message)
+
+	func _note_ramp_air_bake(message: String) -> void:
+		if _ramp_air_bake_logged:
+			return
+		_ramp_air_bake_logged = true
+		push_warning(message)
+		_GameLog.append_line(message)
+
+	## Same 3 by 3 / about 4 m weights the air shader used to walk. Height
+	## averages only loaded neighbors. Unloaded neighbors add no dust.
+	func _air_blend_weight(world_xz: Vector2, ix: int, iz: int) -> float:
+		var cell_center := origin + Vector2(float(ix) + 0.5, float(iz) + 0.5) * cell_m
+		var dist_m := world_xz.distance_to(cell_center)
+		var radius := maxf(AIR_BLEND_RADIUS_M, 0.001)
+		var t := clampf(1.0 - dist_m / radius, 0.0, 1.0)
+		return t * t * (3.0 - 2.0 * t)
+
+	func _read_discrete_air_cell(bytes: PackedByteArray, ix: int, iz: int) -> Dictionary:
+		var cell := {"loaded": 0.0, "height": 0.0, "sun": 0.0, "giant": 0.0}
+		if ix < 0 or iz < 0 or ix >= side or iz >= side:
+			return cell
+		var o := (iz * side + ix) * 4
+		if o + 3 >= bytes.size():
+			return cell
+		var height := float(bytes[o])
+		if height > 0.0 and bytes[o + 1] >= 128:
+			cell["loaded"] = 1.0
+			cell["height"] = height
+			cell["sun"] = float(bytes[o + 2]) / 255.0
+			cell["giant"] = float(bytes[o + 3]) / 255.0
+		return cell
+
+	## After the discrete bake, write one air texel per 2 m cell. R height in
+	## meters, G loaded weight, B target sun gain, A target giant gain.
+	func _bake_air_map(bytes: PackedByteArray) -> PackedByteArray:
+		var count := side * side
+		if side <= 1 or cell_m <= 0.0 or bytes.size() < count * 4:
+			return PackedByteArray()
+		var floats := PackedFloat32Array()
+		floats.resize(count * 4)
+		for iz in side:
+			if _Moon.shutting_down or stopping:
+				return PackedByteArray()
+			for ix in side:
+				var world_xz := Vector2(
+					origin.x + (float(ix) + 0.5) * cell_m,
+					origin.y + (float(iz) + 0.5) * cell_m
+				)
+				var weight_sum := 0.0
+				var loaded_sum := 0.0
+				var height_w := 0.0
+				var height_sum := 0.0
+				var sun_sum := 0.0
+				var giant_sum := 0.0
+				for nz in range(iz - 1, iz + 2):
+					for nx in range(ix - 1, ix + 2):
+						var sample_cell := _read_discrete_air_cell(bytes, nx, nz)
+						var w := _air_blend_weight(world_xz, nx, nz)
+						weight_sum += w
+						loaded_sum += w * float(sample_cell["loaded"])
+						height_w += w * float(sample_cell["loaded"])
+						height_sum += w * float(sample_cell["height"]) * float(sample_cell["loaded"])
+						sun_sum += w * float(sample_cell["sun"])
+						giant_sum += w * float(sample_cell["giant"])
+				var height := 0.0
+				var loaded_w := 0.0
+				var sun := 0.0
+				var giant := 0.0
+				if weight_sum > 0.0001:
+					loaded_w = loaded_sum / weight_sum
+					sun = sun_sum / weight_sum
+					giant = giant_sum / weight_sum
+				if height_w > 0.0001:
+					height = height_sum / height_w
+				var o := (iz * side + ix) * 4
+				floats[o] = height
+				floats[o + 1] = loaded_w
+				floats[o + 2] = sun
+				floats[o + 3] = giant
+		return floats.to_byte_array()
+
+	func _read_discrete_ramp_air_cell(bytes: PackedByteArray, mote_bytes: PackedByteArray, ix: int, iz: int) -> Dictionary:
+		var cell := {"loaded": 0.0, "sun": 0.0, "giant": 0.0}
+		if ix < 0 or iz < 0 or ix >= side or iz >= side:
+			return cell
+		var o := (iz * side + ix) * 4
+		if o + 3 >= bytes.size() or o + 3 >= mote_bytes.size():
+			return cell
+		var height := float(bytes[o])
+		if height > 0.0 and bytes[o + 1] >= 128:
+			cell["loaded"] = 1.0
+			cell["sun"] = float(mote_bytes[o + 1]) / 255.0
+			cell["giant"] = float(mote_bytes[o + 2]) / 255.0
+		return cell
+
+	## After the discrete bake and the air-map blur, write one ramp-air texel
+	## per 2 m cell. R previous sun gain, G previous giant gain. Same 3 by 3 /
+	## about 4 m weights as the air map. Unloaded neighbors add no dust.
+	func _bake_ramp_air_map(bytes: PackedByteArray, mote_bytes: PackedByteArray) -> PackedByteArray:
+		var count := side * side
+		if side <= 1 or cell_m <= 0.0 or bytes.size() < count * 4 or mote_bytes.size() < count * 4:
+			return PackedByteArray()
+		var floats := PackedFloat32Array()
+		floats.resize(count * 4)
+		for iz in side:
+			if _Moon.shutting_down or stopping:
+				return PackedByteArray()
+			for ix in side:
+				var world_xz := Vector2(
+					origin.x + (float(ix) + 0.5) * cell_m,
+					origin.y + (float(iz) + 0.5) * cell_m
+				)
+				var weight_sum := 0.0
+				var sun_sum := 0.0
+				var giant_sum := 0.0
+				for nz in range(iz - 1, iz + 2):
+					for nx in range(ix - 1, ix + 2):
+						var sample_cell := _read_discrete_ramp_air_cell(bytes, mote_bytes, nx, nz)
+						var w := _air_blend_weight(world_xz, nx, nz)
+						weight_sum += w
+						sun_sum += w * float(sample_cell["sun"])
+						giant_sum += w * float(sample_cell["giant"])
+				var sun := 0.0
+				var giant := 0.0
+				if weight_sum > 0.0001:
+					sun = sun_sum / weight_sum
+					giant = giant_sum / weight_sum
+				var o := (iz * side + ix) * 4
+				floats[o] = sun
+				floats[o + 1] = giant
+				floats[o + 2] = 0.0
+				floats[o + 3] = 0.0
+		return floats.to_byte_array()
 
 	## The cheap horizon bake stayed on the worker. Log once if it still ran long.
 	func _note_slow_shadow_bake(elapsed_ms: int) -> void:
@@ -1542,9 +1728,10 @@ func _ease_amount(target: float, step: float) -> void:
 	_strength = maxf(_strength, 0.0)
 
 
-## Frame paste uploads the two finished images and binds the published group
-## clocks. Bake and grouping stay on the worker. This paste does not flood-fill,
-## compact, merge, sample voxels, or scan the map.
+## Frame paste uploads the finished discrete maps, the air map, and the
+## ramp-air map together and binds the published group clocks. Bake, blur,
+## and grouping stay on the worker. This paste does not flood-fill, compact,
+## merge, sample voxels, or scan the map.
 func _install_finished_map() -> void:
 	var job := _MapTask.take_job()
 	if job.is_empty() and _map_task != null and not _MapTask.worker_busy():
@@ -1560,12 +1747,20 @@ func _install_finished_map() -> void:
 		return
 	var bytes: PackedByteArray = job["bytes"]
 	var mote_bytes: PackedByteArray = job.get("mote_bytes", PackedByteArray())
+	var air_bytes: PackedByteArray = job.get("air_bytes", PackedByteArray())
+	var ramp_air_bytes: PackedByteArray = job.get("ramp_air_bytes", PackedByteArray())
 	var side := int(job["side"])
 	if side <= 1 or bytes.size() < side * side * 4:
 		_append_game_log("Dust fog surprise: finished world map was empty, so the previous map stays.")
 		return
 	if mote_bytes.size() < side * side * 4:
 		_append_game_log("Dust fog surprise: finished ramp map was empty, so the previous map stays.")
+		return
+	if air_bytes.size() < side * side * 16:
+		_append_game_log("Dust fog failed: finished air map was empty, so the last good maps stay.")
+		return
+	if ramp_air_bytes.size() < side * side * 16:
+		_append_game_log("Dust fog failed: finished ramp-air map was empty, so the last good maps stay.")
 		return
 	# Cache bytes were not readable yet. Keep any previous map and retry.
 	if not bool(job.get("loaded", false)):
@@ -1589,8 +1784,18 @@ func _install_finished_map() -> void:
 	if mote_image == null:
 		_append_game_log("Dust fog failed: could not build the ramp map image.")
 		return
+	var air_image := Image.create_from_data(side, side, false, Image.FORMAT_RGBAF, air_bytes)
+	if air_image == null:
+		_append_game_log("Dust fog failed: could not build the air map image, so the last good maps stay.")
+		return
+	var ramp_air_image := Image.create_from_data(side, side, false, Image.FORMAT_RGBAF, ramp_air_bytes)
+	if ramp_air_image == null:
+		_append_game_log("Dust fog failed: could not build the ramp-air map image, so the last good maps stay.")
+		return
 	_map_image = image
 	_mote_image = mote_image
+	_air_image = air_image
+	_ramp_air_image = ramp_air_image
 	_installed_dust = bytes
 	_installed_ramp = mote_bytes
 	_installed_side = side
@@ -1602,6 +1807,14 @@ func _install_finished_map() -> void:
 		_mote_texture = ImageTexture.create_from_image(mote_image)
 	else:
 		_mote_texture.set_image(mote_image)
+	if _air_texture == null:
+		_air_texture = ImageTexture.create_from_image(air_image)
+	else:
+		_air_texture.set_image(air_image)
+	if _ramp_air_texture == null:
+		_ramp_air_texture = ImageTexture.create_from_image(ramp_air_image)
+	else:
+		_ramp_air_texture.set_image(ramp_air_image)
 	_map_origin = job["origin"]
 	_map_extent = float(job["extent"])
 	_map_anchor = job["anchor"]
@@ -1983,6 +2196,10 @@ func _write_look() -> void:
 		_write_param_if_changed(_overlay_material, _air_look, &"view_edge_m", EDGE_M)
 		_write_param_if_changed(_overlay_material, _air_look, &"view_from_m", VIEW_FROM_M)
 		_write_param_if_changed(_overlay_material, _air_look, &"have_map", 1.0 if _have_map else 0.0)
+		if _air_texture != null:
+			_write_param_if_changed(_overlay_material, _air_look, &"air_map", _air_texture)
+		if _ramp_air_texture != null:
+			_write_param_if_changed(_overlay_material, _air_look, &"ramp_air_map", _ramp_air_texture)
 	if _mote_material != null:
 		_write_shared_uniforms(_mote_material, _mote_look)
 	_set_particles(_strength)
@@ -2042,7 +2259,7 @@ func _place_overlay(camera: Camera3D) -> void:
 		var dist := maxf(camera.near * 4.0, 0.2)
 		var half_h := tan(deg_to_rad(camera.fov) * 0.5) * dist
 		var half_w := half_h * maxf(aspect, 0.01)
-		_overlay_quad.size = Vector2(half_w * 2.2, half_h * 2.2)
+		_overlay_quad.size = Vector2(half_w * 2.0 * OVERLAY_COVER, half_h * 2.0 * OVERLAY_COVER)
 		_overlay.position = Vector3(0.0, 0.0, -dist)
 		_overlay.rotation = Vector3.ZERO
 		_placed_camera = camera

@@ -71,19 +71,15 @@ const _GameLog := preload("res://scripts/debug/game_log.gd")
 const _LightShell := preload("res://scripts/world/light_shell.gd")
 const _SessionCache := preload("res://scripts/world/session_cache.gd")
 const _LoadingBar := preload("res://scripts/ui/loading_bar.gd")
-const _BLOCK_FACE_SHADER := preload("res://scripts/world/block_face.gdshader")
-const _SUN_SURFACE_BOOST := preload("res://scripts/world/sun_surface_boost.gdshader")
-const _TERRAIN_WASH := preload("res://scripts/world/terrain_wash.gdshader")
+const _TERRAIN_FACE_SHADER := preload("res://scripts/world/terrain_face.gdshader")
 ## Extra sun Lambert on sunlit ground. Ice is higher than regolith. Specular stays off.
 const _SUN_BOOST_REGOLITH := 0.32
 const _SUN_BOOST_ICE := 0.88
-## One warning when the ice/regolith sun boost shader cannot be attached.
-static var _sun_boost_warned := false
-## One warning when the ground wash shader cannot be attached.
-static var _terrain_wash_warned := false
-## One wash material per cube, because each wash pass points at that cube's light-cancel.
-## The sky rig writes the daylight amount onto every wash material.
-static var _terrain_washes: Array[ShaderMaterial] = []
+## One warning when the combined face shader cannot be attached.
+static var _terrain_face_warned := false
+## One face material per cube. Wash, light-cancel, and sun boost share that draw.
+## The sky rig writes the daylight amount onto every face material.
+static var _terrain_faces: Array[ShaderMaterial] = []
 static var _terrain_wash_amount := 0.0
 
 ## The start square from start_square_chunks is on screen. Remembered blocks
@@ -595,7 +591,7 @@ func _box_axis_voxels(sphere_radius: int) -> int:
 
 
 func _build_library() -> VoxelBlockyLibrary:
-	_terrain_washes.clear()
+	_terrain_faces.clear()
 	var library := VoxelBlockyLibrary.new()
 	for id in MaterialDB.model_count():
 		if id == 0:
@@ -627,33 +623,9 @@ func _make_cube(id: int) -> VoxelBlockyModelCube:
 	# A 1x1 atlas draws this texture once across the face.
 	cube.atlas_size_in_tiles = Vector2i.ONE
 	var texture := face_texture(id)
-	var material := StandardMaterial3D.new()
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
-	# The texture already holds the material color, so a tint would shift fleck hue.
-	material.albedo_color = Color.WHITE
-	material.albedo_texture = texture
-	material.roughness = 0.96
-	material.metallic = 0.0
-	# Specular glints exaggerate voxel edge/corner light leaks underground.
-	material.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-	# Lambert does not wrap past a cube corner. Shadow settings stay at engine defaults.
-	material.diffuse_mode = BaseMaterial3D.DIFFUSE_LAMBERT
-	var grazing := ShaderMaterial.new()
-	grazing.shader = _BLOCK_FACE_SHADER
-	grazing.set_shader_parameter(&"albedo_texture", texture)
-	# Lambert -> ground wash -> light-cancel -> sun boost on ice/regolith.
+	# One face draw: Lambert, wash, light-cancel, and sun boost share this material.
 	# Specular stays disabled. Dust is not painted on the faces.
-	var wash := _make_terrain_wash()
-	if wash != null:
-		material.next_pass = wash
-		wash.next_pass = grazing
-	else:
-		material.next_pass = grazing
-	var sun_boost := _sun_surface_boost_amount(id)
-	if sun_boost > 0.0:
-		var boost := _make_sun_surface_boost(texture, sun_boost)
-		if boost != null:
-			grazing.next_pass = boost
+	var material := _make_terrain_face(texture, id)
 	# Override 0 is the material for every face of a blocky cube.
 	cube.set_material_override(0, material)
 	if cube.get_collision_aabbs().is_empty():
@@ -669,50 +641,52 @@ func _sun_surface_boost_amount(id: int) -> float:
 	return 0.0
 
 
-func _make_sun_surface_boost(texture: Texture2D, sun_boost: float) -> ShaderMaterial:
-	if _SUN_SURFACE_BOOST == null:
-		_warn_sun_boost_once("Terrain sun surface boost skipped: sun_surface_boost.gdshader is missing.")
-		return null
-	var boost := ShaderMaterial.new()
-	boost.shader = _SUN_SURFACE_BOOST
-	boost.set_shader_parameter(&"albedo_texture", texture)
-	boost.set_shader_parameter(&"sun_boost", sun_boost)
-	return boost
+## One material for this cube. The sky rig writes the wash amount through set_terrain_wash.
+func _make_terrain_face(texture: Texture2D, id: int) -> Material:
+	if _TERRAIN_FACE_SHADER == null:
+		_warn_terrain_face_once("Terrain face shader failed to load: terrain_face.gdshader is missing. Cubes draw Lambert only, without wash, light-cancel, or sun boost.")
+		return _make_lambert_fallback(texture)
+	var face := ShaderMaterial.new()
+	face.shader = _TERRAIN_FACE_SHADER
+	if face.shader == null:
+		_warn_terrain_face_once("Terrain face material failed to load: terrain_face.gdshader did not attach. Cubes draw Lambert only, without wash, light-cancel, or sun boost.")
+		return _make_lambert_fallback(texture)
+	face.set_shader_parameter(&"albedo_texture", texture)
+	face.set_shader_parameter(&"wash", _terrain_wash_amount)
+	face.set_shader_parameter(&"sun_boost", _sun_surface_boost_amount(id))
+	_terrain_faces.append(face)
+	return face
 
 
-func _warn_sun_boost_once(message: String) -> void:
-	if _sun_boost_warned:
-		return
-	_sun_boost_warned = true
-	push_warning(message)
-	_append_setup_log(message)
-
-
-## One daylight wash pass for this cube. The sky rig writes the amount through set_terrain_wash.
-func _make_terrain_wash() -> ShaderMaterial:
-	if _TERRAIN_WASH == null:
-		_warn_terrain_wash_once("Terrain daylight wash skipped: terrain_wash.gdshader is missing.")
-		return null
-	var wash := ShaderMaterial.new()
-	wash.shader = _TERRAIN_WASH
-	wash.set_shader_parameter(&"wash", _terrain_wash_amount)
-	_terrain_washes.append(wash)
-	return wash
+## Lambert stand-in when the combined face shader cannot load. Specular stays off.
+func _make_lambert_fallback(texture: Texture2D) -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	# The texture already holds the material color, so a tint would shift fleck hue.
+	material.albedo_color = Color.WHITE
+	material.albedo_texture = texture
+	material.roughness = 0.96
+	material.metallic = 0.0
+	# Specular glints exaggerate voxel edge/corner light leaks underground.
+	material.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+	# Lambert does not wrap past a cube corner. Shadow settings stay at engine defaults.
+	material.diffuse_mode = BaseMaterial3D.DIFFUSE_LAMBERT
+	return material
 
 
 ## 0 is unwashed ground. Night and full shelter pass 0. The gas giant does not drive this.
 func set_terrain_wash(amount: float) -> void:
 	_terrain_wash_amount = clampf(amount, 0.0, 1.0)
-	for wash in _terrain_washes:
-		if wash == null:
+	for face in _terrain_faces:
+		if face == null:
 			continue
-		wash.set_shader_parameter(&"wash", _terrain_wash_amount)
+		face.set_shader_parameter(&"wash", _terrain_wash_amount)
 
 
-func _warn_terrain_wash_once(message: String) -> void:
-	if _terrain_wash_warned:
+func _warn_terrain_face_once(message: String) -> void:
+	if _terrain_face_warned:
 		return
-	_terrain_wash_warned = true
+	_terrain_face_warned = true
 	push_warning(message)
 	_append_setup_log(message)
 
