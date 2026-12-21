@@ -1,11 +1,15 @@
 extends RefCounted
 ## Slot icons are 64. texture_for(id) is that picture.
-## texture_for_recipe(recipe) stays 32, a nearest half-size copy of the slot picture.
-## Procedural bottles, ingots, sands, the ration, the suit, and the gas pair are the existing
-## 32 drawings, nearest-doubled onto the 64 canvas. No new item art.
+## A single-output recipe picture stays 32, a nearest half-size copy of the slot picture.
+## The ice recipe pair texture stays 64 for the queue: the two tank bottles, cropped and placed closer together.
+## The craft row draws that pair in a 32 box, the same size as the other recipe pictures.
+## Carried item pictures load from assets/art/items. The converter picture stays in equipment.
+## Procedural drawings remain the fallback, and the suit picture stays the drawn one.
 
 const SIZE := 64
 const RECIPE_SIZE := 32
+const _GAS_ALPHA_CUTOFF := 16
+const _GAS_PAIR_GAP := 4
 const RATION_FALLBACK := Color(0.64, 0.42, 0.26, 1)
 const _CONVERTER_ICON := "res://assets/art/equipment/matter converter/matter_converter_item.png"
 const _GameLog := preload("res://scripts/debug/game_log.gd")
@@ -15,6 +19,9 @@ static var _cache: Dictionary = {}
 static var _recipe_cache: Dictionary = {}
 static var _pictures: Dictionary = {}
 static var _converter_icon_logged := false
+static var _item_icon_logged: Dictionary = {}
+static var _item_icon_paths: Dictionary = {}
+static var _gas_pair_crop_logged: Dictionary = {}
 
 
 static func texture_for(id: int) -> Texture2D:
@@ -23,6 +30,8 @@ static func texture_for(id: int) -> Texture2D:
 	var image: Image = null
 	if id == MaterialDB.ID_SURVIVAL_MATTER_CONVERTER:
 		image = _converter_png()
+	if image == null:
+		image = _carried_item_png(id)
 	if image == null and _is_world_block(id):
 		var src := _world_face_image(id)
 		# The painted face is used whole. Do not sample a generated fleck map over a png.
@@ -36,7 +45,7 @@ static func texture_for(id: int) -> Texture2D:
 
 
 ## One picture for a recipe row and for that recipe's queue square.
-## A single output kind uses that item's icon. Oxygen and hydrogen share one pair picture.
+## A single output kind uses that item's icon. The ice recipe uses a pair built from the oxygen and hydrogen icons.
 static func texture_for_recipe(recipe: Dictionary) -> Texture2D:
 	var picture := str(recipe.get("picture", ""))
 	if picture == "oxygen_hydrogen":
@@ -74,16 +83,105 @@ static func _recipe_icon(id: int) -> Texture2D:
 static func _picture(key: String) -> Texture2D:
 	if _pictures.has(key):
 		return _pictures[key] as Texture2D
-	var image := _drawing()
+	var slot: Image = null
 	if key == "oxygen_hydrogen":
-		_draw_gas_pair(image)
-	# Draw the pair on the 64 slot canvas, then keep the 32 half-size copy for recipe rows.
-	var slot := _as_slot(image)
-	var half := slot.duplicate()
-	half.resize(RECIPE_SIZE, RECIPE_SIZE, Image.INTERPOLATE_NEAREST)
-	var texture := ImageTexture.create_from_image(half)
+		slot = _gas_pair_from_icons()
+	if slot == null:
+		var image := _drawing()
+		if key == "oxygen_hydrogen":
+			_draw_gas_pair(image)
+		slot = _as_slot(image)
+	# The ice pair stays 64. Every other picture key keeps the 32 half-size copy.
+	var kept := slot
+	if key != "oxygen_hydrogen":
+		kept = slot.duplicate()
+		kept.resize(RECIPE_SIZE, RECIPE_SIZE, Image.INTERPOLATE_NEAREST)
+	var texture := ImageTexture.create_from_image(kept)
 	_pictures[key] = texture
 	return texture
+
+
+## Crop each tank to the drawn bottle, scale those crops up, and center them on the 64 canvas.
+static func _gas_pair_from_icons() -> Image:
+	var oxygen := _carried_item_png(MaterialDB.ID_OXYGEN)
+	var hydrogen := _carried_item_png(MaterialDB.ID_HYDROGEN)
+	if oxygen == null or hydrogen == null:
+		return null
+	var left := _crop_drawn_pixels(oxygen, "oxygen")
+	var right := _crop_drawn_pixels(hydrogen, "hydrogen")
+	if left == null or right == null:
+		return null
+	var draw := _gas_pair_draw_size(left.get_width(), left.get_height(), right.get_width(), right.get_height())
+	left.resize(draw.x, draw.y, Image.INTERPOLATE_NEAREST)
+	right.resize(draw.z, draw.w, Image.INTERPOLATE_NEAREST)
+	var slot := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
+	slot.fill(Color(0, 0, 0, 0))
+	var total_w := draw.x + _GAS_PAIR_GAP + draw.z
+	var total_h := maxi(draw.y, draw.w)
+	var origin_x := int((SIZE - total_w) / 2.0)
+	var origin_y := int((SIZE - total_h) / 2.0)
+	var right_x := origin_x + draw.x + _GAS_PAIR_GAP
+	var left_y := origin_y + int((total_h - draw.y) / 2.0)
+	var right_y := origin_y + int((total_h - draw.w) / 2.0)
+	slot.blit_rect(left, Rect2i(0, 0, draw.x, draw.y), Vector2i(origin_x, left_y))
+	slot.blit_rect(right, Rect2i(0, 0, draw.z, draw.w), Vector2i(right_x, right_y))
+	return slot
+
+
+static func _crop_drawn_pixels(image: Image, tank: String) -> Image:
+	var bounds := _drawn_pixel_bounds(image)
+	if bounds.size.x < 1 or bounds.size.y < 1:
+		_log_gas_pair_crop(tank)
+		return null
+	return image.get_region(bounds)
+
+
+static func _drawn_pixel_bounds(image: Image) -> Rect2i:
+	var width := image.get_width()
+	var height := image.get_height()
+	var min_x := width
+	var min_y := height
+	var max_x := -1
+	var max_y := -1
+	for y in height:
+		for x in width:
+			if int(round(image.get_pixel(x, y).a * 255.0)) <= _GAS_ALPHA_CUTOFF:
+				continue
+			min_x = mini(min_x, x)
+			min_y = mini(min_y, y)
+			max_x = maxi(max_x, x)
+			max_y = maxi(max_y, y)
+	if max_x < min_x or max_y < min_y:
+		return Rect2i()
+	return Rect2i(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
+
+
+## Full 64 height when both bottles and the gap fit. Otherwise the largest integer height that fits.
+static func _gas_pair_draw_size(lw: int, lh: int, rw: int, rh: int) -> Vector4i:
+	var tall := maxi(1, maxi(lh, rh))
+	var target := SIZE
+	while target >= 1:
+		var slh := maxi(1, int(round(float(lh) * float(target) / float(tall))))
+		var srh := maxi(1, int(round(float(rh) * float(target) / float(tall))))
+		if lh == tall:
+			slh = target
+		if rh == tall:
+			srh = target
+		var slw := maxi(1, int(round(float(lw) * float(slh) / float(maxi(1, lh)))))
+		var srw := maxi(1, int(round(float(rw) * float(srh) / float(maxi(1, rh)))))
+		if slw + _GAS_PAIR_GAP + srw <= SIZE and slh <= SIZE and srh <= SIZE:
+			return Vector4i(slw, slh, srw, srh)
+		target -= 1
+	return Vector4i(1, 1, 1, 1)
+
+
+static func _log_gas_pair_crop(tank: String) -> void:
+	if _gas_pair_crop_logged.has(tank):
+		return
+	_gas_pair_crop_logged[tank] = true
+	var message := "ItemIcon gas pair: the %s tank icon has no drawn pixels above the alpha cutoff. Falling back to the drawn pair." % tank
+	push_warning(message)
+	_GameLog.append_line(message)
 
 
 static func _drawing() -> Image:
@@ -142,11 +240,45 @@ static func _redraw_procedural(id: int) -> Image:
 
 
 static func _converter_png() -> Image:
+	return _load_slot_png(_CONVERTER_ICON, true)
+
+
+static func _carried_item_png(id: int) -> Image:
+	var path := _item_icon_path(id)
+	if path.is_empty():
+		return null
+	return _load_slot_png(path, false)
+
+
+static func _item_icon_path(id: int) -> String:
+	if _item_icon_paths.is_empty():
+		_item_icon_paths = {
+			MaterialDB.ID_ALUMINUM_INGOT: "res://assets/art/items/ingots/aluminum_ingot/aluminum_ingot_item.png",
+			MaterialDB.ID_COPPER_INGOT: "res://assets/art/items/ingots/copper_ingot/copper_ingot_item.png",
+			MaterialDB.ID_IRON_INGOT: "res://assets/art/items/ingots/iron_ingot/iron_ingot_item.png",
+			MaterialDB.ID_OXYGEN: "res://assets/art/items/rechargers/oxygen/oxygen_item.png",
+			MaterialDB.ID_HYDROGEN: "res://assets/art/items/rechargers/hydrogen/hydrogen_item.png",
+			MaterialDB.ID_BASIC_SUIT_RECHARGER: "res://assets/art/items/rechargers/basic_suit_recharger/basic_suit_recharger_item.png",
+			MaterialDB.ID_REGOLITH_SAND: "res://assets/art/items/sands/regolith_sand/regolith_sand_item.png",
+			MaterialDB.ID_BASALT_SAND: "res://assets/art/items/sands/basalt_sand/basalt_sand_item.png",
+			MaterialDB.ID_WATER: "res://assets/art/items/supplies/water/water_item.png",
+			MaterialDB.ID_ELECTROLYTE: "res://assets/art/items/supplies/electrolyte/electrolyte_item.png",
+			MaterialDB.ID_EMERGENCY_RATION: "res://assets/art/items/supplies/emergency_ration/emergency_ration_item.png",
+		}
+	if not _item_icon_paths.has(id):
+		return ""
+	return str(_item_icon_paths[id])
+
+
+static func _load_slot_png(path: String, converter: bool) -> Image:
 	var image := Image.new()
-	var err := image.load(_CONVERTER_ICON)
+	var err := image.load(path)
 	if err != OK or image.get_width() < 1 or image.get_height() < 1:
 		var reason := error_string(err) if err != OK else "the image is empty"
-		_log_converter_icon_failure(reason)
+		if converter:
+			_log_converter_icon_failure(reason)
+		else:
+			_log_item_icon_failure(path, reason)
 		return null
 	if image.get_format() != Image.FORMAT_RGBA8:
 		image.convert(Image.FORMAT_RGBA8)
@@ -160,6 +292,15 @@ static func _log_converter_icon_failure(reason: String) -> void:
 		return
 	_converter_icon_logged = true
 	var message := "ItemIcon converter png: failed to load %s because %s. Falling back to the drawn converter." % [_CONVERTER_ICON, reason]
+	push_warning(message)
+	_GameLog.append_line(message)
+
+
+static func _log_item_icon_failure(path: String, reason: String) -> void:
+	if _item_icon_logged.has(path):
+		return
+	_item_icon_logged[path] = true
+	var message := "ItemIcon item png: failed to load %s because %s. Falling back to the drawn icon." % [path, reason]
 	push_warning(message)
 	_GameLog.append_line(message)
 

@@ -1015,8 +1015,9 @@ func _add_craft_row(grid: GridContainer, index: int, recipe: Dictionary) -> void
 	header.add_theme_constant_override("separation", 6)
 	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var picture := TextureRect.new()
-	# Recipe rows stay 32. texture_for_recipe is the half-size copy of the 64 slot icon.
-	picture.custom_minimum_size = Vector2(32, 32)
+	# Every recipe row, including the ice pair, draws at 32 so the buttons stay put.
+	var picture_px := 32
+	picture.custom_minimum_size = Vector2(picture_px, picture_px)
 	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	picture.mouse_filter = Control.MOUSE_FILTER_IGNORE

@@ -1,5 +1,17 @@
 ﻿# Astrosol changelog
 
+## The ice recipe row draws the tank pair at 32
+
+The oxygen and hydrogen pair texture stays 64, with the tanks closer together, for the queue square. The craft row draws that pair at 32, the same height as the other recipe pictures, so Min, Max, and Craft stay with the other rows. Slot icons stay 64. The queue square stays 64. Recipes, craft times, inventory layout, dust, dump art, the suit picture, and the 3D item models stay.
+
+## The ice recipe picture draws the two tanks closer and larger
+
+The oxygen and hydrogen recipe picture is built from the drawn bottles in the two tank icons. Those bottles are scaled up on a 64 canvas and sit near the center with a small gap. That picture stays 64, and the craft row draws it at 64. Other recipe pictures stay 32. Backpack and hotbar icons for oxygen and hydrogen stay their own 64 pictures. The pair stays cached. Recipes, craft times, inventory layout, and the queue square stay.
+
+## Carried items use the Blender inventory pictures
+
+The finished 64 px pictures and `.glb` models for the eleven carried items now live under `assets/art/items`, grouped as ingots, rechargers, sands, and supplies. Dump copies stay where they were. Backpack, hotbar, craft rows, and queue squares load those pictures through the same cached icon path the converter already uses. Slot icons stay 64. Recipe pictures stay a nearest half-size copy at 32. Oxygen and hydrogen each have their own picture. The ice recipe that makes both builds a pair picture from those two icons, then stores the 32 copy. If a picture cannot load, the drawn fallback stays and a named line goes to temp/game.log. Block icons still use the world face texture. The suit picture stays as it is. The 3D item models are stored and are not set up yet. Inventory size, recipes, craft times, ores, caves, ice, lamps, and dust stay.
+
 ## Air dust blends the live ramp mix across neighboring cells
 
 The air shader still reads the smooth air field once per march sample for height, loaded weight, and blurred target gains, and still reads the smooth ramp-air field once for previous sun and giant gain. For the live ramp, it now reads the four neighboring ramp-map cells around the sample, mixes each cell's previous gain toward the blurred target by that cell's group progress, then blends those four mixed gains with the same 2 m bilinear weights. A settled cell still uses the blurred target. A live cell still eases over the grouped clock. Nearby and far air use that same smooth mix. Group ids stay discrete for motes. The march stays the same at every dust distance: one 2 m integrated slice, grit, empty-sky jump, 1 m onset, 256 m draw, 1024 m view-from, density, and the 20 m fade. Walking does not slide a seam. The worker-blurred air field, the smooth ramp-air field, the 1.08 overlay, whole-view face ramps, mote counts, the nearby mote box, shadow map 16384, and blur 0.4 stay. Dust stays air, not a coat. The frame stays near 75 FPS.
