@@ -262,8 +262,23 @@ def prepare_scene():
     return scene
 
 
+def already_turned():
+    for obj in bpy.data.objects:
+        if obj.type == "MESH" and obj.get("wrist_turn_deg") == 75:
+            return True
+    return False
+
+
+def mark_turned():
+    for obj in bpy.data.objects:
+        if obj.type == "MESH" and obj.name in SUIT_MESHES:
+            obj["wrist_turn_deg"] = 75
+
+
 def turn_rig():
     bpy.ops.wm.open_mainfile(filepath=RIG)
+    if already_turned():
+        raise RuntimeError("gloves are already turned 75 degrees; refusing a second turn")
     totals = {"L": 0, "R": 0}
     for obj in bpy.data.objects:
         if obj.type != "MESH" or obj.name not in SUIT_MESHES:
@@ -281,6 +296,7 @@ def turn_rig():
 
     arm = bpy.data.objects["SuitRig"]
     rest_pose(arm)
+    mark_turned()
     save_blend(RIG)
     export_glb(GLB, arm)
     shutil.copy2(GLB, os.path.join(RAW, "suit_with_helmet_rig.glb"))
@@ -309,6 +325,8 @@ def turn_rig():
 
 def turn_source():
     bpy.ops.wm.open_mainfile(filepath=SUIT)
+    if already_turned():
+        raise RuntimeError("source gloves are already turned 75 degrees; refusing a second turn")
     totals = {"L": 0, "R": 0}
     for obj in bpy.data.objects:
         if obj.type != "MESH" or obj.name not in SUIT_MESHES:
@@ -318,6 +336,7 @@ def turn_source():
         totals["R"] += moved["R"]
     if totals["L"] < 50 or totals["R"] < 50:
         raise RuntimeError("source hand turn found too few glove verts %s" % totals)
+    mark_turned()
     save_blend(SUIT)
     say("source hands turned %s" % totals)
 
