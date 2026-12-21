@@ -56,16 +56,32 @@ Deeper ground holds better materials. Below the current ore bands: voids, crysta
 ### Surface anomalies
 Rare finds on an otherwise empty surface. They are not buildings.
 
-### Graphite
-Carbon shows up as graphite.
+### Layers
+The playable column is a compressed 2 km, about 2000 blocks. Real lunar crust is much thicker. Regolith is 0–5. Breccia is 5–250, basalt 250–500, dark basalt 500–750, gabbro 750–1000, norite 1000–1250, pyroxenite 1250–1500, peridotite 1500–1750, and hot peridotite 1750–2000. Bedrock is the unmineable floor, 3 blocks. Host rock is building stone. A layer is not itself the resource. Useful material comes from separate ore pockets inside that rock. Breccia is impact-welded broken rock. Anorthosite is not a host rock. Aluminum comes from anorthite ore in basalt.
+
+### Layer materials
+Layer 1: cristobalite, common. Native iron, fairly common. Native copper, somewhat scarce.
+Layer 2: anorthite, somewhat common. Troilite, somewhat scarce.
+Layer 3: ilmenite, somewhat scarce.
+Layer 4: taenite, uncommon. Chromite, uncommon. Thorite, scarce. Lithium brine from here down.
+Layer 5: merrillite, scarce.
+Layer 6: olivine, uncommon. Diamond, fairly rare. Zircon, fairly rare. Diamond replaced the old crystal ore.
+Layer 7: wolframite, rare. The Moon has no common tungsten ore, so the Earth name stays.
+Layer 8: no ore yet. Strange alien layer. Contents still open.
 
 ### Ore faces
-Each ore keeps the look of the layer it sits in, with the ore showing in that rock. Copper and iron sit in basalt, so those blocks read as basalt with copper or iron in them. The layers below do the same. Ores spawn at their own depths and altitudes.
+Each ore pocket keeps the look of the host rock, with the ore showing in that rock.
+
+### Meteorites
+Ice stays on crater floors. From the chosen crater size upward, half the impact sites hold a meteor. The meteor is a sphere about 25% of the crater width, half buried. 97% are graphite. 3% are native gold. Graphite exists only in meteors. Crater sizes, smallest to largest: micro, small, medium, large, huge, wide, basin. The cutoff is still open: small, or medium.
+
+### Lithium brine
+Lithium is not a mined crystal. Brine starts in gabbro, not dark basalt, sits in caves that have the greenery, and gets more common as that greenery gets thicker. Exact rates are not set.
 
 ## Creatures and entities
 
 ### Deep life
-Insects or other life appear deeper underground, or with rare anomalies. The surface stays empty. Nothing in this implies a built civilization.
+The surface through layer 2 stays empty of this life. Dark basalt has some fungus, moss, or algae in pockets and caves. Gabbro has denser growth, almost every open pocket, and a very low chance of small insects. Norite always has growth, a higher chance of small insects, and a low chance of small biters. Pyroxenite has lots of the earlier life and a very low chance of large biters. Peridotite has the same life and a high chance of biters. Hot peridotite is the hellish reward layer. Some voids hold their own thin gas. Far enough down, there can be liquid. Nothing in this implies a built civilization.
 
 ## Companion
 
@@ -88,6 +104,9 @@ Installed modules give the suit real thermal insulation and radiation resistance
 
 ### Hydrogen thrusters
 Two readings: hydrogen left, and burn time. A burn lasts about two or three seconds. Letting go recharges the burn slowly. These are short hops, not sustained flight. A higher suit tier lengthens the burn.
+
+### Sprint cost
+Sprinting spends more oxygen, food, and water. It kicks dust up behind you and adds a little extra dust to the suit, including at night.
 
 ## Grox
 
@@ -144,6 +163,18 @@ Food grows past emergency rations, from simple production up to crops.
 ### Fabrication chains
 Recipes extend from raw ore through components and finished parts to higher tiers.
 
+### Sodium
+Sodium is refined from basalt or regolith sand. It is the first battery metal. Lithium comes later, from the deep brine.
+
+### Rare earths
+Rare earths are one resource, the family that includes neodymium. They come from merrillite. Neodymium is the laser metal refined from that resource.
+
+### Steel
+Steel is iron and carbon. Chromium hardens gear. Nickel toughens it. Hardened steel is steel, chromium, and nickel.
+
+### Plutonium
+Plutonium is refined from uranium. It is never mined.
+
 ## Game tick
 
 ### Timed tick
@@ -155,7 +186,7 @@ An internal tick runs on game time. It is not tied to the frame rate. Electricit
 Cables connect machines. Tiers set capacity and range. Several grids can run at once, each with its own charge from empty to full.
 
 ### Generators
-Solar works in daylight only. RTGs are built from radioactive ore. Later generators follow.
+Solar works in daylight only. Thorium is the milder first nuclear step. Uranium is the stronger later step. Plutonium is refined from uranium and is never mined. Each gets an RTG and can feed a reactor. Later generators follow.
 
 ### Power storage
 Batteries, then capacitors and supercapacitors, hold charge on the same empty-to-full scale.
@@ -218,8 +249,8 @@ Voxels are one class. Items are one class. Tools and equipment are one class. A 
 ### Saves
 One rolling autosave, about every 5 to 10 minutes, plus as many manual saves as you want. A save keeps the player, inventory, suit configuration, research progress, and explored chunks. Continue and Load read it.
 
-### Death drop
-Dying resets stats. Backpack items drop into a container on the ground. Walk up and take them back. The suit, the matter converter, and other equipment stay equipped.
+### Death
+If you die, you reload. There is no respawn. The story is how you survive, not how you died. Death does not drop the backpack and does not reset stats.
 
 ### Settings
 Display, audio, and controls from the main menu. Some balance values can be changed here too.
@@ -231,6 +262,9 @@ A splash screen comes before the main menu.
 
 ### Readouts
 Grox keeps a dialogue log. The pack can show its energy list. Research status stays on a readout. Suit vitals move to the arm device.
+
+### Pressure gauge
+A pressure gauge reads out on the HUD or the arm device.
 
 ## Progression
 

@@ -1,5 +1,29 @@
 ﻿# Astrosol changelog
 
+## Walking no longer slides a nearby-to-far dust seam
+
+Far air now blends the same 3 by 3 of map cells over about 4 m as nearby air, so walking does not slide four cardinal rings. Far samples still read dust_map only and use the stored face target. Nearby 3 by 3 of 16 m chunks still ramps per cell, with about 1 m slices while the ray is steep. Far slices stay 2 m and still integrate the 20 m fade. The same two-octave grit runs on both sides of the old seam. A short fade at the nearby edge covers leftover ramp and slice differences. Empty-sky jump, scatter, color lift, 1 m onset, 256 m draw, and 1024 m view-from stay. Density, mote counts, the 2 m map, and the full-resolution overlay stay. Dust stays air, not a coat.
+
+## Airborne dust skips empty sky and stays visible from a high camera
+
+The full-resolution air overlay still uses grit, scatter, color lift, the 20 m fade, and the 1 m onset. The march jumps empty sky, clips to the 256 m map, and no longer splits on 2 m planes. Nearby 3 by 3 of 16 m chunks still blend over about 4 m and still ramp per cell, with about 1 m slices while the ray is steep. Farther air uses one nearest cell and the stored face target, integrates the 20 m fade, and fades into the nearby blend over 4 m. Terrain hits use drawn depth. Empty sky and far hits may march up to 1024 m, so a high camera still sees the dust. The air shader does not clip dust from the camera height. Dust and motes follow the majority-lit top face, so a lit wall does not fill a shaded basin floor. The worker uses a heightfield horizon sweep long enough for a basin rim at a low sun, and rebuilds when a basin-scale shadow shifts about 1 m. If that bake is late, the last good map stays. Motes stay in the nearby 3 by 3 and sit on the local surface band when the camera flies up. Density, mote counts, the 2 m map, and the 256 m draw stay. Dust stays air, not a coat.
+
+## Looking straight up no longer shows a 2 m dust grid
+
+Each air march sample now uses slices capped near 1 m, so a straight-up ray samples the 20 m layer many times. MAX_STEPS is 512, enough for the 256 m view. Each sample blends a 3 by 3 of map cells over about 4 m. Ramp mix stays per cell, so group ids are not linearly filtered. Density is multiplied by the blended loaded weight. An unloaded cell adds no dust. Dust onset at the surface and at the top of the 20 m layer uses a short 1 m smooth fade, with no faint hard blend lines. Dust still falls to zero over 20 m. The haze stays world-locked, with no wind. Motes stay on the discrete face cells. Dust stays air, not a coat.
+
+## Airborne dust blends neighboring map cells into a cloud
+
+Each air march sample now reads the four neighboring 2 m map cells around world XZ. Ramp mix stays per cell, so group ids are not linearly filtered. Height, loaded weight, and mixed sun and giant gains blend with a smooth 2 m bilinear weight. A loaded lit cell may bleed about one meter into nearby air. An unloaded cell adds no dust. Height fade still runs from the blended surface up 20 m. The haze stays world-locked, with no wind. Motes stay on the discrete face cells. Dust stays air, not a coat.
+
+## Dust ramp clocks stay across a lamp rebuild and catch up after a lag
+
+The dust worker still writes the height map and the ramp map, with group ids 1-16. The frame pastes at most one finished map, writes live lamp fractions, and advances the few ramp clocks from world time. It does not flood-fill, compact, merge, sample voxels, or walk the map to regroup. If the worker is late, or grouping overflows 16, the last good map stays. An in-progress face ramp keeps its clock across a lamp rebuild and catches up if the time tick lagged. Only a new target change starts a new clock from the gain now on screen. Sun and giant gains ramp on their own channels. The shaders still use the stronger live lamp. Dust stays air, not a coat.
+
+## Airborne dust follows majority-lit faces and ramps over 60 seconds
+
+Dust and motes now come only from a voxel face when the majority of that face is shown to the sun or the gas giant. After that majority test passes, face radiation sets the severity. A shaded face still gives neither. Fog and motes use that same face result. A full rise or fall takes 60 seconds at a 60 minute day, and 10 seconds at the current 10 minute day. Newly lit or newly shaded faces ramp in grouped clocks. Nearby faces that start the same rise or fall close together share one group. After a group finishes, those faces sit settled until their target changes. Dust stays air, not a coat.
+
 ## HUD meter warn tint still follows the raw value
 
 A skipped meter write left the warn tint on the previous snapshot when the shown integer stayed the same. Dose at 39.6 shows 40 without a warn, and dose at 40.1 still shows 40 and now tints. Health at 15.4 and 15.0 do the same. Bar value and readout text still skip when the shown integer did not change. Inventory, crafting, dust, streaming, and the other current features stay.

@@ -87,7 +87,7 @@ var day_length_minutes := 60.0
 var day_length := 3600.0
 ## Seconds for current dust to finish a full rise or fall at a 60 minute day.
 ## Live time is this times (day_length_minutes / 60).
-var dust_adjust_seconds := 30.0
+var dust_adjust_seconds := 60.0
 ## Giant orbit in seconds. 1.1 solar days.
 var giant_period := 3960.0
 ## Mote counts at the current surface exposure levels.

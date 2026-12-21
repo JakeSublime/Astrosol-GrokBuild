@@ -1,18 +1,23 @@
 shader_type particles;
 
 // World-space motes that rise off faces a live lamp can hit, in the nearby
-// 3 by 3 of 16 m chunks. Height comes from the snapped world map. Mote
-// exposure comes from a second map baked with the 16-step height-map shadow
-// test. The look scales that stored unscaled sun and giant exposure by the
-// live lamp fraction, then adds and clamps. A shaded face still gives no
-// motes. No voxel sample. Godot particle start() and process() cannot return.
+// 3 by 3 of 16 m chunks. Height comes from dust_map.r. Exposure comes from
+// the same stored top-face dust_map B/A targets as air, mixed with mote_map
+// previous settled gains by ramp group progress. Group id 0 uses the target.
+// Live lamp fraction scales each mixed gain, then motes keep the stronger
+// lamp. A lit wall does not fill a shaded floor. Spawn only on a loaded cell
+// whose mixed top-face exposure is above the spawn floor. The mote box sits
+// on the local surface band, not on camera height. Spawn Y comes from the
+// map surface. Process keeps a mote while it stays in the nearby XZ and
+// above that surface, up through the 20 m fade. No voxel sample. Godot
+// particle start() and process() cannot return.
 
 uniform sampler2D dust_map : filter_nearest, repeat_disable;
 uniform sampler2D mote_map : filter_nearest, repeat_disable;
 uniform vec2 map_origin = vec2(0.0);
 uniform float map_extent = 512.0;
 uniform vec3 mote_min = vec3(0.0);
-uniform vec3 mote_size = vec3(48.0, 24.0, 48.0);
+uniform vec3 mote_size = vec3(48.0, 88.0, 48.0);
 uniform float dust_amount = 0.0;
 uniform float mote_opacity = 0.0;
 uniform float height_fade_m = 20.0;
@@ -21,9 +26,13 @@ uniform vec3 sun_dir = vec3(0.0, 1.0, 0.0);
 uniform vec3 giant_dir = vec3(0.0, 1.0, 0.0);
 uniform float sun_frac = 0.0;
 uniform float giant_frac = 0.0;
+// ramp_progress[i] is group i+1. Group id 0 is settled and uses the target.
+uniform float ramp_progress[16];
+uniform float ramp_group_count = 0.0;
 
 // Spawn still needs a little exposure. Opacity follows the fade, including below this.
 const float SPAWN_EXPOSURE_MIN = 0.01;
+const int RAMP_GROUP_MAX = 16;
 
 float hash11(uint n) {
 	n = (n << 13U) ^ n;
@@ -52,18 +61,53 @@ float map_height(vec2 xz) {
 	return sample_map(xz).r * 255.0;
 }
 
-// Stored mote exposure is unscaled. Live lamp fraction scales each lamp,
-// then motes add the two lamps and clamp.
-float stored_mote_exposure(vec2 xz) {
-	vec4 cell = sample_mote_map(xz);
-	if (cell.a < 0.5) {
-		return 0.0;
+// Group id 0, or an id outside the live count, uses progress 1 so the mix
+// lands on the target. Live ids 1..ramp_group_count read ramp_progress[id-1].
+float ramp_progress_for_group(float group_id) {
+	float progress = 1.0;
+	int gid = int(round(group_id));
+	int count = int(round(clamp(ramp_group_count, 0.0, float(RAMP_GROUP_MAX))));
+	if (gid >= 1 && gid <= count) {
+		for (int i = 0; i < RAMP_GROUP_MAX; i++) {
+			if (i + 1 == gid) {
+				progress = clamp(ramp_progress[i], 0.0, 1.0);
+			}
+		}
 	}
-	return clamp(
-		cell.r * clamp(sun_frac, 0.0, 1.0) + cell.g * clamp(giant_frac, 0.0, 1.0),
-		0.0,
-		1.0
-	);
+	return progress;
+}
+
+// Target unscaled top-face sun/giant gain is dust_map B/A. Ramp map R is
+// group id 0-255, G/B are previous settled sun/giant gain. Group 0 uses the
+// target. Nearby motes keep this ramp.
+vec2 mixed_face_gains(vec4 dust_cell, vec4 ramp_cell) {
+	float target_sun = dust_cell.b;
+	float target_giant = dust_cell.a;
+	float group_id = round(ramp_cell.r * 255.0);
+	vec2 mixed = vec2(target_sun, target_giant);
+	if (group_id >= 0.5) {
+		float progress = ramp_progress_for_group(group_id);
+		mixed.x = mix(ramp_cell.g, target_sun, progress);
+		mixed.y = mix(ramp_cell.b, target_giant, progress);
+	}
+	return mixed;
+}
+
+// Same mixed top-face exposure as air: stronger of mixed sun and giant after
+// the live lamp fraction. Unloaded cells stay at 0.
+float mixed_mote_exposure(vec2 xz) {
+	vec4 dust_cell = sample_map(xz);
+	float surface_y = dust_cell.r * 255.0;
+	float exposure = 0.0;
+	if (surface_y > 0.0 && dust_cell.g >= 0.5) {
+		vec4 ramp_cell = sample_mote_map(xz);
+		vec2 mixed = mixed_face_gains(dust_cell, ramp_cell);
+		exposure = max(
+			mixed.x * clamp(sun_frac, 0.0, 1.0),
+			mixed.y * clamp(giant_frac, 0.0, 1.0)
+		);
+	}
+	return exposure;
 }
 
 void start() {
@@ -80,12 +124,14 @@ void start() {
 			seed = seed * 1664525U + 1013904223U;
 			float ry = hash11(seed);
 			vec2 xz = mote_min.xz + vec2(rx, rz) * mote_size.xz;
-			float surface_y = map_height(xz);
+			vec4 dust_cell = sample_map(xz);
+			float surface_y = dust_cell.r * 255.0;
 			float cell_exp = 0.0;
-			if (surface_y > 0.0) {
-				cell_exp = stored_mote_exposure(xz);
+			if (surface_y > 0.0 && dust_cell.g >= 0.5) {
+				cell_exp = mixed_mote_exposure(xz);
 			}
-			if (surface_y > 0.0 && cell_exp > SPAWN_EXPOSURE_MIN) {
+			if (surface_y > 0.0 && dust_cell.g >= 0.5 && cell_exp > SPAWN_EXPOSURE_MIN) {
+				// Spawn on the map surface, not on mote_min.y or camera height.
 				float y = surface_y + 0.15 + ry * 1.4;
 				spawn = vec3(xz.x, y, xz.y);
 				exposure = cell_exp;
@@ -114,14 +160,12 @@ void process() {
 		vec3 p = TRANSFORM[3].xyz;
 		bool outside = p.x < mote_min.x || p.x > mote_min.x + mote_size.x || p.z < mote_min.z || p.z > mote_min.z + mote_size.z;
 		float surface_y = map_height(p.xz);
-		if (outside || p.y > surface_y + height_fade_m) {
+		// Keep the mote on the local surface band. Camera height does not kill it.
+		if (outside || surface_y <= 0.0 || p.y > surface_y + height_fade_m) {
 			ACTIVE = false;
 		} else {
 			float life = clamp(1.0 - (p.y - surface_y) / max(height_fade_m, 0.001), 0.15, 1.0);
-			float exposure = 0.0;
-			if (surface_y > 0.0) {
-				exposure = stored_mote_exposure(p.xz);
-			}
+			float exposure = mixed_mote_exposure(p.xz);
 			COLOR = vec4(dust_color, 0.82 * life * mote_opacity * exposure);
 		}
 	}

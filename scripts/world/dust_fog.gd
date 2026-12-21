@@ -2,13 +2,18 @@ extends Node
 ## Airborne world dust, plus motes near the player.
 ## Environment depth fog stays off. Block faces stay unpainted.
 ## One eased amount follows sky radiation. A worker fills a snapped world map
-## of local surface height, loaded cells, and unscaled lamp exposure. Air
-## exposure uses the 24-step height-map shadow test. Mote exposure uses the
-## 16-step test and lives on a second map. The first map covers the loaded
-## nearby view. Later maps grow with that view out to the 256 m edge. The frame
-## pastes at most one finished map, writes live lamp uniforms, and does not
-## sample voxels. Shaders read stored exposure and scale it by the live lamp
-## fraction.
+## of local surface height, loaded cells, and unscaled majority-lit top-face
+## lamp exposure. Fog and motes share that one bake. Each lamp gets one
+## heightfield horizon sweep across the 2 m map, walked from the lamp side. A
+## top face is shown only when it sits above the incoming horizon. A lit wall
+## does not fill a shaded floor. The old mote map now holds ramp-group ids and
+## previous sun and giant gains. The first map covers the loaded nearby view.
+## Later maps grow with that view out to the 256 m edge. Bake, displayed-gain
+## lookup, and ramp grouping stay on the worker. The frame pastes at most one
+## finished map, writes live lamp uniforms, camera XZ, and advances the few
+## ramp clocks from world time. Scripts stay off the frame unless the frame
+## itself must update them. Shaders mix previous sun and giant gain toward the
+## stored target by group progress, then scale by the live lamp fraction.
 
 const REGOLITH_PATH := "res://assets/art/voxels/regolith/regolith.png"
 const _GameLog := preload("res://scripts/debug/game_log.gd")
@@ -17,6 +22,8 @@ const _MOTE_SHADER := preload("res://scripts/world/dust_motes.gdshader")
 const _MoonGenerator := preload("res://scripts/world/moon_generator.gd")
 ## Surface view reach. Dust continues to this edge.
 const EDGE_M := 256.0
+## High camera may still see that 256 m dust from this far.
+const VIEW_FROM_M := 1024.0
 ## Dust is full at the exposed surface and zero this far straight up.
 const HEIGHT_FADE_M := 20.0
 ## Map cell. The map stays locked to world xz.
@@ -34,13 +41,31 @@ const MAP_REBUILD_M := 16.0
 const NEAR_MAP_M := 16.0
 ## First height map arriving after the ease has already climbed this far is a surprise.
 const FIRST_MAP_LATE_AMOUNT := 1.0
-## Air shadow march stays at 24 steps. Mote shadow march stays at 16 steps.
-const AIR_SHADOW_STEPS := 24
-const MOTE_SHADOW_STEPS := 16
-## Rebuild when a live lamp moves far enough to shift a 2 m shadow sample.
-## Air's last 24-step sample sits about 48.6 m along the lamp. One meter there
-## is about 1.18 degrees.
-const LAMP_REBUILD_DOT := 0.999788
+## If the cheap horizon bake still runs past this, log it. The bake stays on the worker.
+const SHADOW_BAKE_SLOW_MS := 400
+## Same hit bias as the old march. A face is shown when it sits this far into the horizon.
+const SHADOW_HIT_BIAS := 0.15
+## Incoming horizon before any terrain toward the lamp. Off-map stays clear.
+const HORIZON_CLEAR_Y := -1000.0
+## Live ramp groups stay 1-16 so both shaders can read one short clock list.
+## Group id 0 is settled and uses the dust_map target. ramp_progress[i] is group i+1.
+const RAMP_GROUP_MAX := 16
+## Coarse world tile for the worker ramp bucket. Nearby same-direction faces share a clock.
+const RAMP_TILE_M := 32.0
+## A time step this long while a ramp is live is a lag catch-up, not a normal frame.
+const RAMP_LAG_LOG_S := 0.25
+## Top majority: center plus four inset corners. Three or more shown points pass.
+const TOP_MAJORITY_NEED := 3
+## Wall majority: three points up the wall. Two or more shown points pass.
+const WALL_MAJORITY_NEED := 2
+## Rebuild when a live lamp moves far enough to shift a basin-scale shadow by
+## about 1 m. Max basin radius is 113 m, so rim to rim is 226 m.
+const LAMP_SHADOW_SHIFT_M := 1.0
+const LAMP_SHADOW_FAR_M := 226.0
+## Nearby mote box sits on the local surface band. Down covers a basin floor.
+## Up covers the 20 m dust fade plus the mote rise.
+const MOTE_BAND_DOWN_M := 64.0
+const MOTE_BAND_UP_M := 24.0
 
 var _world_env: WorldEnvironment
 var _particles: GPUParticles3D
@@ -94,6 +119,7 @@ var _placed_near := -1.0
 var _placed_aspect := -1.0
 var _last_overlay_near := -1.0
 var _last_overlay_far := -1.0
+var _last_camera_xz := Vector2(INF, INF)
 var _mote_box_chunk := Vector2(INF, INF)
 var _mote_box_y := INF
 var _mote_box_map_origin := Vector2(INF, INF)
@@ -107,6 +133,30 @@ var _map_task: _MapTask
 var _generator: Object
 var _terrain: Node3D
 var _viewer: VoxelViewer
+## World-locked displayed sun and giant gains for cells that left the live map.
+## The worker reads and rebuilds these. The frame only swaps the finished dict.
+var _lock_sun := {}
+var _lock_giant := {}
+## Last pasted map bytes. The next worker reads these with the live clocks.
+var _installed_dust := PackedByteArray()
+var _installed_ramp := PackedByteArray()
+var _installed_side := 0
+## Active group progress. Size 16. Index i is group i+1. Group 0 is settled.
+var _ramp_progress := PackedFloat32Array()
+var _ramp_group_count := 0
+## World time used by face ramps. Load gate keeps this at 0 until the first map.
+var _dust_world_time := 0.0
+## Start time of each live group. Progress is world time minus this start.
+var _ramp_start := PackedFloat32Array()
+## Stable keys for the 16 shader slots so a lamp rebuild can keep a live clock.
+var _ramp_slot_keys := PackedStringArray()
+var _ramp_duration := 0.001
+var _ramps_running := false
+var _ramp_progress_gen := 0
+var _ramp_overflow_logged := false
+var _ramp_keep_clock_logged := false
+var _ramp_lag_logged := false
+var _ramp_frame_regroup_logged := false
 
 
 ## Worker fills one snapped height and loaded-cell map. The frame never waits.
@@ -129,6 +179,12 @@ class _MapTask extends RefCounted:
 	static var _pending_store_block := 0
 	static var _pending_sun_dir := Vector3.UP
 	static var _pending_giant_dir := Vector3.UP
+	static var _pending_group_count := 0
+	static var _pending_slot_keys := PackedStringArray()
+	static var _pending_lock_sun := {}
+	static var _pending_lock_giant := {}
+	static var _pending_overflow := false
+	static var _shadow_slow_logged := false
 
 	var generator: Object
 	var cache: Object
@@ -141,10 +197,34 @@ class _MapTask extends RefCounted:
 	var view_distance := 0.0
 	var sun_dir := Vector3.UP
 	var giant_dir := Vector3.UP
+	## Previous displayed gains for this map window, 0-255. Empty means first map.
+	var prev_sun := PackedByteArray()
+	var prev_giant := PackedByteArray()
+	var first_map := false
+	## Last pasted map and clocks. The worker reads these. It does not write them.
+	var installed_dust := PackedByteArray()
+	var installed_ramp := PackedByteArray()
+	var installed_origin := Vector2.ZERO
+	var installed_side := 0
+	var installed_progress := PackedFloat32Array()
+	var installed_group_count := 0
+	var installed_slot_keys := PackedStringArray()
+	var lock_sun := {}
+	var lock_giant := {}
+	var dust_world_time := 0.0
+	var ramp_duration := 0.001
+	## Filled by the bake. Frame paste reads these and does not scan the map.
+	var finished_group_count := 0
+	var finished_slot_keys := PackedStringArray()
+	var finished_lock_sun := {}
+	var finished_lock_giant := {}
+	var grouping_overflow := false
 	## Stored block edge learned from cache bytes. 0 until a peek hits.
 	var store_block := 0
 	var _store_size_logged := false
 	var _exposure_bake_logged := false
+	var _ramp_overflow_logged := false
+	var _ramp_keep_join_logged := false
 
 	static func try_begin() -> bool:
 		_mutex.lock()
@@ -184,9 +264,19 @@ class _MapTask extends RefCounted:
 			"store_block": _pending_store_block,
 			"sun_dir": _pending_sun_dir,
 			"giant_dir": _pending_giant_dir,
+			"group_count": _pending_group_count,
+			"slot_keys": _pending_slot_keys,
+			"lock_sun": _pending_lock_sun,
+			"lock_giant": _pending_lock_giant,
+			"overflow": _pending_overflow,
 		}
 		_pending_bytes = PackedByteArray()
 		_pending_mote_bytes = PackedByteArray()
+		_pending_slot_keys = PackedStringArray()
+		_pending_lock_sun = {}
+		_pending_lock_giant = {}
+		_pending_group_count = 0
+		_pending_overflow = false
 		_pending_ready = false
 		_mutex.unlock()
 		return job
@@ -203,7 +293,12 @@ class _MapTask extends RefCounted:
 		strip_gap: bool,
 		mapped_store_block: int,
 		baked_sun_dir: Vector3,
-		baked_giant_dir: Vector3
+		baked_giant_dir: Vector3,
+		group_count: int,
+		slot_keys: PackedStringArray,
+		next_lock_sun: Dictionary,
+		next_lock_giant: Dictionary,
+		overflow: bool
 	) -> void:
 		_mutex.lock()
 		if _Moon.shutting_down or stopping:
@@ -222,6 +317,11 @@ class _MapTask extends RefCounted:
 		_pending_store_block = mapped_store_block
 		_pending_sun_dir = baked_sun_dir
 		_pending_giant_dir = baked_giant_dir
+		_pending_group_count = group_count
+		_pending_slot_keys = slot_keys
+		_pending_lock_sun = next_lock_sun
+		_pending_lock_giant = next_lock_giant
+		_pending_overflow = overflow
 		_pending_ready = true
 		_busy = false
 		_mutex.unlock()
@@ -299,47 +399,40 @@ class _MapTask extends RefCounted:
 			baked_sun = baked_sun.normalized()
 		if baked_giant.length_squared() >= 0.000001:
 			baked_giant = baked_giant.normalized()
-		for iz in side:
-			if _Moon.shutting_down or stopping:
-				release_worker()
+		var bake_started := Time.get_ticks_msec()
+		if not _bake_exposure_maps(heights, loaded, baked_sun, baked_giant, bytes, mote_bytes):
+			_note_slow_shadow_bake(Time.get_ticks_msec() - bake_started)
+			if grouping_overflow:
+				_publish(
+					PackedByteArray(),
+					PackedByteArray(),
+					origin,
+					extent,
+					side,
+					center,
+					view_distance,
+					false,
+					strip_gap,
+					store_block,
+					baked_sun,
+					baked_giant,
+					0,
+					PackedStringArray(),
+					lock_sun,
+					lock_giant,
+					true
+				)
 				return
-			for ix in side:
-				var i := iz * side + ix
-				var o := i * 4
-				if loaded[i] == 0:
-					bytes[o] = 0
-					bytes[o + 1] = 0
-					bytes[o + 2] = 0
-					bytes[o + 3] = 0
-					mote_bytes[o] = 0
-					mote_bytes[o + 1] = 0
-					mote_bytes[o + 2] = 0
-					mote_bytes[o + 3] = 0
-					continue
-				var surface := heights[i]
-				var height_byte := clampi(int(round(surface)), 0, 255)
-				var wx := origin.x + (float(ix) + 0.5) * cell_m
-				var wz := origin.y + (float(iz) + 0.5) * cell_m
-				var xz := Vector2(wx, wz)
-				# Unscaled top-and-wall exposure. Lamp fraction stays live in the shaders.
-				var air_sun := _cell_lamp_exposure(xz, surface, baked_sun, heights, loaded, AIR_SHADOW_STEPS, true)
-				var air_giant := _cell_lamp_exposure(xz, surface, baked_giant, heights, loaded, AIR_SHADOW_STEPS, true)
-				var mote_sun := _cell_lamp_exposure(xz, surface, baked_sun, heights, loaded, MOTE_SHADOW_STEPS, false)
-				var mote_giant := _cell_lamp_exposure(xz, surface, baked_giant, heights, loaded, MOTE_SHADOW_STEPS, false)
-				# dust_map: R height 0-255, G loaded mark, B air sun, A air giant.
-				bytes[o] = height_byte
-				bytes[o + 1] = 255
-				bytes[o + 2] = clampi(int(round(air_sun * 255.0)), 0, 255)
-				bytes[o + 3] = clampi(int(round(air_giant * 255.0)), 0, 255)
-				# mote_map: R mote sun, G mote giant, B unused, A loaded mark.
-				mote_bytes[o] = clampi(int(round(mote_sun * 255.0)), 0, 255)
-				mote_bytes[o + 1] = clampi(int(round(mote_giant * 255.0)), 0, 255)
-				mote_bytes[o + 2] = 0
-				mote_bytes[o + 3] = 255
+			if not _Moon.shutting_down and not stopping:
+				_note_exposure_bake("Dust fog failed: exposure bake stopped before the world map was finished.")
+			release_worker()
+			return
 		if bytes.size() != side * side * 4 or mote_bytes.size() != side * side * 4:
+			_note_slow_shadow_bake(Time.get_ticks_msec() - bake_started)
 			_note_exposure_bake("Dust fog failed: exposure bake produced a short world map, so that map was not published.")
 			release_worker()
 			return
+		_note_slow_shadow_bake(Time.get_ticks_msec() - bake_started)
 		_publish(
 			bytes,
 			mote_bytes,
@@ -352,13 +445,35 @@ class _MapTask extends RefCounted:
 			strip_gap,
 			store_block,
 			baked_sun,
-			baked_giant
+			baked_giant,
+			finished_group_count,
+			finished_slot_keys,
+			finished_lock_sun,
+			finished_lock_giant,
+			false
 		)
 
 	func _note_exposure_bake(message: String) -> void:
 		if _exposure_bake_logged:
 			return
 		_exposure_bake_logged = true
+		push_warning(message)
+		_GameLog.append_line(message)
+
+	## The cheap horizon bake stayed on the worker. Log once if it still ran long.
+	func _note_slow_shadow_bake(elapsed_ms: int) -> void:
+		if elapsed_ms < SHADOW_BAKE_SLOW_MS:
+			return
+		_mutex.lock()
+		var already := _shadow_slow_logged
+		_shadow_slow_logged = true
+		_mutex.unlock()
+		if already:
+			return
+		var message := (
+			"Dust fog surprise: cheap height-map horizon bake took %d ms, past the 400 ms budget. The bake stayed on the worker."
+			% elapsed_ms
+		)
 		push_warning(message)
 		_GameLog.append_line(message)
 
@@ -374,94 +489,720 @@ class _MapTask extends RefCounted:
 			return 0.0
 		return heights[i]
 
-	## Air march returns clear above 255.15. Mote march keeps stepping.
-	func _height_shadowed(
-		face: Vector3,
-		light: Vector3,
+	func _horizon_at(horizon: PackedFloat32Array, wx: float, wz: float) -> float:
+		if cell_m <= 0.0 or side <= 1 or horizon.size() < side * side:
+			return HORIZON_CLEAR_Y
+		var ix := floori((wx - origin.x) / cell_m)
+		var iz := floori((wz - origin.y) / cell_m)
+		if ix < 0 or iz < 0 or ix >= side or iz >= side:
+			return HORIZON_CLEAR_Y
+		return horizon[iz * side + ix]
+
+	func _face_above_horizon(sample_y: float, horizon_y: float) -> bool:
+		return sample_y + SHADOW_HIT_BIAS >= horizon_y
+
+	## One horizon sweep per lamp. Walk the 2 m map from the lamp side and keep
+	## the incoming horizon height along the lamp direction. A later cell reads
+	## that stored height. No per-face march across the map. The walk is long
+	## enough to reach a basin rim at a low sun.
+	func _sweep_lamp_horizon(
 		heights: PackedFloat32Array,
 		loaded: PackedByteArray,
-		shadow_steps: int,
-		air_clear_above: bool
-	) -> bool:
-		var p := face + light * 0.6
-		for _step in shadow_steps:
-			p += light * cell_m
-			if air_clear_above and p.y > 255.15:
-				return false
-			var h := _map_height_at(heights, loaded, p.x, p.z)
-			if h > 0.0 and h > p.y + 0.15:
-				return true
-		return false
+		lamp_dir: Vector3
+	) -> PackedFloat32Array:
+		var incoming := PackedFloat32Array()
+		incoming.resize(side * side)
+		incoming.fill(HORIZON_CLEAR_Y)
+		if lamp_dir.length_squared() < 0.000001 or side <= 1 or cell_m <= 0.0:
+			return incoming
+		var light := lamp_dir.normalized()
+		var horiz := sqrt(light.x * light.x + light.z * light.z)
+		if horiz < 0.0001:
+			return incoming
+		if absf(light.x) >= absf(light.z):
+			_sweep_horizon_x(heights, loaded, light, horiz, incoming)
+		else:
+			_sweep_horizon_z(heights, loaded, light, horiz, incoming)
+		return incoming
 
-	## Unscaled 0-1 face exposure. Smooth horizon and the short height-map
-	## shadow test. Lamp fraction is not applied here.
-	func _face_unscaled_exposure(
+	func _sweep_horizon_x(
+		heights: PackedFloat32Array,
+		loaded: PackedByteArray,
+		light: Vector3,
+		horiz: float,
+		incoming: PackedFloat32Array
+	) -> void:
+		var ix_step := -1 if light.x > 0.0 else 1
+		var ix := side - 1 if light.x > 0.0 else 0
+		var dist_m := cell_m * horiz / maxf(absf(light.x), 0.0001)
+		var horizon_drop := dist_m * (light.y / horiz)
+		var iz_toward := -float(ix_step) * (light.z / light.x)
+		var prev_out := PackedFloat32Array()
+		prev_out.resize(side)
+		prev_out.fill(HORIZON_CLEAR_Y)
+		var first := true
+		var cur_out := PackedFloat32Array()
+		cur_out.resize(side)
+		while ix >= 0 and ix < side:
+			if _Moon.shutting_down or stopping:
+				return
+			for iz in side:
+				var i := iz * side + ix
+				var horizon_y := HORIZON_CLEAR_Y
+				if not first:
+					horizon_y = _sample_prev_horizon(prev_out, float(iz) + iz_toward) - horizon_drop
+				incoming[i] = horizon_y
+				if loaded[i] != 0:
+					cur_out[iz] = maxf(horizon_y, heights[i])
+				else:
+					cur_out[iz] = horizon_y
+			var swap := prev_out
+			prev_out = cur_out
+			cur_out = swap
+			first = false
+			ix += ix_step
+
+	func _sweep_horizon_z(
+		heights: PackedFloat32Array,
+		loaded: PackedByteArray,
+		light: Vector3,
+		horiz: float,
+		incoming: PackedFloat32Array
+	) -> void:
+		var iz_step := -1 if light.z > 0.0 else 1
+		var iz := side - 1 if light.z > 0.0 else 0
+		var dist_m := cell_m * horiz / maxf(absf(light.z), 0.0001)
+		var horizon_drop := dist_m * (light.y / horiz)
+		var ix_toward := -float(iz_step) * (light.x / light.z)
+		var prev_out := PackedFloat32Array()
+		prev_out.resize(side)
+		prev_out.fill(HORIZON_CLEAR_Y)
+		var first := true
+		var cur_out := PackedFloat32Array()
+		cur_out.resize(side)
+		while iz >= 0 and iz < side:
+			if _Moon.shutting_down or stopping:
+				return
+			for ix in side:
+				var i := iz * side + ix
+				var horizon_y := HORIZON_CLEAR_Y
+				if not first:
+					horizon_y = _sample_prev_horizon(prev_out, float(ix) + ix_toward) - horizon_drop
+				incoming[i] = horizon_y
+				if loaded[i] != 0:
+					cur_out[ix] = maxf(horizon_y, heights[i])
+				else:
+					cur_out[ix] = horizon_y
+			var swap := prev_out
+			prev_out = cur_out
+			cur_out = swap
+			first = false
+			iz += iz_step
+
+	func _sample_prev_horizon(prev_out: PackedFloat32Array, sample: float) -> float:
+		if prev_out.is_empty():
+			return HORIZON_CLEAR_Y
+		var last := prev_out.size() - 1
+		if sample <= 0.0:
+			return prev_out[0]
+		if sample >= float(last):
+			return prev_out[last]
+		var i0 := floori(sample)
+		var i1 := mini(i0 + 1, last)
+		return lerpf(prev_out[i0], prev_out[i1], sample - float(i0))
+
+	## Unscaled 0-1 point gain. Shown only when the face looks toward the lamp
+	## and the sample sits above the sweep horizon. Lamp fraction stays live.
+	func _point_unscaled_gain(
 		normal: Vector3,
 		face: Vector3,
 		lamp_dir: Vector3,
-		heights: PackedFloat32Array,
-		loaded: PackedByteArray,
-		shadow_steps: int,
-		air_clear_above: bool
+		horizon: PackedFloat32Array
 	) -> float:
 		if lamp_dir.length_squared() < 0.000001:
 			return 0.0
 		var light := lamp_dir.normalized()
-		var horizon := smoothstep(0.0, 0.08, normal.dot(light))
-		if horizon <= 0.0:
+		var look := smoothstep(0.0, 0.08, normal.dot(light))
+		if look <= 0.0:
 			return 0.0
-		if _height_shadowed(face, light, heights, loaded, shadow_steps, air_clear_above):
+		if not _face_above_horizon(face.y, _horizon_at(horizon, face.x, face.z)):
 			return 0.0
-		return horizon
+		return look
 
-	func _wall_lamp_exposure(
+	func _face_looks_toward(normal: Vector3, lamp_dir: Vector3) -> bool:
+		if lamp_dir.length_squared() < 0.000001:
+			return false
+		return normal.dot(lamp_dir.normalized()) > 0.0
+
+	func _wall_geom(xz: Vector2, surface_y: float, step: Vector2, heights: PackedFloat32Array, loaded: PackedByteArray) -> Dictionary:
+		var neighbor := _map_height_at(heights, loaded, xz.x + step.x * cell_m, xz.y + step.y * cell_m)
+		if neighbor <= 0.0:
+			return {}
+		if neighbor <= surface_y - 1.0:
+			return {
+				"normal": Vector3(step.x, 0.0, step.y),
+				"x": xz.x + step.x * cell_m * 0.5,
+				"z": xz.y + step.y * cell_m * 0.5,
+				"lo": neighbor,
+				"hi": surface_y,
+			}
+		if neighbor >= surface_y + 1.0:
+			return {
+				"normal": Vector3(-step.x, 0.0, -step.y),
+				"x": xz.x + step.x * cell_m * 0.45,
+				"z": xz.y + step.y * cell_m * 0.45,
+				"lo": surface_y,
+				"hi": neighbor,
+			}
+		return {}
+
+	## Cheap first pass: one top read from the cell center. Wall reads still
+	## run for the wall faces themselves. The stored air-column gain is the top.
+	func _cheap_cell_lamp_exposure(
+		xz: Vector2,
+		surface_y: float,
+		lamp_dir: Vector3,
+		heights: PackedFloat32Array,
+		loaded: PackedByteArray,
+		horizon: PackedFloat32Array
+	) -> float:
+		var exposed := 0.0
+		var top_n := Vector3(0.0, 1.0, 0.0)
+		if _face_looks_toward(top_n, lamp_dir):
+			var top_face := Vector3(xz.x, surface_y + 0.05, xz.y)
+			exposed = _point_unscaled_gain(top_n, top_face, lamp_dir, horizon)
+		_cheap_wall_gain(xz, surface_y, Vector2(1.0, 0.0), lamp_dir, heights, loaded, horizon)
+		_cheap_wall_gain(xz, surface_y, Vector2(-1.0, 0.0), lamp_dir, heights, loaded, horizon)
+		_cheap_wall_gain(xz, surface_y, Vector2(0.0, 1.0), lamp_dir, heights, loaded, horizon)
+		_cheap_wall_gain(xz, surface_y, Vector2(0.0, -1.0), lamp_dir, heights, loaded, horizon)
+		return exposed
+
+	func _cheap_wall_gain(
 		xz: Vector2,
 		surface_y: float,
 		step: Vector2,
 		lamp_dir: Vector3,
 		heights: PackedFloat32Array,
 		loaded: PackedByteArray,
-		shadow_steps: int,
-		air_clear_above: bool
+		horizon: PackedFloat32Array
 	) -> float:
-		var neighbor := _map_height_at(heights, loaded, xz.x + step.x * cell_m, xz.y + step.y * cell_m)
-		if neighbor <= 0.0:
+		var wall := _wall_geom(xz, surface_y, step, heights, loaded)
+		if wall.is_empty():
 			return 0.0
-		var normal := Vector3.ZERO
-		var face := Vector3.ZERO
-		var wall := false
-		if neighbor <= surface_y - 1.0:
-			normal = Vector3(step.x, 0.0, step.y)
-			var mid_y := (neighbor + surface_y) * 0.5
-			face = Vector3(xz.x + step.x * cell_m * 0.5, mid_y + 0.05, xz.y + step.y * cell_m * 0.5)
-			wall = true
-		elif neighbor >= surface_y + 1.0:
-			normal = Vector3(-step.x, 0.0, -step.y)
-			var mid_y := (surface_y + neighbor) * 0.5
-			face = Vector3(xz.x + step.x * cell_m * 0.45, mid_y + 0.05, xz.y + step.y * cell_m * 0.45)
-			wall = true
-		if not wall:
+		var normal: Vector3 = wall["normal"]
+		if not _face_looks_toward(normal, lamp_dir):
 			return 0.0
-		return _face_unscaled_exposure(normal, face, lamp_dir, heights, loaded, shadow_steps, air_clear_above)
+		var mid_y := (float(wall["lo"]) + float(wall["hi"])) * 0.5
+		var face := Vector3(float(wall["x"]), mid_y + 0.05, float(wall["z"]))
+		return _point_unscaled_gain(normal, face, lamp_dir, horizon)
 
-	## Strongest unscaled top or wall exposure for one lamp.
-	func _cell_lamp_exposure(
+	## True when this cell and its four neighbors are all cheap-lit, or all cheap-dark.
+	## An unloaded or off-map neighbor is a shadow edge.
+	func _majority_known(cheap_lit: PackedByteArray, loaded: PackedByteArray, ix: int, iz: int) -> bool:
+		var i := iz * side + ix
+		var self_lit := cheap_lit[i] != 0
+		var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+		for step in dirs:
+			var nx := ix + step.x
+			var nz := iz + step.y
+			if nx < 0 or nz < 0 or nx >= side or nz >= side:
+				return false
+			var ni := nz * side + nx
+			if loaded[ni] == 0:
+				return false
+			if (cheap_lit[ni] != 0) != self_lit:
+				return false
+		return true
+
+	func _majority_top_gain(
+		xz: Vector2,
+		surface_y: float,
+		lamp_dir: Vector3,
+		horizon: PackedFloat32Array
+	) -> float:
+		var top_n := Vector3(0.0, 1.0, 0.0)
+		if not _face_looks_toward(top_n, lamp_dir):
+			return 0.0
+		var inset := cell_m * 0.25
+		var points: Array[Vector2] = [
+			Vector2(xz.x, xz.y),
+			Vector2(xz.x - inset, xz.y - inset),
+			Vector2(xz.x + inset, xz.y - inset),
+			Vector2(xz.x - inset, xz.y + inset),
+			Vector2(xz.x + inset, xz.y + inset),
+		]
+		var shown := 0
+		var gain_sum := 0.0
+		for point in points:
+			var face := Vector3(point.x, surface_y + 0.05, point.y)
+			var gain := _point_unscaled_gain(top_n, face, lamp_dir, horizon)
+			if gain > 0.0:
+				shown += 1
+				gain_sum += gain
+		if shown < TOP_MAJORITY_NEED:
+			return 0.0
+		return gain_sum / float(shown)
+
+	func _majority_wall_gain(
+		xz: Vector2,
+		surface_y: float,
+		step: Vector2,
+		lamp_dir: Vector3,
+		heights: PackedFloat32Array,
+		loaded: PackedByteArray,
+		horizon: PackedFloat32Array
+	) -> float:
+		var wall := _wall_geom(xz, surface_y, step, heights, loaded)
+		if wall.is_empty():
+			return 0.0
+		var normal: Vector3 = wall["normal"]
+		if not _face_looks_toward(normal, lamp_dir):
+			return 0.0
+		var lo := float(wall["lo"])
+		var hi := float(wall["hi"])
+		var span := maxf(hi - lo, 0.001)
+		var shown := 0
+		var gain_sum := 0.0
+		for frac in [0.25, 0.5, 0.75]:
+			var face := Vector3(float(wall["x"]), lo + span * float(frac) + 0.05, float(wall["z"]))
+			var gain := _point_unscaled_gain(normal, face, lamp_dir, horizon)
+			if gain > 0.0:
+				shown += 1
+				gain_sum += gain
+		if shown < WALL_MAJORITY_NEED:
+			return 0.0
+		return gain_sum / float(shown)
+
+	## Majority-lit top face for the air column. A lit wall does not fill a
+	## shaded floor. Wall majority still runs for the wall faces themselves.
+	## Edge points read the same horizon sweep. They do not march the map.
+	func _majority_cell_lamp_exposure(
 		xz: Vector2,
 		surface_y: float,
 		lamp_dir: Vector3,
 		heights: PackedFloat32Array,
 		loaded: PackedByteArray,
-		shadow_steps: int,
-		air_clear_above: bool
+		horizon: PackedFloat32Array
 	) -> float:
-		var top_n := Vector3(0.0, 1.0, 0.0)
-		var top_face := Vector3(xz.x, surface_y + 0.05, xz.y)
-		var exposed := _face_unscaled_exposure(top_n, top_face, lamp_dir, heights, loaded, shadow_steps, air_clear_above)
-		exposed = maxf(exposed, _wall_lamp_exposure(xz, surface_y, Vector2(1.0, 0.0), lamp_dir, heights, loaded, shadow_steps, air_clear_above))
-		exposed = maxf(exposed, _wall_lamp_exposure(xz, surface_y, Vector2(-1.0, 0.0), lamp_dir, heights, loaded, shadow_steps, air_clear_above))
-		exposed = maxf(exposed, _wall_lamp_exposure(xz, surface_y, Vector2(0.0, 1.0), lamp_dir, heights, loaded, shadow_steps, air_clear_above))
-		exposed = maxf(exposed, _wall_lamp_exposure(xz, surface_y, Vector2(0.0, -1.0), lamp_dir, heights, loaded, shadow_steps, air_clear_above))
+		var exposed := _majority_top_gain(xz, surface_y, lamp_dir, horizon)
+		_majority_wall_gain(xz, surface_y, Vector2(1.0, 0.0), lamp_dir, heights, loaded, horizon)
+		_majority_wall_gain(xz, surface_y, Vector2(-1.0, 0.0), lamp_dir, heights, loaded, horizon)
+		_majority_wall_gain(xz, surface_y, Vector2(0.0, 1.0), lamp_dir, heights, loaded, horizon)
+		_majority_wall_gain(xz, surface_y, Vector2(0.0, -1.0), lamp_dir, heights, loaded, horizon)
 		return exposed
+
+	func _world_cell_key(wx: float, wz: float) -> Vector2i:
+		return Vector2i(floori(wx / cell_m), floori(wz / cell_m))
+
+	func _progress_for_installed_group(group_id: int) -> float:
+		if group_id <= 0:
+			return 1.0
+		var slot := group_id - 1
+		if slot >= installed_progress.size():
+			return 1.0
+		return clampf(installed_progress[slot], 0.0, 1.0)
+
+	## Displayed sun and giant now on screen for this world cell. Last map plus
+	## live clocks first, then the lock for a cell that left the window.
+	func _shown_gains_at(wx: float, wz: float) -> Vector2i:
+		if first_map:
+			return Vector2i(0, 0)
+		if installed_side > 1 and installed_dust.size() >= installed_side * installed_side * 4 and installed_ramp.size() >= installed_side * installed_side * 4:
+			var ix := floori((wx - installed_origin.x) / cell_m)
+			var iz := floori((wz - installed_origin.y) / cell_m)
+			if ix >= 0 and iz >= 0 and ix < installed_side and iz < installed_side:
+				var o := (iz * installed_side + ix) * 4
+				if installed_dust[o + 1] >= 128:
+					var target_sun := int(installed_dust[o + 2])
+					var target_giant := int(installed_dust[o + 3])
+					var group_id := int(installed_ramp[o])
+					var prev_sun_b := int(installed_ramp[o + 1])
+					var prev_giant_b := int(installed_ramp[o + 2])
+					if group_id <= 0:
+						return Vector2i(target_sun, target_giant)
+					var progress := _progress_for_installed_group(group_id)
+					var shown_sun := clampi(int(round(lerpf(float(prev_sun_b), float(target_sun), progress))), 0, 255)
+					var shown_giant := clampi(int(round(lerpf(float(prev_giant_b), float(target_giant), progress))), 0, 255)
+					return Vector2i(shown_sun, shown_giant)
+		var key := _world_cell_key(wx, wz)
+		return Vector2i(int(lock_sun.get(key, 0)), int(lock_giant.get(key, 0)))
+
+	## Last installed ramp state for this world cell. Empty when the cell was not on that map.
+	func _installed_ramp_at(wx: float, wz: float) -> Dictionary:
+		if first_map or installed_side <= 1:
+			return {}
+		if installed_dust.size() < installed_side * installed_side * 4 or installed_ramp.size() < installed_side * installed_side * 4:
+			return {}
+		var ix := floori((wx - installed_origin.x) / cell_m)
+		var iz := floori((wz - installed_origin.y) / cell_m)
+		if ix < 0 or iz < 0 or ix >= installed_side or iz >= installed_side:
+			return {}
+		var o := (iz * installed_side + ix) * 4
+		if installed_dust[o + 1] < 128:
+			return {}
+		return {
+			"group": int(installed_ramp[o]),
+			"prev_sun": int(installed_ramp[o + 1]),
+			"prev_giant": int(installed_ramp[o + 2]),
+			"target_sun": int(installed_dust[o + 2]),
+			"target_giant": int(installed_dust[o + 3]),
+		}
+
+	func _sign_delta(now_b: int, then_b: int) -> int:
+		if now_b > then_b:
+			return 1
+		if now_b < then_b:
+			return -1
+		return 0
+
+	## A channel keeps its ramp when it is still moving the same way, or it has arrived.
+	func _channel_continues(old_prev: int, old_target: int, shown: int, new_target: int) -> bool:
+		var old_dir := _sign_delta(old_target, old_prev)
+		if old_dir == 0:
+			return new_target == shown
+		var new_dir := _sign_delta(new_target, shown)
+		if new_dir == 0:
+			return true
+		return new_dir == old_dir
+
+	## 0 settled, 1 rise, 2 fall, 3 mixed rise and fall on the two lamps.
+	func _ramp_kind(prev_sun_b: int, prev_giant_b: int, sun_b: int, giant_b: int) -> int:
+		var sun_up := sun_b > prev_sun_b
+		var sun_down := sun_b < prev_sun_b
+		var giant_up := giant_b > prev_giant_b
+		var giant_down := giant_b < prev_giant_b
+		if not sun_up and not sun_down and not giant_up and not giant_down:
+			return 0
+		if (sun_up or giant_up) and not sun_down and not giant_down:
+			return 1
+		if (sun_down or giant_down) and not sun_up and not giant_up:
+			return 2
+		return 3
+
+	func _bucket_dir(kind: int) -> int:
+		if kind == 2:
+			return 2
+		if kind == 1 or kind == 3:
+			return 1
+		return 0
+
+	func _clock_id(key: String) -> String:
+		var clock_id := key
+		while clock_id.begins_with("keep:"):
+			clock_id = clock_id.substr(5)
+		return clock_id
+
+	func _keep_clock_key(key: String) -> String:
+		var clock_id := _clock_id(key)
+		if clock_id.is_empty():
+			return ""
+		return "keep:" + clock_id
+
+	func _tile_key(wx: float, wz: float, direction: int, tile_m: float) -> String:
+		var tile := maxf(tile_m, cell_m)
+		var tx := floori(wx / tile)
+		var tz := floori(wz / tile)
+		return "new:%d:%d:%d:%d" % [tx, tz, direction, int(round(tile))]
+
+	func _join_key_cells(buckets: Dictionary, keep: String, drop: String) -> void:
+		if keep == drop or not buckets.has(drop):
+			return
+		var kept: PackedInt32Array = buckets.get(keep, PackedInt32Array())
+		var dropped: PackedInt32Array = buckets[drop]
+		for cell in dropped:
+			kept.append(cell)
+		buckets[keep] = kept
+		buckets.erase(drop)
+
+	## One rise group and one fall group per coarse world tile, then join tiles
+	## until 16 groups remain. Linear in cell count times a few tile doublings.
+	func _assign_ramp_groups(
+		loaded: PackedByteArray,
+		kind: PackedByteArray,
+		group_ids: PackedByteArray,
+		cell_keys: PackedStringArray
+	) -> bool:
+		grouping_overflow = false
+		finished_group_count = 0
+		finished_slot_keys = PackedStringArray()
+		var buckets := {}
+		for iz in side:
+			for ix in side:
+				var i := iz * side + ix
+				group_ids[i] = 0
+				if loaded[i] == 0 or kind[i] == 0:
+					continue
+				var key := cell_keys[i]
+				if key.is_empty():
+					var wx := origin.x + (float(ix) + 0.5) * cell_m
+					var wz := origin.y + (float(iz) + 0.5) * cell_m
+					key = _tile_key(wx, wz, _bucket_dir(kind[i]), RAMP_TILE_M)
+					cell_keys[i] = key
+				var cells: PackedInt32Array = buckets.get(key, PackedInt32Array())
+				cells.append(i)
+				buckets[key] = cells
+		var tile_m := RAMP_TILE_M
+		while buckets.size() > RAMP_GROUP_MAX and tile_m < maxf(extent, EDGE_M) * 2.0:
+			tile_m *= 2.0
+			var next_buckets := {}
+			for key in buckets.keys():
+				var key_text := str(key)
+				var cells: PackedInt32Array = buckets[key]
+				if cells.is_empty():
+					continue
+				if key_text.begins_with("keep:"):
+					next_buckets[key_text] = cells
+					continue
+				var sample := int(cells[0])
+				var ix := sample % side
+				var iz := int(sample / side)
+				var wx := origin.x + (float(ix) + 0.5) * cell_m
+				var wz := origin.y + (float(iz) + 0.5) * cell_m
+				var direction := _bucket_dir(kind[sample])
+				var joined := _tile_key(wx, wz, direction, tile_m)
+				var joined_cells: PackedInt32Array = next_buckets.get(joined, PackedInt32Array())
+				for cell in cells:
+					joined_cells.append(cell)
+					cell_keys[cell] = joined
+				next_buckets[joined] = joined_cells
+			if next_buckets.size() == buckets.size():
+				break
+			buckets = next_buckets
+		if buckets.size() > RAMP_GROUP_MAX:
+			# Keep live keep: clocks. Join only the new rise and fall buckets.
+			var rise_new := ""
+			var fall_new := ""
+			var new_keys: Array = buckets.keys()
+			for key in new_keys:
+				var key_text := str(key)
+				if key_text.begins_with("keep:"):
+					continue
+				var cells: PackedInt32Array = buckets[key]
+				if cells.is_empty():
+					continue
+				var direction := _bucket_dir(kind[int(cells[0])])
+				if direction == 2:
+					if fall_new.is_empty():
+						fall_new = key_text
+					elif key_text != fall_new:
+						_join_key_cells(buckets, fall_new, key_text)
+						for cell in buckets[fall_new]:
+							cell_keys[cell] = fall_new
+				else:
+					if rise_new.is_empty():
+						rise_new = key_text
+					elif key_text != rise_new:
+						_join_key_cells(buckets, rise_new, key_text)
+						for cell in buckets[rise_new]:
+							cell_keys[cell] = rise_new
+		if buckets.size() > RAMP_GROUP_MAX:
+			# Still over 16: join keep clocks of the same direction. A keep: key stays.
+			var rise_keep := ""
+			var fall_keep := ""
+			var keep_keys: Array = buckets.keys()
+			var joined_keep := false
+			for key in keep_keys:
+				var key_text := str(key)
+				if not key_text.begins_with("keep:"):
+					continue
+				var cells: PackedInt32Array = buckets[key]
+				if cells.is_empty():
+					continue
+				var direction := _bucket_dir(kind[int(cells[0])])
+				if direction == 2:
+					if fall_keep.is_empty():
+						fall_keep = key_text
+					elif key_text != fall_keep:
+						_join_key_cells(buckets, fall_keep, key_text)
+						for cell in buckets[fall_keep]:
+							cell_keys[cell] = fall_keep
+						joined_keep = true
+				else:
+					if rise_keep.is_empty():
+						rise_keep = key_text
+					elif key_text != rise_keep:
+						_join_key_cells(buckets, rise_keep, key_text)
+						for cell in buckets[rise_keep]:
+							cell_keys[cell] = rise_keep
+						joined_keep = true
+			if joined_keep and not _ramp_keep_join_logged:
+				_ramp_keep_join_logged = true
+				var keep_message := "Dust fog surprise: ramp grouping joined live keep clocks of the same direction so 16 groups could hold."
+				push_warning(keep_message)
+				_GameLog.append_line(keep_message)
+		if buckets.size() > RAMP_GROUP_MAX:
+			grouping_overflow = true
+			if not _ramp_overflow_logged:
+				_ramp_overflow_logged = true
+				var message := "Dust fog surprise: ramp grouping still overflowed 16 groups after the tile join, so the last good map stays."
+				push_warning(message)
+				_GameLog.append_line(message)
+			return false
+		var slot := 1
+		var slot_keys := PackedStringArray()
+		var ordered: Array = buckets.keys()
+		ordered.sort()
+		for key in ordered:
+			var key_text := str(key)
+			var cells: PackedInt32Array = buckets[key]
+			for cell in cells:
+				group_ids[cell] = slot
+			slot_keys.append(key_text)
+			slot += 1
+		finished_group_count = slot_keys.size()
+		finished_slot_keys = slot_keys
+		return true
+
+	func _rebuild_lock_from_installed() -> void:
+		finished_lock_sun = lock_sun.duplicate()
+		finished_lock_giant = lock_giant.duplicate()
+		if first_map or installed_side <= 1:
+			return
+		if installed_dust.size() < installed_side * installed_side * 4:
+			return
+		for iz in installed_side:
+			for ix in installed_side:
+				var wx := installed_origin.x + (float(ix) + 0.5) * cell_m
+				var wz := installed_origin.y + (float(iz) + 0.5) * cell_m
+				var shown := _shown_gains_at(wx, wz)
+				var key := _world_cell_key(wx, wz)
+				finished_lock_sun[key] = shown.x
+				finished_lock_giant[key] = shown.y
+
+	## One horizon sweep per lamp, cheap lit pass, majority only on shadow edges,
+	## then ramp groups. dust_map B/A are the top-face sun and giant gains.
+	## dust_map: R height, G loaded, B target sun gain, A target giant gain.
+	## ramp map in the old mote slot: R group id, G previous sun, B previous giant, A loaded.
+	func _bake_exposure_maps(
+		heights: PackedFloat32Array,
+		loaded: PackedByteArray,
+		baked_sun: Vector3,
+		baked_giant: Vector3,
+		bytes: PackedByteArray,
+		mote_bytes: PackedByteArray
+	) -> bool:
+		var count := side * side
+		var cheap_sun := PackedFloat32Array()
+		var cheap_giant := PackedFloat32Array()
+		var cheap_sun_lit := PackedByteArray()
+		var cheap_giant_lit := PackedByteArray()
+		var sun_gain := PackedByteArray()
+		var giant_gain := PackedByteArray()
+		var kind := PackedByteArray()
+		var group_ids := PackedByteArray()
+		var cell_keys := PackedStringArray()
+		cheap_sun.resize(count)
+		cheap_giant.resize(count)
+		cheap_sun_lit.resize(count)
+		cheap_giant_lit.resize(count)
+		sun_gain.resize(count)
+		giant_gain.resize(count)
+		kind.resize(count)
+		group_ids.resize(count)
+		cell_keys.resize(count)
+		_rebuild_lock_from_installed()
+		var sun_horizon := _sweep_lamp_horizon(heights, loaded, baked_sun)
+		var giant_horizon := _sweep_lamp_horizon(heights, loaded, baked_giant)
+		if sun_horizon.size() != count or giant_horizon.size() != count:
+			_note_exposure_bake("Dust fog failed: horizon sweep produced a short lamp map, so that map was not published.")
+			return false
+		for iz in side:
+			if _Moon.shutting_down or stopping:
+				return false
+			for ix in side:
+				var i := iz * side + ix
+				if loaded[i] == 0:
+					continue
+				var wx := origin.x + (float(ix) + 0.5) * cell_m
+				var wz := origin.y + (float(iz) + 0.5) * cell_m
+				var xz := Vector2(wx, wz)
+				var surface := heights[i]
+				cheap_sun[i] = _cheap_cell_lamp_exposure(xz, surface, baked_sun, heights, loaded, sun_horizon)
+				cheap_giant[i] = _cheap_cell_lamp_exposure(xz, surface, baked_giant, heights, loaded, giant_horizon)
+				cheap_sun_lit[i] = 1 if cheap_sun[i] > 0.0 else 0
+				cheap_giant_lit[i] = 1 if cheap_giant[i] > 0.0 else 0
+		for iz in side:
+			if _Moon.shutting_down or stopping:
+				return false
+			for ix in side:
+				var i := iz * side + ix
+				var o := i * 4
+				if loaded[i] == 0:
+					bytes[o] = 0
+					bytes[o + 1] = 0
+					bytes[o + 2] = 0
+					bytes[o + 3] = 0
+					mote_bytes[o] = 0
+					mote_bytes[o + 1] = 0
+					mote_bytes[o + 2] = 0
+					mote_bytes[o + 3] = 0
+					continue
+				var surface := heights[i]
+				var wx := origin.x + (float(ix) + 0.5) * cell_m
+				var wz := origin.y + (float(iz) + 0.5) * cell_m
+				var xz := Vector2(wx, wz)
+				var sun_exp := 0.0
+				var giant_exp := 0.0
+				if _majority_known(cheap_sun_lit, loaded, ix, iz):
+					sun_exp = cheap_sun[i] if cheap_sun_lit[i] != 0 else 0.0
+				else:
+					sun_exp = _majority_cell_lamp_exposure(xz, surface, baked_sun, heights, loaded, sun_horizon)
+				if _majority_known(cheap_giant_lit, loaded, ix, iz):
+					giant_exp = cheap_giant[i] if cheap_giant_lit[i] != 0 else 0.0
+				else:
+					giant_exp = _majority_cell_lamp_exposure(xz, surface, baked_giant, heights, loaded, giant_horizon)
+				sun_gain[i] = clampi(int(round(sun_exp * 255.0)), 0, 255)
+				giant_gain[i] = clampi(int(round(giant_exp * 255.0)), 0, 255)
+				var shown := _shown_gains_at(wx, wz)
+				var prev_s := shown.x
+				var prev_g := shown.y
+				var continue_key := ""
+				var old := _installed_ramp_at(wx, wz)
+				if not old.is_empty() and int(old["group"]) > 0:
+					var old_group := int(old["group"])
+					var old_prev_s := int(old["prev_sun"])
+					var old_prev_g := int(old["prev_giant"])
+					var old_tgt_s := int(old["target_sun"])
+					var old_tgt_g := int(old["target_giant"])
+					var sun_keeps := _channel_continues(old_prev_s, old_tgt_s, shown.x, sun_gain[i])
+					var giant_keeps := _channel_continues(old_prev_g, old_tgt_g, shown.y, giant_gain[i])
+					if sun_keeps and giant_keeps:
+						# Keep the original previous so the live clock still matches the mix.
+						# A channel that has arrived holds the gain now on screen.
+						if _sign_delta(sun_gain[i], shown.x) == 0:
+							prev_s = shown.x
+						else:
+							prev_s = old_prev_s
+						if _sign_delta(giant_gain[i], shown.y) == 0:
+							prev_g = shown.y
+						else:
+							prev_g = old_prev_g
+						if old_group - 1 < installed_slot_keys.size():
+							continue_key = _keep_clock_key(installed_slot_keys[old_group - 1])
+				kind[i] = _ramp_kind(prev_s, prev_g, sun_gain[i], giant_gain[i])
+				if kind[i] == 0:
+					prev_s = sun_gain[i]
+					prev_g = giant_gain[i]
+					cell_keys[i] = ""
+				elif not continue_key.is_empty():
+					cell_keys[i] = continue_key
+				else:
+					cell_keys[i] = _tile_key(wx, wz, _bucket_dir(kind[i]), RAMP_TILE_M)
+				bytes[o] = clampi(int(round(surface)), 0, 255)
+				bytes[o + 1] = 255
+				bytes[o + 2] = sun_gain[i]
+				bytes[o + 3] = giant_gain[i]
+				mote_bytes[o + 1] = prev_s
+				mote_bytes[o + 2] = prev_g
+				mote_bytes[o + 3] = 255
+				var lock_key := _world_cell_key(wx, wz)
+				finished_lock_sun[lock_key] = shown.x
+				finished_lock_giant[lock_key] = shown.y
+		if not _assign_ramp_groups(loaded, kind, group_ids, cell_keys):
+			return false
+		for i in count:
+			mote_bytes[i * 4] = group_ids[i]
+		return true
 
 	func _land_y(x: int, z: int) -> int:
 		if not generator.has_method(&"surface_height"):
@@ -710,6 +1451,15 @@ func build(world_env: WorldEnvironment) -> void:
 		_build_particles()
 		_build_overlay()
 	_MapTask.stopping = false
+	_MapTask._shadow_slow_logged = false
+	_ramp_progress.resize(RAMP_GROUP_MAX)
+	_ramp_start.resize(RAMP_GROUP_MAX)
+	_ramp_slot_keys.resize(RAMP_GROUP_MAX)
+	for i in _ramp_progress.size():
+		_ramp_progress[i] = 1.0
+		_ramp_start[i] = 0.0
+		_ramp_slot_keys[i] = ""
+	_ramp_duration = _ramp_live_seconds()
 	_built = true
 	_write_look()
 
@@ -718,8 +1468,10 @@ func _exit_tree() -> void:
 	_MapTask.stopping = true
 
 
-## Sky update. Ease one amount, paste at most one finished height map, write live uniforms.
-## No voxel sample, no world walk, no wait on the worker.
+## Sky update. Frame work stays the paste, live uniforms, and clock advance.
+## Bake and grouping stay on the worker. A late ramp catches up and does not
+## restart. No voxel sample, no world walk, no wait on the worker. Scripts stay
+## off the frame unless the frame itself must update them.
 func update_fog(
 	sun_frac: float,
 	giant_frac: float,
@@ -739,6 +1491,7 @@ func update_fog(
 	_live_giant_dir = giant_dir
 	var target := _sky_target(sun_frac, giant_frac)
 	_ease_amount(target, maxf(clock_delta, 0.0))
+	_advance_ramps(maxf(clock_delta, 0.0))
 	_install_finished_map()
 	_maybe_start_map(camera)
 	_write_look()
@@ -789,6 +1542,9 @@ func _ease_amount(target: float, step: float) -> void:
 	_strength = maxf(_strength, 0.0)
 
 
+## Frame paste uploads the two finished images and binds the published group
+## clocks. Bake and grouping stay on the worker. This paste does not flood-fill,
+## compact, merge, sample voxels, or scan the map.
 func _install_finished_map() -> void:
 	var job := _MapTask.take_job()
 	if job.is_empty() and _map_task != null and not _MapTask.worker_busy():
@@ -797,6 +1553,11 @@ func _install_finished_map() -> void:
 		_note_worker_without_map()
 		return
 	_map_task = null
+	if bool(job.get("overflow", false)):
+		if not _ramp_overflow_logged:
+			_ramp_overflow_logged = true
+			_append_game_log("Dust fog surprise: ramp grouping overflowed on the worker, so the last good map stays.")
+		return
 	var bytes: PackedByteArray = job["bytes"]
 	var mote_bytes: PackedByteArray = job.get("mote_bytes", PackedByteArray())
 	var side := int(job["side"])
@@ -804,7 +1565,7 @@ func _install_finished_map() -> void:
 		_append_game_log("Dust fog surprise: finished world map was empty, so the previous map stays.")
 		return
 	if mote_bytes.size() < side * side * 4:
-		_append_game_log("Dust fog surprise: finished mote exposure map was empty, so the previous map stays.")
+		_append_game_log("Dust fog surprise: finished ramp map was empty, so the previous map stays.")
 		return
 	# Cache bytes were not readable yet. Keep any previous map and retry.
 	if not bool(job.get("loaded", false)):
@@ -814,16 +1575,25 @@ func _install_finished_map() -> void:
 				"Dust fog surprise: first world map finished with no loaded cells, so it was not installed. Cache peek missed the spawn columns, or the nearby pass ran before those blocks were stored."
 			)
 		return
+	var group_count := int(job.get("group_count", 0))
+	if group_count < 0 or group_count > RAMP_GROUP_MAX:
+		if not _ramp_frame_regroup_logged:
+			_ramp_frame_regroup_logged = true
+			_append_game_log("Dust fog surprise: a paste would have regrouped ramp groups on the frame, so the last good map stays.")
+		return
 	var image := Image.create_from_data(side, side, false, Image.FORMAT_RGBA8, bytes)
 	if image == null:
 		_append_game_log("Dust fog failed: could not build the world dust map image.")
 		return
 	var mote_image := Image.create_from_data(side, side, false, Image.FORMAT_RGBA8, mote_bytes)
 	if mote_image == null:
-		_append_game_log("Dust fog failed: could not build the mote exposure map image.")
+		_append_game_log("Dust fog failed: could not build the ramp map image.")
 		return
 	_map_image = image
 	_mote_image = mote_image
+	_installed_dust = bytes
+	_installed_ramp = mote_bytes
+	_installed_side = side
 	if _map_texture == null:
 		_map_texture = ImageTexture.create_from_image(image)
 	else:
@@ -838,8 +1608,15 @@ func _install_finished_map() -> void:
 	_map_view_distance = float(job["view_distance"])
 	_map_sun_dir = job.get("sun_dir", _live_sun_dir)
 	_map_giant_dir = job.get("giant_dir", _live_giant_dir)
+	var next_lock_sun: Variant = job.get("lock_sun", {})
+	var next_lock_giant: Variant = job.get("lock_giant", {})
+	if next_lock_sun is Dictionary:
+		_lock_sun = next_lock_sun
+	if next_lock_giant is Dictionary:
+		_lock_giant = next_lock_giant
 	var first_map := not _have_map
 	_have_map = true
+	_bind_ramps_from_job(job)
 	# Keep the eased _strength. A late map appears at the amount already eased.
 	if first_map and _strength > FIRST_MAP_LATE_AMOUNT and not _first_map_late_logged:
 		_first_map_late_logged = true
@@ -854,6 +1631,130 @@ func _install_finished_map() -> void:
 			"Dust fog surprise: finished world map still has a loaded strip beside an unloaded strip of %d m stored-block width."
 			% store_m
 		)
+
+
+func _world_cell_key(wx: float, wz: float) -> Vector2i:
+	return Vector2i(floori(wx / MAP_CELL_M), floori(wz / MAP_CELL_M))
+
+
+func _ramp_live_seconds() -> float:
+	return maxf(Balance.dust_adjust_seconds * Balance.day_length_minutes / 60.0, 0.001)
+
+
+func _clock_id(key: String) -> String:
+	var clock_id := key
+	while clock_id.begins_with("keep:"):
+		clock_id = clock_id.substr(5)
+	return clock_id
+
+
+func _progress_for_group(group_id: int) -> float:
+	if group_id <= 0:
+		return 1.0
+	var slot := group_id - 1
+	if slot >= _ramp_progress.size():
+		return 1.0
+	return clampf(_ramp_progress[slot], 0.0, 1.0)
+
+
+## Bind published group keys to live clocks. A face already ramping the same
+## way keeps its start time. Only a new key starts from the current world time.
+func _bind_ramps_from_job(job: Dictionary) -> void:
+	_ramp_duration = _ramp_live_seconds()
+	_ramp_progress.resize(RAMP_GROUP_MAX)
+	_ramp_start.resize(RAMP_GROUP_MAX)
+	_ramp_slot_keys.resize(RAMP_GROUP_MAX)
+	var old_start := {}
+	for i in _ramp_slot_keys.size():
+		var old_key := str(_ramp_slot_keys[i])
+		if old_key.is_empty():
+			continue
+		old_start[_clock_id(old_key)] = _ramp_start[i] if i < _ramp_start.size() else _dust_world_time
+	var keys: PackedStringArray = job.get("slot_keys", PackedStringArray())
+	var group_count := clampi(int(job.get("group_count", 0)), 0, RAMP_GROUP_MAX)
+	_ramp_group_count = group_count
+	var kept_live := false
+	var would_reset := false
+	for i in RAMP_GROUP_MAX:
+		_ramp_slot_keys[i] = ""
+		_ramp_start[i] = _dust_world_time
+		_ramp_progress[i] = 1.0
+	for i in group_count:
+		var key := ""
+		if i < keys.size():
+			key = str(keys[i])
+		_ramp_slot_keys[i] = key
+		if not key.is_empty() and old_start.has(_clock_id(key)):
+			_ramp_start[i] = float(old_start[_clock_id(key)])
+			var kept_progress := clampf((_dust_world_time - _ramp_start[i]) / maxf(_ramp_duration, 0.001), 0.0, 1.0)
+			_ramp_progress[i] = kept_progress
+			if kept_progress < 1.0:
+				kept_live = true
+				would_reset = true
+		else:
+			_ramp_start[i] = _dust_world_time
+			_ramp_progress[i] = 0.0
+	_ramps_running = false
+	for i in group_count:
+		if _ramp_progress[i] < 1.0:
+			_ramps_running = true
+			break
+	_ramp_progress_gen += 1
+	if would_reset and kept_live and not _ramp_keep_clock_logged:
+		_ramp_keep_clock_logged = true
+		_append_game_log("Dust fog surprise: lamp rebuild kept a live ramp clock instead of resetting it to 0.")
+
+
+## Advance ramp progress from world time. A late ramp catches up and does not
+## restart. Frame work stays the few live group clocks. Bake and grouping stay
+## on the worker. Scripts stay off the frame unless the frame itself must update them.
+func _advance_ramps(step: float) -> void:
+	# Clock delta 0 does not advance a face ramp. The load gate keeps the clock
+	# at 0 until the height map is ready.
+	if step <= 0.0:
+		return
+	_dust_world_time += step
+	if not _ramps_running:
+		_ramp_lag_logged = false
+		return
+	if step >= RAMP_LAG_LOG_S and not _ramp_lag_logged:
+		_ramp_lag_logged = true
+		_append_game_log("Dust fog surprise: a time step caught a ramp up after a lag of %.3f s, so the ramp kept its clock." % step)
+	elif step < RAMP_LAG_LOG_S:
+		_ramp_lag_logged = false
+	var changed := false
+	var any_live := false
+	for group_id in range(1, _ramp_group_count + 1):
+		var slot := group_id - 1
+		if slot >= _ramp_progress.size() or slot >= _ramp_start.size():
+			break
+		var progress := clampf((_dust_world_time - _ramp_start[slot]) / maxf(_ramp_duration, 0.001), 0.0, 1.0)
+		if _ramp_progress[slot] != progress:
+			_ramp_progress[slot] = progress
+			changed = true
+		if progress < 1.0:
+			any_live = true
+	if changed:
+		_ramp_progress_gen += 1
+	_ramps_running = any_live
+
+
+## Hand the worker the last pasted map, live clocks, and lock dicts. No map walk.
+func _bind_worker_snapshot(task: _MapTask) -> void:
+	if task == null:
+		return
+	task.installed_dust = _installed_dust
+	task.installed_ramp = _installed_ramp
+	task.installed_origin = _map_origin
+	task.installed_side = _installed_side
+	task.installed_progress = _ramp_progress.duplicate()
+	task.installed_group_count = _ramp_group_count
+	task.installed_slot_keys = _ramp_slot_keys.duplicate()
+	task.lock_sun = _lock_sun
+	task.lock_giant = _lock_giant
+	task.dust_world_time = _dust_world_time
+	task.ramp_duration = _ramp_duration
+	task.first_map = not _have_map
 
 
 func _maybe_start_map(camera: Camera3D) -> void:
@@ -912,6 +1813,8 @@ func _maybe_start_map(camera: Camera3D) -> void:
 	task.view_distance = view_distance
 	task.sun_dir = _live_sun_dir
 	task.giant_dir = _live_giant_dir
+	task.first_map = not _have_map
+	_bind_worker_snapshot(task)
 	_map_task = task
 	var task_id := WorkerThreadPool.add_task(Callable(task, &"run"), false, "Dust world map")
 	if task_id == -1:
@@ -956,16 +1859,56 @@ func _map_needs_rebuild(anchor: Vector2, view_distance: float) -> bool:
 	return false
 
 
+## Basin-scale far end. A max basin is 226 m rim to rim.
+func _lamp_shadow_far_m() -> float:
+	return LAMP_SHADOW_FAR_M
+
+
+## One meter of shadow shift at that basin-scale far end.
+func _lamp_rebuild_dot() -> float:
+	var far_m := maxf(_lamp_shadow_far_m(), MAP_CELL_M)
+	return cos(atan(LAMP_SHADOW_SHIFT_M / far_m))
+
+
 func _lamp_moved_enough(baked: Vector3, live: Vector3) -> bool:
 	if baked.length_squared() < 0.000001 or live.length_squared() < 0.000001:
 		return baked.length_squared() >= 0.000001 or live.length_squared() >= 0.000001
-	return baked.normalized().dot(live.normalized()) < LAMP_REBUILD_DOT
+	return baked.normalized().dot(live.normalized()) < _lamp_rebuild_dot()
 
 
 func _anchor_xz(camera: Camera3D) -> Vector2:
 	if camera != null:
 		return Vector2(camera.global_position.x, camera.global_position.z)
 	return Vector2.ZERO
+
+
+## Pass camera XZ to the air shader. Write it when it changed.
+func _write_camera_xz(camera: Camera3D) -> void:
+	if _overlay_material == null or camera == null:
+		return
+	var camera_xz := Vector2(camera.global_position.x, camera.global_position.z)
+	if camera_xz == _last_camera_xz:
+		return
+	_overlay_material.set_shader_parameter(&"camera_xz", camera_xz)
+	_air_look[&"camera_xz"] = camera_xz
+	_last_camera_xz = camera_xz
+
+
+## Local surface for the nearby mote box. One pasted-map texel at camera XZ.
+## The frame does not walk the dust map or sample voxels.
+func _local_surface_y(camera: Camera3D) -> float:
+	if camera == null:
+		return 0.0
+	if _have_map and _map_image != null and MAP_CELL_M > 0.0:
+		var ix := floori((camera.global_position.x - _map_origin.x) / MAP_CELL_M)
+		var iz := floori((camera.global_position.z - _map_origin.y) / MAP_CELL_M)
+		if ix >= 0 and iz >= 0 and ix < _map_image.get_width() and iz < _map_image.get_height():
+			var height := _map_image.get_pixel(ix, iz).r * 255.0
+			if height >= 1.0:
+				return height
+	if _mote_box_written and _mote_box_y < INF:
+		return _mote_box_y
+	return camera.global_position.y
 
 
 func _viewer_view_distance(camera: Camera3D) -> float:
@@ -1019,6 +1962,17 @@ func _write_shared_uniforms(material: ShaderMaterial, cache: Dictionary) -> void
 		_write_param_if_changed(material, cache, &"dust_map", _map_texture)
 	if _mote_texture != null:
 		_write_param_if_changed(material, cache, &"mote_map", _mote_texture)
+	_write_ramp_uniforms(material, cache)
+
+
+func _write_ramp_uniforms(material: ShaderMaterial, cache: Dictionary) -> void:
+	if material == null:
+		return
+	_write_param_if_changed(material, cache, &"ramp_group_count", _ramp_group_count)
+	if cache.get(&"ramp_progress_gen", -1) == _ramp_progress_gen:
+		return
+	material.set_shader_parameter(&"ramp_progress", _ramp_progress)
+	cache[&"ramp_progress_gen"] = _ramp_progress_gen
 
 
 func _write_look() -> void:
@@ -1027,6 +1981,7 @@ func _write_look() -> void:
 	if _overlay_material != null:
 		_write_shared_uniforms(_overlay_material, _air_look)
 		_write_param_if_changed(_overlay_material, _air_look, &"view_edge_m", EDGE_M)
+		_write_param_if_changed(_overlay_material, _air_look, &"view_from_m", VIEW_FROM_M)
 		_write_param_if_changed(_overlay_material, _air_look, &"have_map", 1.0 if _have_map else 0.0)
 	if _mote_material != null:
 		_write_shared_uniforms(_mote_material, _mote_look)
@@ -1115,29 +2070,34 @@ func _follow_motes(camera: Camera3D) -> void:
 	if _overlay != null and _overlay_material != null:
 		_place_overlay(camera)
 		_overlay.visible = _strength > 0.0 and _have_map
+		_write_camera_xz(camera)
 	var chunk := Vector2(
 		floor(camera.global_position.x / MOTE_CHUNK_M) * MOTE_CHUNK_M,
 		floor(camera.global_position.z / MOTE_CHUNK_M) * MOTE_CHUNK_M
 	)
-	var camera_y := camera.global_position.y
+	var surface_y := _local_surface_y(camera)
 	var mote_box_changed := (
 		not _mote_box_written
 		or chunk != _mote_box_chunk
-		or camera_y != _mote_box_y
+		or surface_y != _mote_box_y
 		or _map_origin != _mote_box_map_origin
 		or _map_extent != _mote_box_map_extent
 		or _have_map != _mote_box_have_map
 	)
 	if mote_box_changed:
-		var mote_min := Vector3(chunk.x - MOTE_CHUNK_M, camera_y - 8.0, chunk.y - MOTE_CHUNK_M)
-		var mote_size := Vector3(MOTE_CHUNK_M * 3.0, 28.0, MOTE_CHUNK_M * 3.0)
+		var mote_min := Vector3(chunk.x - MOTE_CHUNK_M, surface_y - MOTE_BAND_DOWN_M, chunk.y - MOTE_CHUNK_M)
+		var mote_size := Vector3(MOTE_CHUNK_M * 3.0, MOTE_BAND_DOWN_M + MOTE_BAND_UP_M, MOTE_CHUNK_M * 3.0)
 		if _particles != null:
-			_particles.global_position = Vector3(chunk.x + MOTE_CHUNK_M * 0.5, camera_y, chunk.y + MOTE_CHUNK_M * 0.5)
+			_particles.global_position = Vector3(chunk.x + MOTE_CHUNK_M * 0.5, surface_y, chunk.y + MOTE_CHUNK_M * 0.5)
+			_particles.visibility_aabb = AABB(
+				Vector3(-32.0, -MOTE_BAND_DOWN_M, -32.0),
+				Vector3(64.0, MOTE_BAND_DOWN_M + MOTE_BAND_UP_M, 64.0)
+			)
 		if _mote_material != null:
 			_mote_material.set_shader_parameter(&"mote_min", mote_min)
 			_mote_material.set_shader_parameter(&"mote_size", mote_size)
 		_mote_box_chunk = chunk
-		_mote_box_y = camera_y
+		_mote_box_y = surface_y
 		_mote_box_map_origin = _map_origin
 		_mote_box_map_extent = _map_extent
 		_mote_box_have_map = _have_map
@@ -1223,7 +2183,10 @@ func _build_particles() -> void:
 	particles.visible = false
 	particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	particles.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-	particles.visibility_aabb = AABB(Vector3(-32.0, -12.0, -32.0), Vector3(64.0, 40.0, 64.0))
+	particles.visibility_aabb = AABB(
+		Vector3(-32.0, -MOTE_BAND_DOWN_M, -32.0),
+		Vector3(64.0, MOTE_BAND_DOWN_M + MOTE_BAND_UP_M, 64.0)
+	)
 
 	if _MOTE_SHADER != null:
 		_mote_material = ShaderMaterial.new()
