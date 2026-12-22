@@ -76,8 +76,9 @@ void fragment() {
 	ALPHA = tex.a * smoothstep(0.0, 48.0 / 255.0, lum);
 }
 """
-## Noon sits this many degrees off straight up, toward +Z. Not a config key.
-const SUN_TILT_DEG := 8.0
+## Noon sits this many degrees off straight up, toward +Z. Live sky-rig value.
+## config/sky.cfg sun_tilt_deg and Balance.sun_tilt_deg hold the same 20 for the generator.
+const SUN_TILT_DEG := 20.0
 ## Orbital plane tilted toward the same +Z side as the sun. Not a config key.
 const GIANT_TILT_DEG := 15.0
 ## t=0 is about +10° on the western horizon. Angle increases, so the giant sets.

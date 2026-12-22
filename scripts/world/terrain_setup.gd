@@ -676,6 +676,8 @@ func _make_lambert_fallback(texture: Texture2D) -> StandardMaterial3D:
 	# The texture already holds the material color, so a tint would shift fleck hue.
 	material.albedo_color = Color.WHITE
 	material.albedo_texture = texture
+	# Same mipmapped face the shader path uses. Linear + mipmaps + anisotropic.
+	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	material.roughness = 0.96
 	material.metallic = 0.0
 	# Specular glints exaggerate voxel edge/corner light leaks underground.
@@ -727,6 +729,7 @@ func _player_camera() -> Camera3D:
 
 ## Albedo used on the voxel cube. The same texture the inventory icon samples. Null for air.
 ## The fifteen block materials load a painted png as one face and do not call _albedo_image.
+## Mipmaps are generated once when this texture is first built, then cached.
 static func face_texture(id: int) -> Texture2D:
 	if id <= 0:
 		return null
@@ -740,7 +743,7 @@ static func face_texture(id: int) -> Texture2D:
 		var image := _albedo_image(id)
 		if image == null:
 			return null
-		texture = ImageTexture.create_from_image(image)
+		texture = _face_texture_from_image(image, id)
 	_face_textures[id] = texture
 	return texture
 
@@ -762,12 +765,26 @@ static func _texture_from_voxel_png(id: int, path: String) -> Texture2D:
 		var reason := error_string(err) if err != OK else "the image is empty"
 		_warn_voxel_face(id, path, reason)
 		return _flat_face(id)
-	return ImageTexture.create_from_image(image)
+	return _face_texture_from_image(image, id)
 
 
 static func _flat_face(id: int) -> Texture2D:
 	var image := Image.create(1, 1, false, Image.FORMAT_RGBA8)
 	image.fill(MaterialDB.color_of(id))
+	return _face_texture_from_image(image, id)
+
+
+## Mipmaps are built once here, when the face texture is first made. Later draws
+## sample the cached texture. A failed generate keeps the full-size image.
+static func _face_texture_from_image(image: Image, id: int) -> Texture2D:
+	if image == null or image.is_empty():
+		return null
+	var mip_err := image.generate_mipmaps()
+	if mip_err != OK:
+		_GameLog.append_line(
+			"Voxel face mipmaps failed: generate_mipmaps for face id %d (%s) returned %s. The full-size texture stays."
+			% [id, MaterialDB.display_name(id), error_string(mip_err)]
+		)
 	return ImageTexture.create_from_image(image)
 
 

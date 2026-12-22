@@ -4,23 +4,22 @@ The next updates to write. `ROADMAP.md` is the long picture. `Astrosol_Design_Di
 
 ## Most critical
 
-### Mipmaps
-Voxel faces get mipmaps.
+### Suit, helmet, and day brightness
+Suit and helmet: implement the suit and the helmet. The helmet is what lets you see during the brighter day, so this comes first.
+Day brightness: raise the brightness of the sun during the day, and raise the brightness of the landscape during the day. The sun visor on the helmet cuts that glare.
 
-### Day brightness
-Raise the brightness of the sun during the day, and raise the brightness of the landscape during the day. The sun visor on the helmet cuts that glare once it is in.
-
-### Sun arc
-Set the sun lower in its arc over the sky, so craters always keep dark, shaded spots. The gas giant's angle may need the same pass so an eclipse can still happen.
-
-### Ice in shade
-Reorganize ice so it sits in the dark areas of craters.
-
-### Suit and helmet
-Implement the suit and the helmet.
+### Sun arc and ice in shade
+Sun arc: set the sun lower in its arc over the sky, so craters always keep dark, shaded spots. The gas giant's angle may need the same pass so an eclipse can still happen.
+Ice in shade: the lower sun is what makes those shaded spots, so ice can sit in the dark areas of craters.
 
 ### Health kits
 Implement health kits.
+
+### Content files
+In `content`, each piece is a folder that holds `piece.cfg`, such as `voxels/crystal/piece.cfg`. Take those piece files out of the folders. Each content folder, such as voxels, holds the files themselves. Each file is named for the piece it was, such as `crystal`.
+
+### Light bleed
+Fix the light that bleeds a tiny bit onto the bottom edges of some blocks. It shows while the sun is below the horizon, on blocks that sit below the horizon.
 
 ## Render distance
 
@@ -29,11 +28,20 @@ Raise how far the surface is drawn.
 
 ## Sky and ice
 
+### Sun bloom
+Add bloom, or a similar glow, to the sun. When the sun is in complete view, that glow changes the brightness of the screen.
+
 ### Crater size
 Only craters at or above a set size can hold ice. A smaller crater does not shade enough to keep ice frozen.
 
 ### Basin rarity
 Reduce how often basins appear. The other larger impact sites become more common.
+
+### Crater look
+Adjust craters so they look more realistic, and reduce how much craters overlap.
+
+### Ice spawning
+Fix ice spawning. It is okay for now, and it is still not perfect.
 
 ## Code passes
 
@@ -46,6 +54,9 @@ Walk the code and tighten the work that costs frames.
 ### Chunk rendering
 A separate pass on how chunks are drawn.
 
+### Terrain generation cap
+After the loading bar finishes and the world has generated out around the player, cap terrain generation while the player moves. New ground should not spike the computer to full load and then drop, over and over.
+
 ## Movement
 
 ### Hydrogen thrusters
@@ -54,10 +65,16 @@ Two readings: hydrogen left, and burn time. A burn lasts about two or three seco
 ### Sprint
 A sprint key. Shift is the key reserved for it.
 
+### Jump height
+Adjust the jump so it rises to about two blocks and then stops. Clearing the second block lets you land on it and jump again at once. The hop currently goes to about two and a quarter blocks, so you wait through the rest of the rise and the fall before you can land and jump again.
+
 ## Suit view
 
 ### Visor camera
 The camera looks out through the helmet visor.
+
+### Mining beam
+Fix the mining beam. The matter converter mines and places. The beam runs from the muzzle to the crosshair, and the aimed block face keeps its thin outline. The suit now holds the converter in the right hand. Game scripts still parent the converter to the camera.
 
 ## Suit
 
@@ -68,18 +85,6 @@ Cooling and heating modes for the suit. Each uses electricity to cool or heat th
 
 ### Mod folder
 At startup the game reads a folder of add-on content. A mod is a folder dropped in there. Inside it, folders such as voxels, items, and equipment. Each piece is its own folder.
-
-### A voxel
-A voxel folder, such as silver, carries the values the generator already uses: where it spawns and the other voxel variables. Generation pulls those in with the rest.
-
-### An item
-The mined and processed form lives beside that. For silver, the ingot's look, its crafting recipes, and what it is used for.
-
-### Everything else
-Voxels, items, tools, and crafting recipes, and the other content, can be added the same way. The game calls into that folder instead of a fixed list.
-
-### Content classes
-Voxels are one class. Items are one class. Tools and equipment are one class. A new piece is an instance of that class, including pieces that come from a mod.
 
 ## Balance files
 

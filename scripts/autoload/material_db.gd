@@ -29,6 +29,7 @@ const ID_BASIC_SUIT_RECHARGER := 25
 const ID_EMERGENCY_RATION := 26
 const ID_SURVIVAL_SUIT := 27
 const ID_SURVIVAL_MATTER_CONVERTER := 28
+const ID_MED_KIT := 29
 
 const EQUIP_SUIT := "suit"
 const EQUIP_TOOL := "tool"

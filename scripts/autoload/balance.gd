@@ -103,6 +103,8 @@ var dust_motes_giant := 240
 var dust_motes_sun := 600
 var dust_motes_both := 800
 var sun_start_elevation := -6.0
+## Noon is this many degrees off straight up, toward +Z.
+var sun_tilt_deg := 20.0
 var sun_light_energy := 2.475
 var giant_light_energy := 0.30
 var giant_radius := 120.0
@@ -536,6 +538,7 @@ func _read_sky(cfg: ConfigFile, path: String) -> void:
 	dust_motes_both = maxi(_need_i(cfg, path, "time", "dust_motes_both", dust_motes_both), 0)
 	giant_period = day_length * 1.1
 	sun_start_elevation = _need_f(cfg, path, "time", "sun_start_elevation", sun_start_elevation)
+	sun_tilt_deg = _need_f(cfg, path, "time", "sun_tilt_deg", sun_tilt_deg)
 	sun_light_energy = _need_f(cfg, path, "time", "sun_light_energy", sun_light_energy)
 	giant_light_energy = _need_f(cfg, path, "time", "giant_light_energy", giant_light_energy)
 	giant_radius = _need_f(cfg, path, "time", "giant_radius", giant_radius)
@@ -659,7 +662,7 @@ func _read_new_game(cfg: ConfigFile, path: String) -> void:
 	if not cfg.has_section("backpack"):
 		_log("Balance load failure: missing section backpack in %s." % path)
 	else:
-		for folder_name in ["oxygen", "water", "basic_suit_recharger", "emergency_ration"]:
+		for folder_name in ["oxygen", "water", "basic_suit_recharger", "emergency_ration", "med_kit"]:
 			if not cfg.has_section_key("backpack", folder_name):
 				_log("Balance load failure: missing key %s in %s [backpack]." % [folder_name, path])
 				continue

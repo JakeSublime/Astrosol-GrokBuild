@@ -100,9 +100,19 @@ const _CHUNK_M := 16
 ## Same 16 m edge as a mesh block. Dug-shaft reads use it as the stored block origin.
 const _COLUMN_BLOCK := 16
 const _COLUMN_REACH := 16
-## Ice stays within this many meters of a crater floor's outer edge. A smaller floor is all ice.
-## Copied from Balance on the main thread. Workers only read it.
-var _ice_ring_m := 12.0
+## Ice is a one-block sheet on the shaded +Z side of a crater of radius 12 m or more.
+## The sheet replaces the exposed crater face, including a wall step.
+## A non-basin floor band is at least 20 percent of that crater's floor radius, and never less than the measured shade width.
+## Basins keep the measured shade width. Radius 12 to 19 use a 60 degree arc. Radius 20 and up use a 90 degree arc.
+## Workers only read these.
+const _ICE_MIN_RADIUS := 12.0
+const _ICE_LIP_RADIUS := 20.0
+const _ICE_WALL_CLIMB := 0.25
+const _ICE_ARC_DEG := 90.0
+const _ICE_LIP_ARC_DEG := 60.0
+const _ICE_FLOOR_BAND_FRACTION := 0.20
+const _ICE_BAND_RADII: Array[float] = [12.0, 18.0, 20.0, 22.0, 30.0, 40.0, 70.0, 113.0]
+const _ICE_BAND_WIDTHS: Array[float] = [1.0, 1.0, 1.0, 1.5, 2.5, 3.5, 6.5, 13.0]
 ## Center chunk and one chunk each way, corners included.
 const _NEAR_STEP := 1
 ## 3 by 3 depth, and the underground sphere around the body. Seven chunks of 16 m.
@@ -852,7 +862,9 @@ func _fill_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) 
 				return {"status": "abort"}
 			var wx := origin_in_voxels.x + x * step
 			var surface := int(surfaces[index])
-			var ice_top := ice_at[index] != 0
+			var ice_from := surface
+			if ice_at[index] != 0:
+				ice_from = _ice_sheet_bottom(wx, wz, surface, step)
 			index += 1
 			var caves := _caves_for_column(block_caves, wx, wz, surface, bottom, y_top)
 			if shutting_down:
@@ -865,7 +877,7 @@ func _fill_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) 
 				if wy >= 0 and wy < bedrock_top:
 					id = BEDROCK
 				elif wy >= bedrock_top and wy < surface:
-					id = _solid_id(wx, wy, wz, surface, ice_top, passed)
+					id = _solid_id(wx, wy, wz, surface, ice_from, passed)
 					if id != BEDROCK and _voxel_in_cave(caves, wx, wy, wz):
 						id = AIR
 				if id != AIR:
@@ -1004,6 +1016,7 @@ static func _ensure_type_16(buffer: VoxelBuffer) -> bool:
 
 
 static var _type_width_logged := false
+static var _ice_sheet_logged := false
 
 
 static func _note_type_width_log(buffer: VoxelBuffer) -> void:
@@ -2298,8 +2311,8 @@ func _surface_from_drop(hill: float, drop: float) -> int:
 	return maxi(_bedrock_thickness + 1, roundi(raw))
 
 
-## Surface in x, ice flag in y. One crater walk supplies the drop and the floor ring.
-## Ice is one surface voxel on a deep floor, within 12 m of that floor's outer edge.
+## Surface in x, ice flag in y. One crater walk supplies the drop and tests the +Z sheet with local values.
+## Ice is the exposed crater face on the shaded +Z sheet of any crater of radius 12 m or more that covers the column.
 func _column_land(x: int, z: int) -> Vector2i:
 	if shutting_down:
 		return Vector2i(_bedrock_thickness + 1, 0)
@@ -2379,13 +2392,11 @@ func _load_block_columns(origin: Vector3i, size: Vector3i, step: int) -> Diction
 
 func _sample_column(x: int, z: int) -> Vector2i:
 	var hill := _hills(x, z)
-	var sample := _crater_sample(x, z)
-	var surface := _surface_from_drop(hill, sample.x)
+	var ice_hit: Array = [false]
+	var drop := _crater_sample(x, z, ice_hit)
+	var surface := _surface_from_drop(hill, drop)
 	var hill_top := maxi(1, roundi(float(_column_depth) + hill))
-	var ice := 0
-	# sample.y is 2 on the ice ring. The middle of a larger floor stays regolith.
-	if sample.y >= 2.0 and surface <= hill_top - 4:
-		ice = 1
+	var ice := _shade_sheet_ice(surface, hill_top, bool(ice_hit[0]))
 	return Vector2i(surface, ice)
 
 
@@ -2412,7 +2423,6 @@ func _copy_balance() -> void:
 		_bind_ore_tables()
 		_remember_sky_cap()
 		return
-	_ice_ring_m = maxf(_read_float(balance, "ice_ring_m", 12.0), 0.0)
 	_ore_site = maxi(_read_int(balance, "ore_site_size", 10), 1)
 	_pocket_period = maxi(_read_int(balance, "ore_pocket_period", 3), 1)
 	_pocket_threshold = _read_float(balance, "ore_pocket_threshold", 0.82)
@@ -2575,44 +2585,37 @@ func _hills(x: int, z: int) -> float:
 	return n * _hill_amplitude
 
 
-## Drop in x. Y is 2 on an ice ring, 1 on the regolith middle of a floor, 0 off every floor.
-func _crater_sample(x: int, z: int) -> Vector2:
+## Summed crater drop. ice_hit[0] becomes true when a covering crater of radius 12 m or more holds the +Z sheet.
+func _crater_sample(x: int, z: int, ice_hit: Array) -> float:
 	var drop := 0.0
-	var on_floor := 0.0
+	ice_hit[0] = false
 	for tier in _tiers:
-		var part := _tier_drop(x, z, tier)
-		drop += part.x
-		if part.y > on_floor:
-			on_floor = part.y
-	return Vector2(drop, on_floor)
+		drop += _tier_drop(x, z, tier, ice_hit)
+	return drop
 
 
-func _tier_drop(x: int, z: int, tier: Dictionary) -> Vector2:
+func _tier_drop(x: int, z: int, tier: Dictionary, ice_hit: Array) -> float:
 	var cell := int(tier["cell"])
 	if cell <= 0:
-		return Vector2.ZERO
+		return 0.0
 	var cell_x := _floor_div(x, cell)
 	var cell_z := _floor_div(z, cell)
 	var drop := 0.0
-	var on_floor := 0.0
 	for dz in range(-1, 2):
 		if shutting_down:
-			return Vector2(drop, on_floor)
+			return drop
 		for dx in range(-1, 2):
-			var part := _tier_bowl(x, z, cell_x + dx, cell_z + dz, tier)
-			drop += part.x
-			if part.y > on_floor:
-				on_floor = part.y
-	return Vector2(drop, on_floor)
+			drop += _tier_bowl(x, z, cell_x + dx, cell_z + dz, tier, ice_hit)
+	return drop
 
 
-func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> Vector2:
+func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary, ice_hit: Array) -> float:
 	var cell := int(tier["cell"])
 	var salt := int(tier["salt"])
 	var h := _hash2(cell_x + salt, cell_z - salt)
 	var rarity := float(tier["rarity"])
 	if float(posmod(h, 1000)) / 1000.0 >= rarity:
-		return Vector2.ZERO
+		return 0.0
 	var radius_min := int(tier["radius_min"])
 	var radius_max := maxi(radius_min, int(tier["radius_max"]))
 	var span := radius_max - radius_min + 1
@@ -2624,7 +2627,7 @@ func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> V
 	var dz := float(z - cz)
 	var dist_sq := dx * dx + dz * dz
 	if radius <= 0:
-		return Vector2.ZERO
+		return 0.0
 	var radius_f := float(radius)
 	# Negative drop raises the surface. No raised rim until the crater is past the min radius.
 	var rim_h := 0.0
@@ -2635,45 +2638,151 @@ func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> V
 		rim_w = clampf(radius_f * _crater_rim_width_scale, float(_crater_rim_width_min), float(_crater_rim_width_max))
 	var limit := radius_f + rim_w
 	if dist_sq >= limit * limit:
-		return Vector2.ZERO
+		return 0.0
 	var dist := sqrt(dist_sq)
 	var drop := 0.0
-	var on_floor := 0.0
+	var floor_r := 0.0
+	var on_floor := false
+	var on_wall := false
+	var measure_r := radius_f
 	if bool(tier.get("flat", false)):
 		# Tier rim is the inner slope. The floor stays flat, then blends to the raised crest.
 		var inner := float(mini(maxi(int(tier.get("rim", 0)), 0), radius))
 		var basin_floor := radius_f - inner
+		floor_r = basin_floor
+		measure_r = basin_floor
 		if dist <= basin_floor:
 			drop = depth
-			on_floor = _floor_ice_mark(dist, basin_floor)
+			on_floor = true
 		elif dist <= radius_f:
 			var blend := (dist - (radius_f - inner)) / maxf(inner, 0.001)
 			drop = lerpf(depth, -rim_h, blend)
+			on_wall = true
 		else:
 			drop = _crater_outer_rim(dist, radius_f, rim_w, rim_h)
 	else:
 		# Small craters use a steep half-radius wall. At radius 22 and up, the wall is 10/90 of the radius.
 		var fraction := lerpf(0.50, 10.0 / 90.0, clampf((radius_f - 4.0) / (22.0 - 4.0), 0.0, 1.0))
 		var wall_run := clampf(radius_f * fraction, 0.0, maxf(radius_f - 0.001, 0.0))
-		var floor_r := radius_f - wall_run
+		floor_r = radius_f - wall_run
 		if dist <= floor_r:
 			drop = depth
-			on_floor = _floor_ice_mark(dist, floor_r)
+			on_floor = true
 		elif dist <= radius_f:
 			drop = lerpf(depth, -rim_h, (dist - floor_r) / maxf(wall_run, 0.001))
+			on_wall = true
 		else:
 			drop = _crater_outer_rim(dist, radius_f, rim_w, rim_h)
-	return Vector2(drop, on_floor)
+	# Any crater of radius 12 m or more that covers this column can place the ice sheet.
+	# Large, huge, wide, and basin bowls keep that sheet. The test uses these local values only.
+	if not bool(ice_hit[0]) and radius_f >= _ICE_MIN_RADIUS and (on_floor or on_wall):
+		if _crater_sheet_ice(x, z, radius_f, floor_r, measure_r, depth, depth + rim_h, dist, dx, dz, drop, on_floor, on_wall, bool(tier.get("flat", false))):
+			ice_hit[0] = true
+	return drop
 
 
-## 2 on the outer 12 m of a floor, including the whole floor when its radius is 12 m or less.
-## 1 is the regolith middle. 0 is off the floor.
-func _floor_ice_mark(dist: float, floor_r: float) -> float:
-	if floor_r <= 0.0:
-		return 0.0
-	if floor_r <= _ice_ring_m or dist >= floor_r - _ice_ring_m:
-		return 2.0
-	return 1.0
+## Cheap +Z shade cut. No sun march. A rim top stays regolith.
+func _shade_sheet_ice(surface: int, hill_top: int, ice_hit: bool) -> int:
+	# The old floor ice used the same 4-block drop from the hill.
+	if surface > hill_top - 4:
+		return 0
+	if ice_hit:
+		return 1
+	return 0
+
+
+## True when this covering crater's +Z floor band or lower wall holds the sheet.
+func _crater_sheet_ice(x: int, z: int, radius_f: float, floor_r: float, measure_r: float, depth: float, wall_h: float, dist: float, dx: float, dz: float, drop: float, on_floor: bool, on_wall: bool, basin: bool) -> bool:
+	if radius_f < _ICE_MIN_RADIUS:
+		return false
+	if floor_r <= 0.0 or wall_h <= 0.0 or depth <= 0.0 or dist < 0.0 or measure_r <= 0.0:
+		_note_ice_sheet_log(x, z, "covering crater geometry was incomplete")
+		return false
+	if not _on_shade_arc(dx, dz, radius_f):
+		return false
+	var measured := _measured_shade_band(measure_r)
+	if measured < 0.0:
+		_note_ice_sheet_log(x, z, "measured shade band was missing")
+		return false
+	var band := measured
+	if not basin:
+		# Non-basin floors keep a sheet: at least 20 percent of the floor radius, never less than the measured band.
+		band = maxf(measured, floor_r * _ICE_FLOOR_BAND_FRACTION)
+	band = minf(band, floor_r)
+	band = maxf(band, 0.0)
+	if on_floor:
+		return dist >= floor_r - band
+	if on_wall:
+		# Height above the floor is depth - drop. Ice climbs at most 25 percent of wall_h.
+		var height := depth - drop
+		return height <= wall_h * _ICE_WALL_CLIMB
+	return false
+
+
+## Lowest solid y that is ice on this column. Floor columns ice only the top voxel.
+## A wall step ices the exposed side down to the lower neighbor surface. Worker neighbor reads, same as cliff faces.
+func _ice_sheet_bottom(wx: int, wz: int, surface: int, step: int) -> int:
+	var ice_from := surface - 1
+	if step <= 0:
+		return ice_from
+	var neighbors: Array[Vector2i] = [
+		Vector2i(wx - step, wz),
+		Vector2i(wx + step, wz),
+		Vector2i(wx, wz - step),
+		Vector2i(wx, wz + step),
+	]
+	for neighbor in neighbors:
+		var neighbor_surface := _column_land(neighbor.x, neighbor.y).x
+		if neighbor_surface < surface:
+			ice_from = mini(ice_from, neighbor_surface)
+	return ice_from
+
+
+## +Z is the shade side. dz is the column offset from the crater center.
+## Radius 20 and up use a 90 degree arc. Radius 12 to 19 use a 60 degree arc.
+func _on_shade_arc(dx: float, dz: float, radius_f: float) -> bool:
+	if dz <= 0.0:
+		return false
+	var half_deg := _ICE_ARC_DEG * 0.5
+	if radius_f < _ICE_LIP_RADIUS:
+		half_deg = _ICE_LIP_ARC_DEG * 0.5
+	var angle := absf(atan2(dx, dz))
+	return angle <= deg_to_rad(half_deg)
+
+
+func _measured_shade_band(measure_r: float) -> float:
+	var count := _ICE_BAND_RADII.size()
+	if count < 2 or _ICE_BAND_WIDTHS.size() != count:
+		return -1.0
+	if measure_r <= _ICE_BAND_RADII[0]:
+		return _ICE_BAND_WIDTHS[0]
+	for i in range(1, count):
+		var r1 := _ICE_BAND_RADII[i]
+		if measure_r <= r1:
+			var r0 := _ICE_BAND_RADII[i - 1]
+			var w0 := _ICE_BAND_WIDTHS[i - 1]
+			var w1 := _ICE_BAND_WIDTHS[i]
+			var span := r1 - r0
+			if span <= 0.0:
+				return w1
+			return lerpf(w0, w1, (measure_r - r0) / span)
+	var last := count - 1
+	var prev := last - 1
+	var r_prev := _ICE_BAND_RADII[prev]
+	var r_last := _ICE_BAND_RADII[last]
+	var span_last := r_last - r_prev
+	if span_last <= 0.0:
+		return _ICE_BAND_WIDTHS[last]
+	return lerpf(_ICE_BAND_WIDTHS[prev], _ICE_BAND_WIDTHS[last], (measure_r - r_prev) / span_last)
+
+
+func _note_ice_sheet_log(x: int, z: int, why: String) -> void:
+	if _ice_sheet_logged:
+		return
+	_ice_sheet_logged = true
+	var message := "Moon generator ice sheet: the shade cut could not run at column %d, %d because %s. That column stored no ice." % [x, z, why]
+	push_warning(message)
+	_GameLog.append_line(message)
 
 
 func _crater_outer_rim(dist: float, radius_f: float, rim_w: float, rim_h: float) -> float:
@@ -3161,13 +3270,14 @@ func _bend_from(h: int) -> float:
 	return sign * lerpf(0.4, 1.15, _hash_unit(h))
 
 
-func _solid_id(x: int, y: int, z: int, surface: int, ice_top: bool, passed: PackedInt32Array) -> int:
+func _solid_id(x: int, y: int, z: int, surface: int, ice_from: int, passed: PackedInt32Array) -> int:
 	if y < _bedrock_thickness:
 		return BEDROCK
 	var depth := surface - y
+	# Ice replaces the exposed face. Floor columns ice y == surface - 1. A wall step ices down to ice_from.
+	if ice_from < surface and y >= ice_from:
+		return ICE
 	if depth <= _regolith_depth:
-		if depth == 1 and ice_top:
-			return ICE
 		return REGOLITH
 	# Each ore keeps its own cells. Depth min/max and a positive curve still gate it.
 	# The curve percent does not fill a shared blob. A failed site hash does not sample noise.

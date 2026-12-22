@@ -9,7 +9,7 @@ shader_type spatial;
 
 render_mode cull_back, diffuse_lambert, specular_disabled;
 
-uniform sampler2D albedo_texture : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D albedo_texture : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 // Daylight amount from the sky rig. 0 is unwashed ground. 1 is full wash.
 uniform float wash = 0.0;
 // Extra share of the sun Lambert term. Ice is higher than regolith. Other cubes stay 0.

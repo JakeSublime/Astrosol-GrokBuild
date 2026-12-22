@@ -99,6 +99,8 @@ func apply_item_use(kind: String, item_id: int = -1) -> void:
 			suit_energy = clampf(suit_energy + amount, 0.0, 100.0)
 		"hunger":
 			hunger = clampf(hunger + amount, 0.0, 100.0)
+		"health":
+			health = clampf(health + amount, 0.0, 100.0)
 		_:
 			return
 	_emit_snapshot()
