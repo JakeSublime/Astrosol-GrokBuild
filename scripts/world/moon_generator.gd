@@ -29,7 +29,7 @@ static var shutting_down := false
 ## It does not walk chunks, rank the list, or sample terrain.
 ## Chebyshev steps from the player's chunk. Past 16 chunks a block is not generated and its air is not saved.
 ## On the surface the loaded world is also a cylinder of the published horizontal distance. The circle does not extend past 16 chunks.
-## On the surface the next block is the closest stored chunk step, then surface, then a hole floor, then sky.
+## On the surface the next block is the closest stored chunk step, then surface, then an opening, a cliff face, or near depth, then sky.
 ## Once shelter_amount is at least 1, the only blocks are those inside a 112 m sphere around the body.
 static var _view_mutex := Mutex.new()
 static var _view_center := Vector3.ZERO
@@ -43,7 +43,7 @@ static var _shelter_amount := 0.0
 ## Value stores block size, the block's chunk coordinates, and its band.
 ## The band is fixed when the block joins. A chunk cross does not clear it.
 ## _inflight is a key whose noise fill is already running.
-## _hole_keys marks a block a worker asked for because an opening continued through the floor.
+## _hole_keys marks a block a worker asked for because an opening continued through a floor or a wall.
 static var _skipped := {}
 static var _inflight := {}
 ## Keys a worker or voxel request is filling right now. A missing active mark is a stuck in-flight key.
@@ -69,6 +69,9 @@ static var _dug_logged := {}
 ## One session line per kept in-circle block left empty, forgotten, or stuck in flight.
 static var _kept_log_mutex := Mutex.new()
 static var _kept_logged := {}
+## One session line per opening that could not be queued.
+static var _opening_log_mutex := Mutex.new()
+static var _opening_logged := {}
 static var _cached_type_bpp := 0
 static var _epoch := 0
 ## WorkerThreadPool fills in flight. Capped so the pool is not flooded.
@@ -109,6 +112,8 @@ const _BAND_HOLE := 1
 const _BAND_SKY := 2
 ## Under the surface, inside 112 m, and not the surface block. Filled only in the 3 by 3.
 const _BAND_DEPTH := 3
+## Exposed drop beside a lower neighbor column. Kept on every ring inside the view cylinder.
+const _BAND_CLIFF := 4
 ## Joined on the gameplay thread. A worker assigns a real band with one column sample.
 const _BAND_UNKNOWN := -1
 ## One sample already showed this block is not surface, hole, depth, or sky.
@@ -291,8 +296,8 @@ func _generate_block_work(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, l
 		if unfinished is Dictionary:
 			_publish_unfinished(key, unfinished)
 			var band := int((unfinished as Dictionary).get("band", _BAND_UNKNOWN))
-			if band == _BAND_SURFACE or band == _BAND_SKY or band == _BAND_HOLE:
-				_note_kept_if_left_empty(origin_in_voxels, lod, block_size, "kept surface, sky, or hole fill returned unfinished")
+			if band == _BAND_SURFACE or band == _BAND_SKY or band == _BAND_HOLE or band == _BAND_CLIFF:
+				_note_kept_if_left_empty(origin_in_voxels, lod, block_size, "kept surface, sky, hole, or cliff fill returned unfinished")
 		else:
 			_publish_unfinished(key, _make_record(block_size, origin_in_voxels, lod, _BAND_UNKNOWN, _is_hole(key)))
 			_note_kept_if_left_empty(origin_in_voxels, lod, block_size, "unfinished fill had no waiting record")
@@ -801,6 +806,8 @@ func _fill_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) 
 	var band := _terrain_band(bottom, span, surfaces)
 	if hole:
 		band = _BAND_HOLE
+	elif band != _BAND_SURFACE and band != _BAND_SKY and _block_is_cliff_face(origin_in_voxels, size, step, bottom, span, surfaces):
+		band = _BAND_CLIFF
 	var kept := hole or not ready or shelter >= 1.0 or _band_is_kept(band, origin_in_voxels, span, center)
 	if not kept:
 		return _unfinished_result(size.x, origin_in_voxels, lod, band, false)
@@ -825,9 +832,16 @@ func _fill_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) 
 	var passed := PackedInt32Array()
 	passed.resize(maxi(_ore_count, 1))
 	var open := false
+	var open_nx := false
+	var open_px := false
+	var open_nz := false
+	var open_pz := false
+	# A plain 3 by 3 depth fill still carves its own caves. It does not start a side chain.
+	var may_queue_sides := hole or band == _BAND_SURFACE or band == _BAND_CLIFF
 	var bedrock_top := _bedrock_thickness
 	var sx := size.x
 	var sy := size.y
+	var sz := size.z
 	var index := 0
 	for z in size.z:
 		if shutting_down:
@@ -858,11 +872,24 @@ func _fill_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) 
 					_write_type(bytes, (column_base + y) * bpp, bpp, id)
 				if y == 0 and id == AIR and origin_in_voxels.y < surface:
 					open = true
+				# Air on a side face below the walkable surface is a wall opening.
+				# Only a surface, cliff, or already-marked opening may queue that neighbor.
+				if may_queue_sides and id == AIR and wy < surface:
+					if x == 0:
+						open_nx = true
+					if x == sx - 1:
+						open_px = true
+					if z == 0:
+						open_nz = true
+					if z == sz - 1:
+						open_pz = true
 	if shutting_down:
 		return {"status": "abort"}
 	if not _apply_type_bytes(out_buffer, bytes):
 		return {"status": "abort"}
 	_queue_open_floors(origin_in_voxels, lod, size.x, step, open)
+	if may_queue_sides:
+		_queue_open_sides(origin_in_voxels, lod, size.x, step, open_nx, open_px, open_nz, open_pz)
 	return {"status": "store", "bytes": bytes}
 
 
@@ -898,11 +925,62 @@ func _terrain_band(bottom: int, span: int, surfaces: PackedInt32Array) -> int:
 
 
 func _band_is_kept(band: int, origin: Vector3i, span: int, center: Vector3) -> bool:
-	if band == _BAND_SURFACE or band == _BAND_SKY or band == _BAND_HOLE:
+	if band == _BAND_SURFACE or band == _BAND_SKY or band == _BAND_HOLE or band == _BAND_CLIFF:
 		return true
 	if band == _BAND_DEPTH and _chunk_step(origin, span, center) <= _NEAR_STEP:
 		return true
 	return false
+
+
+## True when this block sits below its own column and a neighbor surface is at or below the block top.
+## Neighbor heights are sampled on the worker. Closed rock under the lower surface is not a cliff.
+## Only rim columns are tested, and only the neighbor outside that rim.
+func _block_is_cliff_face(origin: Vector3i, size: Vector3i, step: int, bottom: int, span: int, surfaces: PackedInt32Array) -> bool:
+	if _on_main_thread() or shutting_down or step <= 0 or size.x <= 0 or size.z <= 0:
+		return false
+	if surfaces.size() < size.x * size.z:
+		return false
+	var top := bottom + span
+	var last_x := size.x - 1
+	var last_z := size.z - 1
+	for z in size.z:
+		if shutting_down:
+			return false
+		if _cliff_rim_column_opens(origin, size, step, bottom, top, surfaces, 0, z):
+			return true
+		if last_x > 0 and _cliff_rim_column_opens(origin, size, step, bottom, top, surfaces, last_x, z):
+			return true
+	for x in range(1, last_x):
+		if shutting_down:
+			return false
+		if _cliff_rim_column_opens(origin, size, step, bottom, top, surfaces, x, 0):
+			return true
+		if last_z > 0 and _cliff_rim_column_opens(origin, size, step, bottom, top, surfaces, x, last_z):
+			return true
+	return false
+
+
+## One rim column. Checks only the neighbor outside that rim.
+func _cliff_rim_column_opens(origin: Vector3i, size: Vector3i, step: int, bottom: int, top: int, surfaces: PackedInt32Array, x: int, z: int) -> bool:
+	var surface := int(surfaces[z * size.x + x])
+	if bottom >= surface:
+		return false
+	var wx := origin.x + x * step
+	var wz := origin.z + z * step
+	if x == 0 and _neighbor_opens_cliff(wx - step, wz, top):
+		return true
+	if x == size.x - 1 and _neighbor_opens_cliff(wx + step, wz, top):
+		return true
+	if z == 0 and _neighbor_opens_cliff(wx, wz - step, top):
+		return true
+	if z == size.z - 1 and _neighbor_opens_cliff(wx, wz + step, top):
+		return true
+	return false
+
+
+func _neighbor_opens_cliff(nx: int, nz: int, top: int) -> bool:
+	var neighbor := _column_land(nx, nz)
+	return neighbor.x <= top
 
 
 static func _is_hole(key: Vector4i) -> bool:
@@ -996,13 +1074,53 @@ func _queue_open_floors(origin: Vector3i, lod: int, block_size: int, step: int, 
 		return
 	var span := block_size * step
 	if span <= 0:
+		_note_opening_queue_log(origin, lod, origin, "floor opening had no block span")
 		return
 	var below := Vector3i(origin.x, origin.y - span, origin.z)
 	if below.y + span <= 0:
 		return
-	var key := _block_key(below, lod)
-	# The fill already walked these columns. The block below is a hole floor. No second crater walk.
-	var record := _make_record(block_size, below, lod, _BAND_HOLE, true)
+	# Floor holes keep the existing continue path. The block below shares this column.
+	_queue_opening_neighbor(origin, below, lod, block_size, "floor", false)
+
+
+## Air on a side face below the surface asks for the horizontal neighbor.
+## Only a surface block, a cliff-face block, or a block already marked as an opening reaches this path.
+## A filled opening continues the chain while that neighbor still opens, until the face is solid or the block leaves the view.
+## Sky blocks never reach this path. A flat solid face does not pull the next column.
+## A plain depth fill in the 3 by 3 does not queue sideways neighbors.
+func _queue_open_sides(origin: Vector3i, lod: int, block_size: int, step: int, open_nx: bool, open_px: bool, open_nz: bool, open_pz: bool) -> void:
+	if not open_nx and not open_px and not open_nz and not open_pz:
+		return
+	var span := block_size * step
+	if span <= 0:
+		_note_opening_queue_log(origin, lod, origin, "wall opening had no block span")
+		return
+	if open_nx:
+		_queue_opening_neighbor(origin, Vector3i(origin.x - span, origin.y, origin.z), lod, block_size, "wall -X", true)
+	if open_px:
+		_queue_opening_neighbor(origin, Vector3i(origin.x + span, origin.y, origin.z), lod, block_size, "wall +X", true)
+	if open_nz:
+		_queue_opening_neighbor(origin, Vector3i(origin.x, origin.y, origin.z - span), lod, block_size, "wall -Z", true)
+	if open_pz:
+		_queue_opening_neighbor(origin, Vector3i(origin.x, origin.y, origin.z + span), lod, block_size, "wall +Z", true)
+
+
+## Marks the neighbor as an opening and leaves it waiting until its fill lands.
+## A neighbor outside the column or the view is the normal stop. Any other miss is logged.
+func _queue_opening_neighbor(from_origin: Vector3i, neighbor: Vector3i, lod: int, block_size: int, kind: String, stop_outside_view: bool) -> void:
+	if shutting_down:
+		return
+	if block_size <= 0:
+		_note_opening_queue_log(from_origin, lod, neighbor, "%s opening had no block size" % kind)
+		return
+	if _outside_column(neighbor, block_size, lod):
+		return
+	# Stay inside the published view. Do not mark the neighbor as a hole before this cut,
+	# or a wall opening would skip the surface cylinder.
+	if stop_outside_view and not block_in_view_sphere(neighbor, block_size):
+		return
+	var key := _block_key(neighbor, lod)
+	var record := _make_record(block_size, neighbor, lod, _BAND_HOLE, true)
 	_view_mutex.lock()
 	var was_hole := _hole_keys.has(key)
 	_hole_keys[key] = true
@@ -1019,6 +1137,23 @@ func _queue_open_floors(origin: Vector3i, lod: int, block_size: int, step: int, 
 		if not was_hole:
 			_list_serial += 1
 	_view_mutex.unlock()
+
+
+static func _note_opening_queue_log(from_origin: Vector3i, lod: int, neighbor: Vector3i, reason: String) -> void:
+	var message := "Moon generator failure: opening at (%d, %d, %d) lod %d could not queue neighbor (%d, %d, %d) (%s)." % [
+		from_origin.x, from_origin.y, from_origin.z, lod, neighbor.x, neighbor.y, neighbor.z, reason
+	]
+	var id := "%d,%d,%d,%d,%d,%d,%d,%s" % [from_origin.x, from_origin.y, from_origin.z, lod, neighbor.x, neighbor.y, neighbor.z, reason]
+	_opening_log_mutex.lock()
+	var seen: bool = _opening_logged.has(id)
+	if not seen:
+		_opening_logged[id] = true
+	_opening_log_mutex.unlock()
+	if seen:
+		return
+	push_warning(message)
+	if not _GameLog.append_line(message):
+		push_warning("Moon generator failure: could not write temp/game.log for an opening queue miss.")
 
 
 static func _paste_type_channel(terrain: VoxelTerrain, origin: Vector3i, buffer: VoxelBuffer) -> bool:
@@ -1097,6 +1232,9 @@ static func _clear_view_state() -> void:
 	_kept_log_mutex.lock()
 	_kept_logged.clear()
 	_kept_log_mutex.unlock()
+	_opening_log_mutex.lock()
+	_opening_logged.clear()
+	_opening_log_mutex.unlock()
 
 
 static func _block_key(origin: Vector3i, lod: int) -> Vector4i:
@@ -1379,7 +1517,7 @@ func _kept_record_pending(record: Dictionary, origin: Vector3i, lod: int, block_
 	if float(snap["shelter"]) >= 1.0:
 		return true
 	var band := int(record.get("band", _BAND_UNKNOWN))
-	if band == _BAND_UNKNOWN or hole or band == _BAND_HOLE or band == _BAND_SURFACE or band == _BAND_SKY:
+	if band == _BAND_UNKNOWN or hole or band == _BAND_HOLE or band == _BAND_SURFACE or band == _BAND_SKY or band == _BAND_CLIFF:
 		return true
 	if band == _BAND_DEPTH and _stored_step(record, snap["center"]) <= _NEAR_STEP:
 		return true
@@ -1646,6 +1784,8 @@ static func _band_priority(band: int, step: int, hole: bool) -> int:
 		return 0
 	if hole or band == _BAND_HOLE:
 		return 1
+	if band == _BAND_CLIFF:
+		return 1
 	if band == _BAND_DEPTH and step <= _NEAR_STEP:
 		return 1
 	if band == _BAND_SKY:
@@ -1679,7 +1819,7 @@ func _score_stored(record: Dictionary, origin: Vector3i, lod: int, block_size: i
 	var priority := _band_priority(band, step, bool(record["hole"]))
 	if priority < 0:
 		return []
-	# Closest stored chunk step, then surface, then a hole floor, then sky.
+	# Closest stored chunk step, then surface, then an opening, a cliff face, or near depth, then sky.
 	return [step, priority, _band_y_key(priority, int(record["y"])), _horiz_dist_sq(origin, span, center)]
 
 
@@ -1690,11 +1830,17 @@ func _band_from_block(origin: Vector3i, lod: int, block_size: int) -> int:
 		return _BAND_UNKNOWN
 	if _is_hole(_block_key(origin, lod)):
 		return _BAND_HOLE
-	var columns := _load_block_columns(origin, Vector3i(block_size, block_size, block_size), 1 << lod)
+	var step := 1 << lod
+	var size := Vector3i(block_size, block_size, block_size)
+	var columns := _load_block_columns(origin, size, step)
 	if shutting_down or not bool(columns.get("ok", false)):
 		return _BAND_UNKNOWN
 	var surfaces: PackedInt32Array = columns["surfaces"]
-	return _terrain_band(origin.y, _world_span(block_size, lod), surfaces)
+	var span := _world_span(block_size, lod)
+	var band := _terrain_band(origin.y, span, surfaces)
+	if band != _BAND_SURFACE and band != _BAND_SKY and _block_is_cliff_face(origin, size, step, origin.y, span, surfaces):
+		return _BAND_CLIFF
+	return band
 
 
 func _take_one() -> Dictionary:

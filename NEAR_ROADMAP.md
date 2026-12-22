@@ -16,6 +16,12 @@ Set the sun lower in its arc over the sky, so craters always keep dark, shaded s
 ### Ice in shade
 Reorganize ice so it sits in the dark areas of craters.
 
+### Suit and helmet
+Implement the suit and the helmet.
+
+### Health kits
+Implement health kits.
+
 ## Render distance
 
 ### Farther view
@@ -25,6 +31,9 @@ Raise how far the surface is drawn.
 
 ### Crater size
 Only craters at or above a set size can hold ice. A smaller crater does not shade enough to keep ice frozen.
+
+### Basin rarity
+Reduce how often basins appear. The other larger impact sites become more common.
 
 ## Code passes
 
@@ -47,19 +56,13 @@ A sprint key. Shift is the key reserved for it.
 
 ## Suit view
 
-### Helmet and suit
-Set up the player's helmet and suit so shadows fall across them.
-
 ### Visor camera
 The camera looks out through the helmet visor.
 
-## Death
+## Suit
 
-### Stats
-Dying resets stats. They currently stay as they were.
-
-### Backpack drop
-Dying also clears the backpack and drops a small container on the ground. Walk up to it and take the items back. It holds backpack items only. The suit, the matter converter, and other equipment stay equipped.
+### Temperature control
+Cooling and heating modes for the suit. Each uses electricity to cool or heat the suit. Temperature control can be toggled on and off.
 
 ## Content files
 
@@ -80,11 +83,8 @@ Voxels are one class. Items are one class. Tools and equipment are one class. A 
 
 ## Balance files
 
-### Split the config
-`balance.cfg` becomes a folder of files instead of one file. Terrain generation, ore spawning, cave spawning, the player and player stats, and world mechanics each get their own file. Core values stay the game's. They are easier to change for a mod and for development.
-
 ### Player settings later
-A settings file that lets the player change some of those values comes after this split. It is not part of this update.
+A settings file that lets the player change some of those values.
 
 ## Dev menu
 

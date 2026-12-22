@@ -1,8 +1,9 @@
 """Visor up on the suit-and-helmet rig.
 
-The shade starts down. The right hand rises to it, pushes it back up
-above the glass, and returns to the ready stance. The shade stays up.
-The earlier actions stay on the rig.
+The shade starts down. The right hand rises with an open palm, sets that
+palm on the middle of the lowered shade, pushes the shade back up above
+the glass, and returns to the ready stance. The shade stays up. The
+earlier actions stay on the rig.
 """
 import math
 import os
@@ -77,7 +78,7 @@ def with_arm(visor, upper, forearm, hand):
 
 
 def visor_poses():
-    # Same rise as visor down. The hand meets the lowered shade, then lifts it.
+    # Same rise as visor down. The open palm meets the lowered shade, then lifts it.
     return (
         (1, ready(-58.0)),
         (4, with_arm(-58.0, (70.0, -20.0, 10.0), (-70.0, 0.0, 0.0), (0.0, 0.0, -8.0))),
@@ -87,9 +88,10 @@ def visor_poses():
         (12, with_arm(-58.0, (170.0, -30.0, -120.0), (-120.0, 0.0, 0.0), (6.0, 0.0, -12.0))),
         (13, with_arm(-58.0, (170.0, -10.0, -110.0), (-120.0, 0.0, 0.0), (6.0, 0.0, -12.0))),
         (14, with_arm(-58.0, (160.0, 10.0, -120.0), (-110.0, 0.0, 0.0), (8.0, 0.0, -12.0))),
-        (16, with_arm(-58.0, (150.0, 30.0, -130.0), (-100.0, 0.0, 0.0), (8.0, 0.0, -12.0))),
-        (19, with_arm(-28.0, (140.0, 34.0, -126.0), (-90.0, 0.0, 0.0), (8.0, 0.0, -12.0))),
-        (22, with_arm(0.0, (130.0, 40.0, -120.0), (-80.0, 0.0, 0.0), (8.0, 0.0, -12.0))),
+        (15, with_arm(-58.0, (145.0, 30.0, -120.0), (-80.0, 0.0, 0.0), (44.0, -70.0, -41.0))),
+        (16, with_arm(-58.0, (130.0, 50.0, -120.0), (-50.0, 0.0, 0.0), (80.0, -140.0, -70.0))),
+        (19, with_arm(-28.0, (110.0, 60.0, -120.0), (-30.0, 0.0, 0.0), (80.0, -140.0, -70.0))),
+        (22, with_arm(0.0, (130.0, 60.0, -90.0), (-30.0, 0.0, 0.0), (0.0, -140.0, -30.0))),
         (24, with_arm(0.0, (160.0, 10.0, -120.0), (-110.0, 0.0, 0.0), (8.0, 0.0, -12.0))),
         (25, with_arm(0.0, (170.0, -10.0, -110.0), (-120.0, 0.0, 0.0), (6.0, 0.0, -12.0))),
         (26, with_arm(0.0, (170.0, -30.0, -120.0), (-120.0, 0.0, 0.0), (6.0, 0.0, -12.0))),

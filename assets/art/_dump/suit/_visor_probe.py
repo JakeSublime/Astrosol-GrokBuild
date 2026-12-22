@@ -1,4 +1,4 @@
-"""Find a centered visor grab that fills the helmet view. Temporary."""
+"""Coarse search for a centered visor grab. Temporary."""
 import math
 import os
 
@@ -24,78 +24,38 @@ def clear_pose(arm):
         bone.location = (0.0, 0.0, 0.0)
 
 
-def hand_bounds():
-    deps = bpy.context.evaluated_depsgraph_get()
-    xs, ys, zs = [], [], []
-    for obj in bpy.data.objects:
-        if obj.type != "MESH" or obj.name not in ("SuitHard", "SuitSoft", "SuitMetal", "SuitRubber"):
-            continue
-        group = obj.vertex_groups.get("Hand.R")
-        if group is None:
-            continue
-        ev = obj.evaluated_get(deps)
-        mesh = ev.to_mesh()
-        for vert in mesh.vertices:
-            try:
-                weight = group.weight(vert.index)
-            except RuntimeError:
-                continue
-            if weight < 0.5:
-                continue
-            co = ev.matrix_world @ vert.co
-            xs.append(co.x)
-            ys.append(co.y)
-            zs.append(co.z)
-        ev.to_mesh_clear()
-    if not xs:
-        return None
-    return (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))
-
-
 def main():
     bpy.ops.wm.open_mainfile(filepath=BLEND)
     arm = bpy.data.objects["SuitRig"]
     if arm.animation_data is not None:
         arm.animation_data.action = None
 
-    target = mathutils.Vector((0.0, 0.26, 0.64))
+    # Wrist near the visor center, fingertips continuing across the glass.
+    wrist_target = mathutils.Vector((0.02, 0.27, 0.60))
+    tip_target = mathutils.Vector((0.00, 0.30, 0.72))
     best = []
-    for ux in range(80, 181, 20):
-        for uy in range(-40, 81, 20):
-            for uz in range(-160, 21, 20):
-                for fx in range(-150, -20, 20):
-                    for hx in (-40, 0, 40, 80):
-                        for hy in (-40, 0, 40):
-                            for hz in (-80, -40, 0, 40, 80):
-                                clear_pose(arm)
-                                arm.pose.bones["UpperArm.R"].rotation_euler = (rad(ux), rad(uy), rad(uz))
-                                arm.pose.bones["Forearm.R"].rotation_euler = (rad(fx), 0.0, 0.0)
-                                arm.pose.bones["Hand.R"].rotation_euler = (rad(hx), rad(hy), rad(hz))
-                                bpy.context.view_layer.update()
-                                tip = arm.matrix_world @ arm.pose.bones["Hand.R"].tail
-                                wrist = arm.matrix_world @ arm.pose.bones["Hand.R"].head
-                                if tip.y < 0.16 and wrist.y < 0.16:
-                                    continue
-                                if abs(0.5 * (tip.x + wrist.x)) > 0.16:
-                                    continue
-                                bounds = hand_bounds()
-                                if bounds is None:
-                                    continue
-                                cx = 0.5 * (bounds[0] + bounds[1])
-                                cy = 0.5 * (bounds[2] + bounds[3])
-                                cz = 0.5 * (bounds[4] + bounds[5])
-                                width = bounds[1] - bounds[0]
-                                height = bounds[5] - bounds[4]
-                                if cy < 0.18 or abs(cx) > 0.08:
-                                    continue
-                                center = mathutils.Vector((cx, cy, cz))
-                                score = (center - target).length - 0.15 * width - 0.08 * height
-                                best.append((score, ux, uy, uz, fx, hx, hy, hz, cx, cy, cz, width, height))
+    checked = 0
+    for ux in range(90, 181, 15):
+        for uy in range(-30, 76, 15):
+            for uz in range(-150, 16, 15):
+                for fx in range(-150, -29, 15):
+                    clear_pose(arm)
+                    arm.pose.bones["UpperArm.R"].rotation_euler = (rad(ux), rad(uy), rad(uz))
+                    arm.pose.bones["Forearm.R"].rotation_euler = (rad(fx), 0.0, 0.0)
+                    bpy.context.view_layer.update()
+                    checked += 1
+                    wrist = arm.matrix_world @ arm.pose.bones["Hand.R"].head
+                    tip = arm.matrix_world @ arm.pose.bones["Hand.R"].tail
+                    if wrist.y < 0.18 or tip.y < 0.18:
+                        continue
+                    score = (wrist - wrist_target).length + (tip - tip_target).length
+                    best.append((score, ux, uy, uz, fx, wrist.x, wrist.y, wrist.z, tip.x, tip.y, tip.z))
+        say("searched upper x %d kept %d" % (ux, len(best)))
     best.sort()
-    say("centered grabs %d" % len(best))
-    for row in best[:8]:
+    say("checked %d" % checked)
+    for row in best[:10]:
         say(
-            "grab score %.3f upper %d %d %d fore %d hand %d %d %d center %.3f %.3f %.3f span %.3f %.3f"
+            "grab score %.3f upper %d %d %d fore %d wrist %.3f %.3f %.3f tip %.3f %.3f %.3f"
             % row
         )
 
@@ -125,16 +85,28 @@ def main():
     scene.render.resolution_y = 450
     scene.render.image_settings.file_format = "PNG"
 
-    for index, row in enumerate(best[:4]):
-        vals = row[1:8]
-        clear_pose(arm)
-        arm.pose.bones["UpperArm.R"].rotation_euler = (rad(vals[0]), rad(vals[1]), rad(vals[2]))
-        arm.pose.bones["Forearm.R"].rotation_euler = (rad(vals[3]), 0.0, 0.0)
-        arm.pose.bones["Hand.R"].rotation_euler = (rad(vals[4]), rad(vals[5]), rad(vals[6]))
-        bpy.context.view_layer.update()
-        scene.render.filepath = os.path.join(CHECK, "probe_center%d.png" % index)
-        bpy.ops.render.render(write_still=True)
-        say("rendered center %d" % index)
+    # Try a few wrist turns on the best arm pose so the palm lies across the glass.
+    if best:
+        _score, ux, uy, uz, fx = best[0][:5]
+        wrists = (
+            (0, 0, 0),
+            (40, 0, 0),
+            (80, 0, 0),
+            (0, 0, 70),
+            (0, 0, -70),
+            (60, 20, 40),
+            (70, -30, -20),
+            (90, 0, 90),
+        )
+        for index, (hx, hy, hz) in enumerate(wrists):
+            clear_pose(arm)
+            arm.pose.bones["UpperArm.R"].rotation_euler = (rad(ux), rad(uy), rad(uz))
+            arm.pose.bones["Forearm.R"].rotation_euler = (rad(fx), 0.0, 0.0)
+            arm.pose.bones["Hand.R"].rotation_euler = (rad(hx), rad(hy), rad(hz))
+            bpy.context.view_layer.update()
+            scene.render.filepath = os.path.join(CHECK, "probe_palm%d.png" % index)
+            bpy.ops.render.render(write_still=True)
+            say("rendered palm %d" % index)
 
 
 if __name__ == "__main__":

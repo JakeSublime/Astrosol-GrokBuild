@@ -1,8 +1,8 @@
 """Visor down on the suit-and-helmet rig.
 
-The right hand rises to the parked shade, pulls it down over the glass,
-and returns to the ready stance. The shade stays down. The earlier
-actions stay on the rig.
+The right hand rises with an open palm, sets that palm on the middle of
+the parked shade, pulls the shade down over the glass, and returns to
+the ready stance. The shade stays down. The earlier actions stay on the rig.
 """
 import math
 import os
@@ -77,7 +77,7 @@ def with_arm(visor, upper, forearm, hand):
 
 
 def visor_poses():
-    # The hand stays in front of the chest on the way up and back down.
+    # The hand stays in front of the chest, then the open palm meets the shade.
     low = with_arm(0.0, (70.0, -20.0, 10.0), (-70.0, 0.0, 0.0), (0.0, 0.0, -8.0))
     belly = with_arm(0.0, (100.0, -30.0, 20.0), (-100.0, 0.0, 0.0), (0.0, 0.0, -8.0))
     bridge = with_arm(0.0, (120.0, -20.0, 40.0), (-110.0, 0.0, 0.0), (0.0, 0.0, -10.0))
@@ -85,9 +85,10 @@ def visor_poses():
     shoulder = with_arm(0.0, (170.0, -30.0, -120.0), (-120.0, 0.0, 0.0), (6.0, 0.0, -12.0))
     face = with_arm(0.0, (170.0, -10.0, -110.0), (-120.0, 0.0, 0.0), (6.0, 0.0, -12.0))
     high = with_arm(0.0, (160.0, 10.0, -120.0), (-110.0, 0.0, 0.0), (8.0, 0.0, -12.0))
-    grab = with_arm(0.0, (130.0, 40.0, -120.0), (-80.0, 0.0, 0.0), (8.0, 0.0, -12.0))
-    mid = with_arm(-28.0, (140.0, 34.0, -126.0), (-90.0, 0.0, 0.0), (8.0, 0.0, -12.0))
-    pull = with_arm(-58.0, (150.0, 30.0, -130.0), (-100.0, 0.0, 0.0), (8.0, 0.0, -12.0))
+    turn = with_arm(0.0, (145.0, 35.0, -105.0), (-70.0, 0.0, 0.0), (4.0, -70.0, -21.0))
+    park = with_arm(0.0, (130.0, 60.0, -90.0), (-30.0, 0.0, 0.0), (0.0, -140.0, -30.0))
+    mid = with_arm(-28.0, (110.0, 60.0, -120.0), (-30.0, 0.0, 0.0), (80.0, -140.0, -70.0))
+    pull = with_arm(-58.0, (130.0, 50.0, -120.0), (-50.0, 0.0, 0.0), (80.0, -140.0, -70.0))
     return (
         (1, ready(0.0)),
         (4, low),
@@ -97,7 +98,8 @@ def visor_poses():
         (12, shoulder),
         (13, face),
         (14, high),
-        (16, grab),
+        (15, turn),
+        (16, park),
         (19, mid),
         (22, pull),
         (24, with_arm(-58.0, (160.0, 10.0, -120.0), (-110.0, 0.0, 0.0), (8.0, 0.0, -12.0))),

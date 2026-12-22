@@ -26,6 +26,12 @@ Super day: sun and gas giant both up. Light, warmth, and radiation from both.
 Middle: only one is up. That body lights the surface and supplies the warmth and radiation.
 Super night: both down. The starfield is the sky. No body light, warmth, or radiation.
 
+### Sun arc
+The sun stays lower in its arc over the sky, so craters always keep dark, shaded spots. The gas giant's angle may need the same pass so an eclipse can still happen.
+
+### Ice in shade
+Ice sits in the dark areas of craters. Only craters at or above a set size hold ice. A smaller crater does not shade enough to keep ice frozen.
+
 ### Radiation events
 Rare environmental events spike radiation above the normal sun and gas-giant rates, then fade.
 
@@ -73,7 +79,7 @@ Layer 8: no ore yet. Strange alien layer. Contents still open.
 Each ore pocket keeps the look of the host rock, with the ore showing in that rock.
 
 ### Meteorites
-Ice stays on crater floors. From the chosen crater size upward, half the impact sites hold a meteor. The meteor is a sphere about 25% of the crater width, half buried. 97% are graphite. 3% are native gold. Graphite exists only in meteors. Crater sizes, smallest to largest: micro, small, medium, large, huge, wide, basin. The cutoff is still open: small, or medium.
+Ice sits in the dark areas of craters. From the chosen crater size upward, half the impact sites hold a meteor. The meteor is a sphere about 25% of the crater width, half buried. 97% are graphite. 3% are native gold. Graphite exists only in meteors. Crater sizes, smallest to largest: micro, small, medium, large, huge, wide, basin. The cutoff is still open: small, or medium.
 
 ### Lithium brine
 Lithium is not a mined crystal. Brine starts in gabbro, not dark basalt, sits in caves that have the greenery, and gets more common as that greenery gets thicker. Exact rates are not set.
@@ -107,6 +113,15 @@ Two readings: hydrogen left, and burn time. A burn lasts about two or three seco
 
 ### Sprint cost
 Sprinting spends more oxygen, food, and water. It kicks dust up behind you and adds a little extra dust to the suit, including at night.
+
+### Suit and helmet
+The player wears the suit and the helmet. Shadows fall across them. The camera looks out through the visor.
+
+### Health kits
+Health kits restore health.
+
+### Temperature control
+The suit has cooling and heating modes. Each uses electricity to cool or heat the suit. Temperature control can be toggled on and off.
 
 ## Grox
 
@@ -291,6 +306,9 @@ You can stay instead. The crash came from an anomaly, and going deeper is how yo
 ### Native modules
 Heavy generation and simulation can move into C++ modules. The world keeps streaming in chunks.
 
+### Farther view
+The surface is drawn farther than the current view.
+
 ## Helmet and visor
 
 ### Framing
@@ -339,10 +357,10 @@ Oxygen and power are read from the suit's sights and sounds. The permanent stat 
 Walking and jumping kick small puffs that hang in the low gravity.
 
 ### Harsh sun
-Sunlit ground is bright and shadows are nearly black. The visor is what cuts that glare.
+The sun and the landscape are brighter during the day. Sunlit ground is bright and shadows are nearly black. The visor is what cuts that glare.
 
 ### Suit camera
-Moving has a light low-gravity bob. A fast look or jump lags a little, so the camera feels attached to the suit.
+The camera looks out through the helmet visor. Moving has a light low-gravity bob. A fast look or jump lags a little, so the camera feels attached to the suit.
 
 ## Arm device
 

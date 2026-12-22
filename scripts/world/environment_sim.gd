@@ -3,9 +3,10 @@ extends Node
 ## Heat and radiation follow the lamp direction and the lamp fraction, including eclipse cover.
 ## A clear ray along that lamp is direct light. A blocked ray keeps a leftover from nearby ground.
 ## Nearby shaded ground drops that body to little or none. Nearby lit ground keeps a reflected share.
-## Roof cover and tight-shaft depth both pull temperature toward underground_c.
-## A wide sky chimney vents shaft insulation even when chest-height walls stay tight.
-## Uraninite is the only source that ignores the sky. Rates live in config and content.
+## Roof cover, tight-shaft depth, and open-pit depth versus width pull temperature toward underground_c.
+## Cover walks the air gap first, then counts roof solids. A wide sky chimney vents shaft insulation.
+## An open pit still cools from depth compared with wall width. Uraninite ignores the sky.
+## Rates live in config and content.
 
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 const _GameLog := preload("res://scripts/debug/game_log.gd")
@@ -17,6 +18,8 @@ const SAMPLE_INTERVAL := 0.25
 const FAN_COUNT := 9
 const RING_COUNT := 8
 const RING_REACH := 6.0
+## Same sum the generator, terrain setup, and sky rig use for the sky cap.
+const _SKY_MARGIN_M := 2.0
 ## Horizontal samples around the player when the body ray is blocked. Closest couple of blocks.
 const _NEARBY_COUNT := 8
 ## Uraninite cells read per frame after the player moves a block. The rest of the cube waits.
@@ -32,6 +35,8 @@ var _sky_cover: float = 0.0
 var _cover_blocks: float = 0.0
 var _openness: float = 1.0
 var _sky_aperture: float = 1.0
+## Mean opposite-wall width from the last finished pit probe. 0 until a probe runs.
+var _pit_width: float = 0.0
 var _sample_wait: float = 0.0
 var _sky: Node
 var _player: Node3D
@@ -59,6 +64,10 @@ var _ore_accum := 0.0
 var _lamp_getter_warned := false
 ## One warning when a lamp direction collapses to zero.
 var _lamp_dir_warned := false
+## One warning when a cover walk fails for a reason other than an unloaded span.
+var _cover_walk_warned := false
+## One warning when a pit wall probe fails for a reason other than an unloaded span.
+var _wall_probe_warned := false
 
 func _ready() -> void:
 	add_to_group(&"environment_sim")
@@ -105,7 +114,7 @@ func rads_per_sec() -> float:
 
 ## Surface air is night lerped toward sunlit by the sun lamp fraction and the body's light.
 ## Nearby leftover scales heat the same way it scales rads. Giant warmth is the same idea.
-## Roof cover and a tight shaft then ease that toward underground_c. The stronger blend wins.
+## Roof cover, a tight shaft, and an open pit then ease that toward underground_c. The strongest blend wins.
 func exposure_celsius() -> float:
 	var exposure := lerpf(Balance.night_c, Balance.sunlit_c, _body_gain(_sun_visibility, _sky_lamp_fraction(&"sun_lamp_fraction", &"sun")))
 	exposure += Balance.giant_warmth * _body_gain(_giant_visibility, _sky_lamp_fraction(&"giant_lamp_fraction", &"giant"))
@@ -113,7 +122,7 @@ func exposure_celsius() -> float:
 
 ## Cover blend used for temperature, from 0 (surface air) to 1 (underground_c).
 func shelter_amount() -> float:
-	return clampf(maxf(_roof_blend(), _shaft_blend()), 0.0, 1.0)
+	return clampf(maxf(_roof_blend(), maxf(_shaft_blend(), _pit_blend())), 0.0, 1.0)
 
 ## Chest height in world meters. One voxel is one meter.
 func altitude_m() -> float:
@@ -174,13 +183,14 @@ func _refresh_shelter() -> void:
 	var player := _player_body()
 	var tool := _voxel_tool()
 	if player == null or tool == null:
+		if player != null and tool == null:
+			_warn_cover_walk_once("Environment sim cover walk failed: voxel tool is missing. Previous shelter reading stays.")
 		return
 	var origin := _chest_world(player)
-	var reach := int(ceil(maxf(Balance.cover_blend_distance, 1.0)))
+	var cover_limit := int(ceil(maxf(Balance.cover_blend_distance, 1.0)))
 	# Straight up decides whether the sky is open. Crater walls must not read as a roof.
-	if not _span_loaded(Vector3.UP, float(reach)):
-		return
-	var overhead := _cover_thickness(tool, origin, Vector3.UP, reach)
+	# Air under the roof does not spend cover_blend_distance. After the chest climbs out, open air above the local surface ends the walk.
+	var overhead := _cover_thickness(tool, origin, Vector3.UP, cover_limit)
 	if overhead < 0:
 		return
 	var hits := 0
@@ -188,9 +198,7 @@ func _refresh_shelter() -> void:
 		hits = 1
 		for i in range(1, FAN_COUNT):
 			var fan_dir := _fan_direction(i)
-			if not _span_loaded(fan_dir, float(reach)):
-				return
-			var thick := _cover_thickness(tool, origin, fan_dir, reach)
+			var thick := _cover_thickness(tool, origin, fan_dir, cover_limit)
 			if thick < 0:
 				return
 			if thick > 0:
@@ -207,10 +215,23 @@ func _refresh_shelter() -> void:
 	var aperture := _measure_sky_aperture(origin)
 	if aperture < 0.0:
 		return
-	_sky_cover = float(hits) / float(FAN_COUNT)
-	_cover_blocks = float(overhead)
-	_openness = float(open_rays) / float(RING_COUNT)
+	var sky_cover := float(hits) / float(FAN_COUNT)
+	var cover_blocks := float(overhead)
+	var openness := float(open_rays) / float(RING_COUNT)
+	var roof := _roof_blend_from(cover_blocks, sky_cover, openness)
+	var pit_width := _pit_width
+	var depth := _shaft_depth_blocks()
+	# Wall probes measure pit width. Skip them on the surface, or when the roof is already full.
+	if depth > 0.0 and roof < 1.0:
+		var measured := _measure_pit_width(tool, origin)
+		if measured < 0.0:
+			return
+		pit_width = measured
+	_sky_cover = sky_cover
+	_cover_blocks = cover_blocks
+	_openness = openness
 	_sky_aperture = aperture
+	_pit_width = pit_width
 
 func _fan_direction(index: int) -> Vector3:
 	if index <= 0:
@@ -218,31 +239,73 @@ func _fan_direction(index: int) -> Vector3:
 	var angle := TAU * float(index - 1) / float(FAN_COUNT - 1)
 	return Vector3(sin(angle) * 0.45, 1.0, cos(angle) * 0.45).normalized()
 
-## Solid blocks overhead before the ray breaks into sky. Open sky returns 0.
-## Returns -1 when a cell on the walk is not loaded, without reading it.
-func _cover_thickness(tool: VoxelTool, origin: Vector3, direction: Vector3, reach: int) -> int:
+## Solid roof blocks after the air gap. Open sky returns 0.
+## Air under the roof does not spend cover_limit.
+## Once the chest has climbed from below the local surface, open air above that surface ends the walk.
+## A chest already at or above the surface still walks the air gap so a roof can be found.
+## The sky cap stays as a backstop.
+## Returns -1 when a needed cell is not loaded, without reading it.
+func _cover_thickness(tool: VoxelTool, origin: Vector3, direction: Vector3, cover_limit: int) -> int:
 	var terrain := _terrain_node()
+	if tool == null or terrain == null:
+		_warn_cover_walk_once("Environment sim cover walk failed: voxel tool or terrain is missing. Previous shelter reading stays.")
+		return -1
+	if direction.length_squared() < 0.000001:
+		_warn_cover_walk_once("Environment sim cover walk failed: direction collapsed. Previous shelter reading stays.")
+		return -1
 	var solids := 0
 	var air_run := 0
 	var origin_cell := _world_to_voxel(terrain, origin)
+	var origin_surface := _surface_height_at(terrain, origin)
 	var last := Vector3i(1_000_000, 1_000_000, 1_000_000)
-	for step in range(1, reach + 1):
-		var cell := _world_to_voxel(terrain, origin + direction * float(step))
+	var cap_y := _sky_cap_y()
+	var dir := direction.normalized()
+	var local_origin := origin
+	var spatial := terrain as Node3D
+	if spatial != null:
+		local_origin = spatial.to_local(origin)
+	var max_steps := cover_limit + 2
+	if dir.y > 0.000001:
+		var rise := cap_y - local_origin.y
+		if rise > 0.0:
+			max_steps = int(ceil(rise / dir.y)) + cover_limit + 2
+	max_steps = maxi(max_steps, 1)
+	for step in range(1, max_steps + 1):
+		var sample := origin + dir * float(step)
+		var local_sample := sample
+		if spatial != null:
+			local_sample = spatial.to_local(sample)
+		if local_sample.y > cap_y:
+			return solids
+		var cell := _world_to_voxel(terrain, sample)
 		if cell == last:
 			continue
 		last = cell
+		if float(cell.y) > cap_y:
+			return solids
 		if not _cell_loaded(tool, cell):
 			return -1
 		if int(tool.get_voxel(cell)) == AIR_ID:
-			air_run += 1
-			if solids > 0 and air_run >= 2:
-				return solids
+			if solids > 0:
+				air_run += 1
+				if air_run >= 2:
+					return solids
+			# Open sky above the local generator surface. Cave and pit air stays below that height.
+			# A chest already at or above the surface still walks the air gap so a roof can be found.
+			var surface := _surface_height_at(terrain, sample)
+			if surface >= 0 and cell.y >= surface:
+				if solids > 0:
+					return solids
+				if origin_surface >= 0 and origin_cell.y < origin_surface:
+					return solids
 			continue
 		# A solid beside the body is a wall, not a roof. Open quarries stay uncovered.
 		if cell.y <= origin_cell.y and solids == 0:
 			return 0
 		solids += 1
 		air_run = 0
+		if solids >= cover_limit:
+			return solids
 	return solids
 
 func _body_gain(visibility: float, lamp_fraction: float) -> float:
@@ -304,13 +367,88 @@ func _nearby_lit_fraction(lamp_dir: Vector3) -> float:
 
 ## Existing roof path. A wide ring keeps a grazing hit at surface temperature.
 func _roof_blend() -> float:
+	return _roof_blend_from(_cover_blocks, _sky_cover, _openness)
+
+func _roof_blend_from(cover_blocks: float, sky_cover: float, openness: float) -> float:
 	var blend := Balance.cover_blend_distance
 	if blend <= 0.0:
 		return 0.0
-	var covered := smoothstep(0.0, blend, _cover_blocks) * clampf(_sky_cover, 0.0, 1.0)
-	if _sky_cover < 0.5:
-		covered *= clampf(1.0 - _openness, 0.0, 1.0)
+	var covered := smoothstep(0.0, blend, cover_blocks) * clampf(sky_cover, 0.0, 1.0)
+	if sky_cover < 0.5:
+		covered *= clampf(1.0 - openness, 0.0, 1.0)
 	return clampf(covered, 0.0, 1.0)
+
+## Open pit: depth compared with hole width. Depth 0 stays at the surface.
+## At pit_full_depth the pit is fully underground even when the mouth is wide.
+func _pit_blend() -> float:
+	var depth := _shaft_depth_blocks()
+	if depth <= 0.0:
+		return 0.0
+	var full_depth := Balance.pit_full_depth
+	if full_depth > 0.0 and depth >= full_depth:
+		return 1.0
+	var width := _pit_width
+	if width <= 0.0:
+		return 0.0
+	var aspect := depth / width
+	var start := Balance.pit_aspect_start
+	var full := Balance.pit_aspect_full
+	if aspect <= start:
+		return 0.0
+	if full <= start:
+		return 1.0
+	return clampf(smoothstep(start, full, aspect), 0.0, 1.0)
+
+## Mean of the four opposite wall-to-wall widths. -1 when a needed span is not loaded.
+func _measure_pit_width(tool: VoxelTool, origin: Vector3) -> float:
+	var reach := maxf(Balance.pit_wall_reach, 1.0)
+	if tool == null:
+		_warn_wall_probe_once("Environment sim pit wall probe failed: voxel tool is missing. Previous shelter reading stays.")
+		return -1.0
+	var distances: Array[float] = []
+	distances.resize(RING_COUNT)
+	for i in RING_COUNT:
+		var angle := TAU * float(i) / float(RING_COUNT)
+		var dir := Vector3(sin(angle), 0.0, cos(angle))
+		if not _span_loaded_from(origin, dir, reach):
+			return -1.0
+		var dist := _wall_distance(tool, origin, dir, reach)
+		if dist < 0.0:
+			return -1.0
+		distances[i] = dist
+	var width_sum := 0.0
+	var pairs := RING_COUNT / 2
+	for i in pairs:
+		width_sum += distances[i] + distances[i + pairs]
+	if pairs <= 0:
+		_warn_wall_probe_once("Environment sim pit wall probe failed: ring pair count is 0. Previous shelter reading stays.")
+		return -1.0
+	return width_sum / float(pairs)
+
+## Meters to the first wall, or reach when no wall sits inside the probe.
+## Voxel walk. Unloaded cells are not read. Returns -1 when a needed cell is not loaded.
+func _wall_distance(tool: VoxelTool, origin: Vector3, direction: Vector3, reach: float) -> float:
+	var terrain := _terrain_node()
+	if tool == null or terrain == null:
+		_warn_wall_probe_once("Environment sim pit wall probe failed: voxel tool or terrain is missing. Previous shelter reading stays.")
+		return -1.0
+	if direction.length_squared() < 0.000001 or reach <= 0.0:
+		_warn_wall_probe_once("Environment sim pit wall probe failed: direction or reach collapsed. Previous shelter reading stays.")
+		return -1.0
+	var dir := direction.normalized()
+	var last := Vector3i(1_000_000, 1_000_000, 1_000_000)
+	var steps := int(ceil(reach))
+	for step in range(1, steps + 1):
+		var dist := minf(float(step), reach)
+		var cell := _world_to_voxel(terrain, origin + dir * dist)
+		if cell == last:
+			continue
+		last = cell
+		if not _cell_loaded(tool, cell):
+			return -1.0
+		if int(tool.get_voxel(cell)) != AIR_ID:
+			return dist
+	return reach
 
 ## Tight ring × depth, reduced by sky-chimney aperture so a widened mouth vents insulation.
 func _shaft_blend() -> float:
@@ -616,6 +754,27 @@ func _warn_lamp_dir_once(lamp_name: StringName) -> void:
 		return
 	_lamp_dir_warned = true
 	_log_surprise("Environment sim lamp direction collapsed for %s. Shade sample skipped that body." % lamp_name)
+
+func _warn_cover_walk_once(message: String) -> void:
+	if _cover_walk_warned:
+		return
+	_cover_walk_warned = true
+	_log_surprise(message)
+
+func _warn_wall_probe_once(message: String) -> void:
+	if _wall_probe_warned:
+		return
+	_wall_probe_warned = true
+	_log_surprise(message)
+
+## Column depth, plus hill amplitude, plus the tallest crater rim, plus the 2 m margin.
+func _sky_cap_y() -> float:
+	return (
+		float(Balance.column_depth)
+		+ float(Balance.hill_amplitude)
+		+ float(Balance.crater_rim_height_max)
+		+ _SKY_MARGIN_M
+	)
 
 ## Failure or surprise only. Ordinary success is not logged.
 func _log_surprise(message: String) -> void:

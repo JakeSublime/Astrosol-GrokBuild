@@ -176,6 +176,10 @@ var shaft_enclosure_full := 0.85
 var chimney_sample_radius := 2
 var chimney_closed := 0.06
 var chimney_open := 0.22
+var pit_wall_reach := 24.0
+var pit_aspect_start := 0.5
+var pit_aspect_full := 3.5
+var pit_full_depth := 80.0
 
 var sun_rads := 7.0
 var giant_rads := 2.3
@@ -590,6 +594,10 @@ func _read_temperature(cfg: ConfigFile, path: String) -> void:
 	chimney_sample_radius = _need_i(cfg, path, "temperature", "chimney_sample_radius", chimney_sample_radius)
 	chimney_closed = _need_f(cfg, path, "temperature", "chimney_closed", chimney_closed)
 	chimney_open = _need_f(cfg, path, "temperature", "chimney_open", chimney_open)
+	pit_wall_reach = maxf(_need_f(cfg, path, "temperature", "pit_wall_reach", pit_wall_reach), 1.0)
+	pit_aspect_start = _need_f(cfg, path, "temperature", "pit_aspect_start", pit_aspect_start)
+	pit_aspect_full = _need_f(cfg, path, "temperature", "pit_aspect_full", pit_aspect_full)
+	pit_full_depth = maxf(_need_f(cfg, path, "temperature", "pit_full_depth", pit_full_depth), 0.0)
 
 
 func _read_radiation(cfg: ConfigFile, path: String) -> void:
