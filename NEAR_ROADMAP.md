@@ -7,8 +7,14 @@ The next updates to write. `ROADMAP.md` is the long picture. `Astrosol_Design_Di
 ### Mipmaps
 Voxel faces get mipmaps.
 
-### Dust fog
-Dust fog in the air, faint, stronger with distance.
+### Day brightness
+Raise the brightness of the sun during the day, and raise the brightness of the landscape during the day. The sun visor on the helmet cuts that glare once it is in.
+
+### Sun arc
+Set the sun lower in its arc over the sky, so craters always keep dark, shaded spots. The gas giant's angle may need the same pass so an eclipse can still happen.
+
+### Ice in shade
+Reorganize ice so it sits in the dark areas of craters.
 
 ## Render distance
 
@@ -16,12 +22,6 @@ Dust fog in the air, faint, stronger with distance.
 Raise how far the surface is drawn.
 
 ## Sky and ice
-
-### Sun angle
-Adjust the sun's angle so craters keep shaded ground. The gas giant's angle may need the same pass so an eclipse can still happen.
-
-### Ice in shade
-Ice spawns only in those shaded crater floors.
 
 ### Crater size
 Only craters at or above a set size can hold ice. A smaller crater does not shade enough to keep ice frozen.

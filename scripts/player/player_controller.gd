@@ -1,7 +1,7 @@
 extends CharacterBody3D
 
-## First-person body. Gravity and jump speed come from balance.cfg.
-## Fall damage uses the threshold and scale in balance.cfg.
+## First-person body. Gravity and jump speed come from config/player.cfg.
+## Fall damage uses the threshold and scale in config/player.cfg.
 ## Feet are the bottom of the capsule; the body origin is the capsule center.
 ## A shadows-only torso and legs ride on the body so the sun and gas giant can cast the suit.
 

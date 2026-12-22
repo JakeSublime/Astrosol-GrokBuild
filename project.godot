@@ -20,9 +20,9 @@ config/features=PackedStringArray("4.8", "Forward Plus")
 
 [autoload]
 
+Balance="*res://scripts/autoload/balance.gd"
 MaterialDB="*res://scripts/autoload/material_db.gd"
 GameEvents="*res://scripts/autoload/game_events.gd"
-Balance="*res://scripts/autoload/balance.gd"
 VersionLabel="*res://scripts/autoload/version_label.gd"
 SoundBoard="*res://scripts/autoload/sound_board.gd"
 ScreenshotBoard="*res://scripts/autoload/screenshot_board.gd"

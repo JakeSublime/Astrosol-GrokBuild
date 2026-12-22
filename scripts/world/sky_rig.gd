@@ -1,7 +1,7 @@
 extends Node3D
 ## Sun, gas giant, and starfield. Keep this node at the world origin.
 ## Directions are in world space. The rig is not parented to the camera.
-## Day length, periods, and light energies live in balance.cfg.
+## Day length, periods, and light energies live in config/sky.cfg.
 ## This node joins the sky_rig group. Call clock_text() for HH:MM.
 
 ## Quads sit on the orbital ray, 2500 m from the camera, so they share its horizon.
@@ -76,15 +76,15 @@ void fragment() {
 	ALPHA = tex.a * smoothstep(0.0, 48.0 / 255.0, lum);
 }
 """
-## Noon sits this many degrees off straight up, toward +Z. Not a balance.cfg key.
+## Noon sits this many degrees off straight up, toward +Z. Not a config key.
 const SUN_TILT_DEG := 8.0
-## Orbital plane tilted toward the same +Z side as the sun. Not a balance.cfg key.
+## Orbital plane tilted toward the same +Z side as the sun. Not a config key.
 const GIANT_TILT_DEG := 15.0
 ## t=0 is about +10° on the western horizon. Angle increases, so the giant sets.
 const GIANT_PHASE := -10.0 * PI / 180.0
 ## Mesh blocks are 32 m. The surface axis is how many of those fit inside chunk_sphere_radius.
 const _MESH_BLOCK_M := 32.0
-## Sky cap margin above column depth, hill amplitude, and the tallest rim. Not a balance.cfg key.
+## Sky cap margin above column depth, hill amplitude, and the tallest rim. Not a config key.
 const _SKY_MARGIN_M := 2.0
 
 var _elapsed: float = 0.0

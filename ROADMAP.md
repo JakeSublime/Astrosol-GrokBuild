@@ -335,9 +335,6 @@ Oxygen and power are read from the suit's sights and sounds. The permanent stat 
 
 ## World feel
 
-### Edge fog
-A very faint dust fog builds with distance, a little stronger near the ground, enough to hide the 16-chunk edge.
-
 ### Step dust
 Walking and jumping kick small puffs that hang in the low gravity.
 

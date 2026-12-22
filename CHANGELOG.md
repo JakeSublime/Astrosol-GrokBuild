@@ -1,5 +1,9 @@
 ﻿# Astrosol changelog
 
+## Content and config folders replace balance.cfg
+
+Rates and piece values now live in `config` and `content`. The Balance autoload still exposes the same fields, and play values, ids 0 through 28, recipes, mine times, spawn curves, and the start loadout stay. `content/ids.cfg` freezes those numbers. A piece's stable name is `astrosol:` plus its folder. Pictures and audio stay under `assets`. Host-rock bands live in `config/world_generation.cfg`. Ore windows, salts, and spans live on each ore piece. The voxel type channel is 16-bit, so a stored 16 m block is 8192 bytes and holds the same ids. The blocky library is built through the highest voxel id. Files are read once at startup. `balance.cfg` is gone.
+
 ## Each 2 m air step integrates the sloping dust layer
 
 The air march still steps 2 m at every distance. Each step reads ground height at both ends and treats the ground as a straight slope between them. An end outside the map or unloaded uses the other end's height. The 20 m layer, including the 1 m onset, is averaged over eight pieces of about 0.25 m inside that step, and the outer step length is applied once. Exposure and the live ramp mix stay one sample at the middle of the step. A sunlit crater shadow no longer draws diagonal sheets that slide as you walk. Density, motes, the 4 m air blur, grouped ramps, shadow map, and the 256 m draw stay. Dust stays air, not a coat. The frame stays near 75 FPS.

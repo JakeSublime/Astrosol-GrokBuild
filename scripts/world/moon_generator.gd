@@ -98,7 +98,8 @@ const _CHUNK_M := 16
 const _COLUMN_BLOCK := 16
 const _COLUMN_REACH := 16
 ## Ice stays within this many meters of a crater floor's outer edge. A smaller floor is all ice.
-const _ICE_RING_M := 12.0
+## Copied from Balance on the main thread. Workers only read it.
+var _ice_ring_m := 12.0
 ## Center chunk and one chunk each way, corners included.
 const _NEAR_STEP := 1
 ## 3 by 3 depth, and the underground sphere around the body. Seven chunks of 16 m.
@@ -127,9 +128,10 @@ const _CAVE_CAVERN := 2
 const _CAVE_ROOF := 4
 
 # One site is a 10-block cell. A separate salt keeps each ore's cells from matching.
-const _ORE_SITE := 10
-const _POCKET_PERIOD := 3
-const _POCKET_THRESHOLD := 0.82
+# Copied from Balance on the main thread. Workers only read these.
+var _ore_site := 10
+var _pocket_period := 3
+var _pocket_threshold := 0.82
 
 # Copied from Balance on the main thread in _init. Workers only read these.
 const _SessionCache := preload("res://scripts/world/session_cache.gd")
@@ -213,6 +215,9 @@ func set_world_seed(world_seed: int) -> void:
 	var cache := _SessionCache.new()
 	if cache.open_session(world_seed):
 		_cache = cache
+	else:
+		_cache = null
+		_GameLog.append_line("Moon generator failure: session cache did not open, so filled blocks will not be stored.")
 
 
 # VoxelMesherBlocky builds cubes from CHANNEL_TYPE ids. An SDF channel is for
@@ -658,6 +663,9 @@ static func _fresh_type_bpp() -> int:
 		return _cached_type_bpp
 	var probe := VoxelBuffer.new()
 	probe.create(1, 1, 1)
+	# Stored blocks are 16-bit. A probe that arrives at another width is set before the fill.
+	if probe.get_channel_depth(VoxelBuffer.CHANNEL_TYPE) != VoxelBuffer.DEPTH_16_BIT:
+		probe.set_channel_depth(VoxelBuffer.CHANNEL_TYPE, VoxelBuffer.DEPTH_16_BIT)
 	var bpp := _channel_bpp(probe)
 	if bpp > 0:
 		_cached_type_bpp = bpp
@@ -752,8 +760,11 @@ func _fill_block(out_buffer: VoxelBuffer, origin_in_voxels: Vector3i, lod: int) 
 	var step := 1 << lod
 	var size := out_buffer.get_size()
 	var bottom := origin_in_voxels.y
+	if not _ensure_type_16(out_buffer):
+		return {"status": "abort"}
 	var bpp := _channel_bpp(out_buffer)
-	if bpp <= 0 or size.x <= 0 or size.y <= 0 or size.z <= 0:
+	if bpp != 2 or size.x <= 0 or size.y <= 0 or size.z <= 0:
+		_note_type_width_log(out_buffer)
 		return {"status": "abort"}
 	var voxel_count := size.x * size.y * size.z
 	# Above every hill and raised crater rim. Permanent air, not a placeholder.
@@ -901,6 +912,34 @@ static func _is_hole(key: Vector4i) -> bool:
 	return hole
 
 
+## True when the type channel is 16-bit. A different width is set to 16-bit, or the fill aborts.
+static func _ensure_type_16(buffer: VoxelBuffer) -> bool:
+	if buffer == null:
+		return false
+	if buffer.get_channel_depth(VoxelBuffer.CHANNEL_TYPE) == VoxelBuffer.DEPTH_16_BIT:
+		return true
+	buffer.set_channel_depth(VoxelBuffer.CHANNEL_TYPE, VoxelBuffer.DEPTH_16_BIT)
+	if buffer.get_channel_depth(VoxelBuffer.CHANNEL_TYPE) == VoxelBuffer.DEPTH_16_BIT:
+		return true
+	_note_type_width_log(buffer)
+	return false
+
+
+static var _type_width_logged := false
+
+
+static func _note_type_width_log(buffer: VoxelBuffer) -> void:
+	if _type_width_logged:
+		return
+	_type_width_logged = true
+	var depth := -1
+	if buffer != null:
+		depth = int(buffer.get_channel_depth(VoxelBuffer.CHANNEL_TYPE))
+	var message := "Moon generator failure: type channel depth %d could not be set to 16-bit. The fill stored nothing." % depth
+	push_warning(message)
+	_GameLog.append_line(message)
+
+
 static func _channel_bpp(buffer: VoxelBuffer) -> int:
 	var depth := buffer.get_channel_depth(VoxelBuffer.CHANNEL_TYPE)
 	if depth == VoxelBuffer.DEPTH_8_BIT:
@@ -1015,6 +1054,8 @@ func _restore_cached(out_buffer: VoxelBuffer, origin: Vector3i, lod: int) -> boo
 	# Peeked bytes are a snapshot. Callers may read them. They must not write them.
 	var saved: PackedByteArray = _cache.peek_type_bytes(origin, lod)
 	if saved.is_empty():
+		return false
+	if not _ensure_type_16(out_buffer):
 		return false
 	# Length has to be this block. A shorter cached blob is not the world.
 	if not _type_bytes_fit_buffer(out_buffer, saved):
@@ -1388,6 +1429,8 @@ func _apply_paste_job_to_buffer(out_buffer: VoxelBuffer, job: Dictionary) -> boo
 	if not (raw_bytes is PackedByteArray):
 		return false
 	var bytes: PackedByteArray = raw_bytes
+	if not _ensure_type_16(out_buffer):
+		return false
 	if not _type_bytes_fit_buffer(out_buffer, bytes):
 		return false
 	if not _apply_type_bytes(out_buffer, bytes):
@@ -2223,6 +2266,10 @@ func _copy_balance() -> void:
 		_bind_ore_tables()
 		_remember_sky_cap()
 		return
+	_ice_ring_m = maxf(_read_float(balance, "ice_ring_m", 12.0), 0.0)
+	_ore_site = maxi(_read_int(balance, "ore_site_size", 10), 1)
+	_pocket_period = maxi(_read_int(balance, "ore_pocket_period", 3), 1)
+	_pocket_threshold = _read_float(balance, "ore_pocket_threshold", 0.82)
 	_column_depth = maxi(int(balance.get("column_depth")), 8)
 	_bedrock_thickness = clampi(int(balance.get("bedrock_thickness")), 1, _column_depth - 2)
 	_regolith_depth = maxi(int(balance.get("regolith_depth")), 1)
@@ -2276,8 +2323,14 @@ func _bind_ore_tables() -> void:
 		mins.append(int(entry.get("min_depth", 0)))
 		var max_depth := int(entry.get("max_depth", -1))
 		maxs.append(max_depth)
-		salts.append(_ore_salt(ore_id))
-		spans.append(_ore_host_span(ore_id))
+		var salt := int(entry.get("salt", 0))
+		var span := int(entry.get("site_span", 0))
+		if salt == 0:
+			salt = _ore_salt(ore_id)
+		if span <= 0:
+			span = _ore_host_span(ore_id)
+		salts.append(salt)
+		spans.append(span)
 		var raw_points: Variant = entry.get("points", PackedVector2Array())
 		var ore_points := PackedVector2Array()
 		if raw_points is PackedVector2Array:
@@ -2472,7 +2525,7 @@ func _tier_bowl(x: int, z: int, cell_x: int, cell_z: int, tier: Dictionary) -> V
 func _floor_ice_mark(dist: float, floor_r: float) -> float:
 	if floor_r <= 0.0:
 		return 0.0
-	if floor_r <= _ICE_RING_M or dist >= floor_r - _ICE_RING_M:
+	if floor_r <= _ice_ring_m or dist >= floor_r - _ice_ring_m:
 		return 2.0
 	return 1.0
 
@@ -2982,7 +3035,7 @@ func _solid_id(x: int, y: int, z: int, surface: int, ice_top: bool, passed: Pack
 		var salt := _ore_salts[i]
 		if not _ore_site_hit(x, y, z, salt, _ore_spans[i]):
 			continue
-		if _noise3(x + salt, y - salt, z + salt, _POCKET_PERIOD) < _POCKET_THRESHOLD:
+		if _noise3(x + salt, y - salt, z + salt, _pocket_period) < _pocket_threshold:
 			continue
 		passed[n] = _ore_ids[i]
 		n += 1
@@ -3047,6 +3100,8 @@ func _copy_ore_curves(balance: Node) -> void:
 			"min_depth": int(src.get("min_depth", 0)),
 			"max_depth": int(src.get("max_depth", 0)),
 			"points": points,
+			"salt": int(src.get("salt", 0)),
+			"site_span": int(src.get("site_span", 0)),
 		})
 	if not copied.is_empty():
 		_ore_curves = copied
@@ -3084,9 +3139,9 @@ func _ore_curve(id: int, min_depth: int, max_depth: int, points: Array) -> Dicti
 func _ore_site_hit(x: int, y: int, z: int, salt: int, span: int) -> bool:
 	if span <= 0:
 		return false
-	var cx := _floor_div(x, _ORE_SITE)
-	var cy := _floor_div(y, _ORE_SITE)
-	var cz := _floor_div(z, _ORE_SITE)
+	var cx := _floor_div(x, _ore_site)
+	var cy := _floor_div(y, _ore_site)
+	var cz := _floor_div(z, _ore_site)
 	var host := _hash3(cx + salt, cy - salt, cz + salt * 3)
 	return posmod(host, span) == 0
 

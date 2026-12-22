@@ -1934,7 +1934,7 @@ func _use_stack(id: int) -> void:
 	if _inventory == null or not bool(_inventory.call(&"try_consume", id, 1)):
 		return
 	if _stats != null and _stats.has_method(&"apply_item_use"):
-		_stats.call(&"apply_item_use", kind)
+		_stats.call(&"apply_item_use", kind, id)
 
 
 func _player_node() -> Node:

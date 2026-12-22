@@ -1,7 +1,7 @@
 extends Node
 ## Suit needs. Most stats are 0..100. radiation is accumulated dose, not the sky rate.
 ## core_c is body temperature in Celsius. exposure_c comes from the environment.
-## Rates live in balance.cfg. Gravity does not.
+## Rates live in config and content. Gravity does not.
 ## suit_energy powers the helmet lamp and block edits. It does not recover.
 
 signal stats_changed(snapshot: Dictionary)
@@ -82,18 +82,23 @@ func drain_suit_energy(amount: float) -> void:
 		_force_flashlight_off()
 	_emit_snapshot()
 
-func apply_item_use(kind: String) -> void:
+func apply_item_use(kind: String, item_id: int = -1) -> void:
 	if _dead:
+		return
+	var amount := 0.0
+	if item_id >= 0 and MaterialDB.has_method(&"use_amount"):
+		amount = float(MaterialDB.use_amount(item_id))
+	if amount <= 0.0:
 		return
 	match kind:
 		"oxygen":
-			oxygen = clampf(oxygen + 40.0, 0.0, 100.0)
+			oxygen = clampf(oxygen + amount, 0.0, 100.0)
 		"thirst":
-			thirst = clampf(thirst + 40.0, 0.0, 100.0)
+			thirst = clampf(thirst + amount, 0.0, 100.0)
 		"energy":
-			suit_energy = clampf(suit_energy + 40.0, 0.0, 100.0)
+			suit_energy = clampf(suit_energy + amount, 0.0, 100.0)
 		"hunger":
-			hunger = clampf(hunger + 40.0, 0.0, 100.0)
+			hunger = clampf(hunger + amount, 0.0, 100.0)
 		_:
 			return
 	_emit_snapshot()

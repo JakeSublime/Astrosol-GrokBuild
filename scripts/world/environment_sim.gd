@@ -5,7 +5,7 @@ extends Node
 ## Nearby shaded ground drops that body to little or none. Nearby lit ground keeps a reflected share.
 ## Roof cover and tight-shaft depth both pull temperature toward underground_c.
 ## A wide sky chimney vents shaft insulation even when chest-height walls stay tight.
-## Uraninite is the only source that ignores the sky. Rates live in balance.cfg.
+## Uraninite is the only source that ignores the sky. Rates live in config and content.
 
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 const _GameLog := preload("res://scripts/debug/game_log.gd")

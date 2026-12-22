@@ -20,7 +20,6 @@ static var _recipe_cache: Dictionary = {}
 static var _pictures: Dictionary = {}
 static var _converter_icon_logged := false
 static var _item_icon_logged: Dictionary = {}
-static var _item_icon_paths: Dictionary = {}
 static var _gas_pair_crop_logged: Dictionary = {}
 
 
@@ -32,6 +31,7 @@ static func texture_for(id: int) -> Texture2D:
 		image = _converter_png()
 	if image == null:
 		image = _carried_item_png(id)
+	# The suit picture stays the drawn one.
 	if image == null and _is_world_block(id):
 		var src := _world_face_image(id)
 		# The painted face is used whole. Do not sample a generated fleck map over a png.
@@ -240,7 +240,12 @@ static func _redraw_procedural(id: int) -> Image:
 
 
 static func _converter_png() -> Image:
-	return _load_slot_png(_CONVERTER_ICON, true)
+	var path := _CONVERTER_ICON
+	if MaterialDB.has_method(&"picture_path"):
+		var stored := str(MaterialDB.picture_path(MaterialDB.ID_SURVIVAL_MATTER_CONVERTER))
+		if not stored.is_empty():
+			path = stored
+	return _load_slot_png(path, true)
 
 
 static func _carried_item_png(id: int) -> Image:
@@ -251,23 +256,13 @@ static func _carried_item_png(id: int) -> Image:
 
 
 static func _item_icon_path(id: int) -> String:
-	if _item_icon_paths.is_empty():
-		_item_icon_paths = {
-			MaterialDB.ID_ALUMINUM_INGOT: "res://assets/art/items/ingots/aluminum_ingot/aluminum_ingot_item.png",
-			MaterialDB.ID_COPPER_INGOT: "res://assets/art/items/ingots/copper_ingot/copper_ingot_item.png",
-			MaterialDB.ID_IRON_INGOT: "res://assets/art/items/ingots/iron_ingot/iron_ingot_item.png",
-			MaterialDB.ID_OXYGEN: "res://assets/art/items/rechargers/oxygen/oxygen_item.png",
-			MaterialDB.ID_HYDROGEN: "res://assets/art/items/rechargers/hydrogen/hydrogen_item.png",
-			MaterialDB.ID_BASIC_SUIT_RECHARGER: "res://assets/art/items/rechargers/basic_suit_recharger/basic_suit_recharger_item.png",
-			MaterialDB.ID_REGOLITH_SAND: "res://assets/art/items/sands/regolith_sand/regolith_sand_item.png",
-			MaterialDB.ID_BASALT_SAND: "res://assets/art/items/sands/basalt_sand/basalt_sand_item.png",
-			MaterialDB.ID_WATER: "res://assets/art/items/supplies/water/water_item.png",
-			MaterialDB.ID_ELECTROLYTE: "res://assets/art/items/supplies/electrolyte/electrolyte_item.png",
-			MaterialDB.ID_EMERGENCY_RATION: "res://assets/art/items/supplies/emergency_ration/emergency_ration_item.png",
-		}
-	if not _item_icon_paths.has(id):
+	if MaterialDB.has_method(&"is_voxel") and MaterialDB.is_voxel(id):
 		return ""
-	return str(_item_icon_paths[id])
+	if id == MaterialDB.ID_SURVIVAL_SUIT:
+		return ""
+	if MaterialDB.has_method(&"picture_path"):
+		return str(MaterialDB.picture_path(id))
+	return ""
 
 
 static func _load_slot_png(path: String, converter: bool) -> Image:
@@ -363,6 +358,8 @@ static func _hline(image: Image, x0: int, x1: int, y: int, color: Color) -> void
 
 static func _is_world_block(id: int) -> bool:
 	# Voxel models stop at bedrock. Later ids are carried items with their own pictures.
+	if MaterialDB.has_method(&"is_voxel"):
+		return id > MaterialDB.ID_AIR and MaterialDB.is_voxel(id)
 	return id > MaterialDB.ID_AIR and id < MaterialDB.model_count()
 
 

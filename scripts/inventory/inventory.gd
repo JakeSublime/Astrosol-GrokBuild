@@ -26,14 +26,23 @@ var _hud: Node
 func _ready() -> void:
 	add_to_group("inventory")
 	_reset_storage()
-	add(MaterialDB.ID_OXYGEN, 1)
-	add(MaterialDB.ID_WATER, 1)
-	add(MaterialDB.ID_BASIC_SUIT_RECHARGER, 1)
-	add(MaterialDB.ID_EMERGENCY_RATION, 3)
-	_equip[EQUIP_SUIT] = {"id": MaterialDB.ID_SURVIVAL_SUIT, "count": 1}
-	_equip[EQUIP_TOOL] = {"id": MaterialDB.ID_SURVIVAL_MATTER_CONVERTER, "count": 1}
+	_apply_new_game_loadout()
 	changed.emit()
 	select_hotbar(0)
+
+
+## Start stacks and equipment from the loadout Balance already read from config/new_game.cfg.
+func _apply_new_game_loadout() -> void:
+	var stacks: Variant = Balance.new_game_backpack
+	if stacks is Array:
+		for entry in stacks:
+			if not (entry is Dictionary):
+				continue
+			add(int((entry as Dictionary).get("id", 0)), int((entry as Dictionary).get("count", 0)))
+	else:
+		push_warning("Inventory load failure: Balance new_game_backpack is missing.")
+	_equip[EQUIP_SUIT] = {"id": int(Balance.new_game_suit), "count": 1}
+	_equip[EQUIP_TOOL] = {"id": int(Balance.new_game_tool), "count": 1}
 
 
 func _unhandled_input(event: InputEvent) -> void:

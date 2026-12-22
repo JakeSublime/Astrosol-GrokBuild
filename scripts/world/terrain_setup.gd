@@ -96,9 +96,12 @@ func _notification(what: int) -> void:
 	var terrain := get_parent() as VoxelTerrain
 	if terrain == null or terrain.is_inside_tree():
 		return
-	if int(terrain.mesh_block_size) == MESH_BLOCK_SIZE:
-		return
-	terrain.mesh_block_size = MESH_BLOCK_SIZE
+	# Type channel is 16-bit before any block exists. A later change is too late.
+	var format := VoxelFormat.new()
+	format.set_channel_depth(VoxelBuffer.CHANNEL_TYPE, VoxelBuffer.DEPTH_16_BIT)
+	terrain.format = format
+	if int(terrain.mesh_block_size) != MESH_BLOCK_SIZE:
+		terrain.mesh_block_size = MESH_BLOCK_SIZE
 
 
 func _ready() -> void:
@@ -130,6 +133,11 @@ func _ready() -> void:
 	if int(terrain.mesh_block_size) != MESH_BLOCK_SIZE:
 		push_warning("VoxelTerrain entered the tree with a %d m mesh block. It has to be 32 m before enter, or the engine keeps 16 m buffers and crashes." % int(terrain.mesh_block_size))
 		return
+	var type_depth := -1
+	if terrain.format != null:
+		type_depth = int(terrain.format.get_channel_depth(VoxelBuffer.CHANNEL_TYPE))
+	if type_depth != VoxelBuffer.DEPTH_16_BIT:
+		_append_setup_log("Terrain setup failure: type channel depth is %d, not 16-bit, after the terrain entered the tree." % type_depth)
 	# VoxelTerrain keeps an axis-aligned box. The horizontal axis is shrunk so a corner
 	# of that reach stays inside Balance.chunk_sphere_radius. On the surface the vertical
 	# half-extent is the sky cap. Underground it is the 112 m sphere. Digging down moves
@@ -571,7 +579,7 @@ func _attach_light_shell(terrain: VoxelTerrain) -> void:
 
 func _resolve_world_seed() -> int:
 	# 0 means roll. The value stays on Balance so the HUD can show the world that was built.
-	# balance.cfg is left alone, so a 0 there still rolls on the next launch.
+	# config/game.cfg is left alone, so a 0 there still rolls on the next launch.
 	var chosen := int(Balance.world_seed)
 	if chosen != 0:
 		return chosen
@@ -596,8 +604,11 @@ func _build_library() -> VoxelBlockyLibrary:
 	for id in MaterialDB.model_count():
 		if id == 0:
 			library.add_model(_make_air())
-		else:
+		elif MaterialDB.is_voxel(id):
 			library.add_model(_make_cube(id))
+		else:
+			# A non-voxel id in this range keeps an empty model so a later voxel still lines up with its id.
+			library.add_model(_make_air())
 	library.bake()
 	# Bake reads the models as they are. Keep air from occluding solid faces
 	# even if a later bake resets the empty model's default.
@@ -736,39 +747,9 @@ static func face_texture(id: int) -> Texture2D:
 
 ## Painted cube faces. The png is used whole: no retile, no edge fill, no recolor.
 static func _voxel_art_path(id: int) -> String:
-	match id:
-		MaterialDB.ID_REGOLITH:
-			return "res://assets/art/voxels/regolith/regolith.png"
-		MaterialDB.ID_BASALT:
-			return "res://assets/art/voxels/basalt/basalt.png"
-		MaterialDB.ID_ICE:
-			return "res://assets/art/voxels/ice/ice.png"
-		MaterialDB.ID_IRON:
-			return "res://assets/art/voxels/iron_ore/iron_ore.png"
-		MaterialDB.ID_COPPER:
-			return "res://assets/art/voxels/copper_ore/copper_ore.png"
-		MaterialDB.ID_BAUXITE:
-			return "res://assets/art/voxels/bauxite/bauxite.png"
-		MaterialDB.ID_GOLD:
-			return "res://assets/art/voxels/gold_ore/gold_ore.png"
-		MaterialDB.ID_URANINITE:
-			return "res://assets/art/voxels/uraninite/uraninite.png"
-		MaterialDB.ID_ILMENITE:
-			return "res://assets/art/voxels/ilmenite/ilmenite.png"
-		MaterialDB.ID_SILICA:
-			return "res://assets/art/voxels/silica/silica.png"
-		MaterialDB.ID_NICKEL:
-			return "res://assets/art/voxels/nickel_ore/nickel_ore.png"
-		MaterialDB.ID_CRYSTAL:
-			return "res://assets/art/voxels/crystal/crystal.png"
-		MaterialDB.ID_GABBRO:
-			return "res://assets/art/voxels/gabbro/gabbro.png"
-		MaterialDB.ID_PERIDOTITE:
-			return "res://assets/art/voxels/peridotite/peridotite.png"
-		MaterialDB.ID_BEDROCK:
-			return "res://assets/art/voxels/bedrock/bedrock.png"
-		_:
-			return ""
+	if MaterialDB.has_method(&"picture_path"):
+		return str(MaterialDB.picture_path(id))
+	return ""
 
 
 static func _texture_from_voxel_png(id: int, path: String) -> Texture2D:

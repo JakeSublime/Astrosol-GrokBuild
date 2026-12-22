@@ -153,7 +153,7 @@ func use_item(id: int) -> bool:
 		return false
 	var stats := _survival_stats()
 	if stats != null and stats.has_method(&"apply_item_use"):
-		stats.call(&"apply_item_use", kind)
+		stats.call(&"apply_item_use", kind, id)
 	return true
 
 
