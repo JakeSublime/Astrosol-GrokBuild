@@ -138,7 +138,7 @@ var place_energy_cost := 0.15
 var mine_seconds_by_id: Dictionary = {}
 ## Suit energy spent when a block breaks: mine seconds * this. Placement spends half.
 var mine_energy_scale := 0.01
-var place_cooldown := 0.1
+var place_cooldown := 0.05
 ## Used when a matter-converter item does not store converter_multiplier.
 var matter_converter_multiplier := 1.0
 var helmet_energy_drain := 0.02
@@ -341,6 +341,8 @@ func _load_one_piece(folder: String, folder_name: String, piece_kind: String) ->
 			piece["use_amount"] = float(cfg.get_value("piece", "use_amount"))
 		elif not str(piece["use"]).is_empty():
 			_log("Balance load failure: missing key use_amount in %s [piece]." % path)
+		if cfg.has_section_key("piece", "model"):
+			piece["model"] = str(cfg.get_value("piece", "model"))
 	elif piece_kind == "equipment":
 		piece["equip"] = _need_s(cfg, path, "piece", "slot", "")
 		if folder_name == "survival_suit":
@@ -662,7 +664,7 @@ func _read_new_game(cfg: ConfigFile, path: String) -> void:
 	if not cfg.has_section("backpack"):
 		_log("Balance load failure: missing section backpack in %s." % path)
 	else:
-		for folder_name in ["oxygen", "water", "basic_suit_recharger", "emergency_ration", "med_kit"]:
+		for folder_name in ["oxygen", "water", "basic_suit_recharger", "emergency_ration", "med_kit", "suit_repair_kit"]:
 			if not cfg.has_section_key("backpack", folder_name):
 				_log("Balance load failure: missing key %s in %s [backpack]." % [folder_name, path])
 				continue

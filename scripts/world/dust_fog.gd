@@ -40,6 +40,20 @@ const MAP_CELL_M := 2.0
 const AIR_BLEND_RADIUS_M := 4.0
 ## Overlay covers the view with this small margin. Full resolution stays.
 const OVERLAY_COVER := 1.08
+## Draw after visor, crack, and shade panes. Those panes write nearer depth,
+## so overlay depth test rejects haze on the glass. Stay below the face
+## outline at 2 so that outline still draws on top of world dust.
+const OVERLAY_RENDER_PRIORITY := 1
+## Default visor, crack, and shade priority. Overlay and motes must stay above this.
+const VISOR_PANE_RENDER_PRIORITY := 0
+## Draw motes after the visor panes. Default 0 would sort with the glass.
+const MOTE_RENDER_PRIORITY := 1
+## VisorGlass sits about 0.16-0.25 m ahead of CameraSocket. HelmetRing reaches
+## about 0.27 m. The near-helmet dust skip is 0.42 m. Sit the overlay past
+## the helmet and visor so the haze is outside the face shield, not on it.
+const OVERLAY_PAST_VISOR_M := 0.50
+## Far edge of VisorGlass ahead of CameraSocket. Overlay must sit beyond this.
+const VISOR_FAR_M := 0.25
 ## 16 m play chunks. Motes stay in the 3 by 3 around the player.
 const MOTE_CHUNK_M := 16.0
 ## Candidate stored edges. The worker reads the real edge from cache byte size.
@@ -126,6 +140,7 @@ var _cache_unread_logged := false
 var _first_map_late_logged := false
 var _first_map_unloaded_logged := false
 var _first_map_camera_logged := false
+var _overlay_visor_logged := false
 ## Last air and mote uniforms written. A sky tick writes a uniform only when that value changed.
 var _air_look := {}
 var _mote_look := {}
@@ -2130,10 +2145,21 @@ func _viewer_view_distance(camera: Camera3D) -> float:
 	_viewer = null
 	if camera == null:
 		return 0.0
-	_viewer = camera.get_node_or_null(^"VoxelViewer") as VoxelViewer
+	_viewer = _viewer_from_camera(camera)
 	if _viewer == null:
 		return 0.0
 	return float(_viewer.view_distance)
+
+
+func _viewer_from_camera(camera: Camera3D) -> VoxelViewer:
+	if camera == null:
+		return null
+	var host := camera.get_parent()
+	if host != null:
+		var on_head := host.get_node_or_null(^"VoxelViewer") as VoxelViewer
+		if on_head != null:
+			return on_head
+	return camera.get_node_or_null(^"VoxelViewer") as VoxelViewer
 
 
 func _keep_environment_fog_off(environment: Environment) -> void:
@@ -2212,13 +2238,35 @@ func _build_overlay() -> void:
 		_append_game_log("Dust fog failed: dust_air.gdshader is missing, so airborne dust cannot draw.")
 		return
 	_overlay_material = ShaderMaterial.new()
+	if _overlay_material == null:
+		_append_game_log("Dust fog failed: air overlay material could not be built, so airborne dust cannot draw.")
+		return
 	_overlay_material.shader = _AIR_SHADER
-	_overlay_material.render_priority = 85
+	# VisorGlass, crack panes, and VisorShade stay at VISOR_PANE_RENDER_PRIORITY
+	# and write depth during the transparent pass. Draw this overlay after those
+	# panes so visor pixels that already wrote nearer depth reject the haze.
+	# Depth test stays on in the air shader so opaque HelmetRing and HelmetFloor
+	# still occlude dust. Overlay placement sits past the helmet and visor.
+	_overlay_material.render_priority = OVERLAY_RENDER_PRIORITY
+	if _overlay_material.render_priority <= VISOR_PANE_RENDER_PRIORITY:
+		_append_game_log(
+			"Dust fog failed: air overlay render_priority %d is not above visor pane priority %d, so haze can still paint the glass."
+			% [_overlay_material.render_priority, VISOR_PANE_RENDER_PRIORITY]
+		)
 	_overlay_material.set_shader_parameter(&"dust_amount", 0.0)
 	_overlay_material.set_shader_parameter(&"have_map", 0.0)
 	_overlay_quad = QuadMesh.new()
+	if _overlay_quad == null:
+		_append_game_log("Dust fog failed: air overlay quad could not be built, so airborne dust cannot draw.")
+		_overlay_material = null
+		return
 	_overlay_quad.size = Vector2(1.0, 1.0)
 	_overlay = MeshInstance3D.new()
+	if _overlay == null:
+		_append_game_log("Dust fog failed: air overlay mesh could not be built, so airborne dust cannot draw.")
+		_overlay_material = null
+		_overlay_quad = null
+		return
 	_overlay.name = "DustAirQuad"
 	_overlay.mesh = _overlay_quad
 	_overlay.material_override = _overlay_material
@@ -2256,7 +2304,14 @@ func _place_overlay(camera: Camera3D) -> void:
 			if old_parent != null:
 				old_parent.remove_child(_overlay)
 			camera.add_child(_overlay)
-		var dist := maxf(camera.near * 4.0, 0.2)
+		# Past the helmet and visor. The old 0.2 m seat sat on the visor plane.
+		var dist := maxf(camera.near * 4.0, OVERLAY_PAST_VISOR_M)
+		if dist <= VISOR_FAR_M and not _overlay_visor_logged:
+			_overlay_visor_logged = true
+			_append_game_log(
+				"Dust fog surprise: air overlay sat at %.3f m, not past VisorGlass at about 0.25 m, so dust can meet the face shield."
+				% dist
+			)
 		var half_h := tan(deg_to_rad(camera.fov) * 0.5) * dist
 		var half_w := half_h * maxf(aspect, 0.01)
 		_overlay_quad.size = Vector2(half_w * 2.0 * OVERLAY_COVER, half_h * 2.0 * OVERLAY_COVER)
@@ -2439,6 +2494,14 @@ func _build_particles() -> void:
 	draw.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 	draw.disable_fog = true
 	draw.cull_mode = BaseMaterial3D.CULL_DISABLED
+	# Draw after visor panes so nearer visor depth rejects motes on the glass.
+	# Depth test stays on. Do not drop this back to the default visor priority.
+	draw.render_priority = MOTE_RENDER_PRIORITY
+	if draw.render_priority <= VISOR_PANE_RENDER_PRIORITY:
+		_append_game_log(
+			"Dust fog failed: mote render_priority %d is not above visor pane priority %d, so motes can still paint the glass."
+			% [draw.render_priority, VISOR_PANE_RENDER_PRIORITY]
+		)
 	quad.material = draw
 	particles.draw_pass_1 = quad
 	_mote_draw = draw
@@ -2535,3 +2598,4 @@ func _log_once_build(message: String) -> void:
 func _append_game_log(message: String) -> void:
 	push_warning(message)
 	_GameLog.append_line(message)
+

@@ -255,6 +255,10 @@ def render_checks(arm):
         if obj is not None:
             obj.hide_render = True
             obj.hide_set(True)
+    for obj in bpy.data.objects:
+        if obj.type == "MESH" and obj.name.startswith("Leak"):
+            obj.hide_render = True
+            obj.hide_set(True)
     cam = bpy.data.objects.get("HoldCam")
     if cam is None:
         cam = bpy.data.objects.new("HoldCam", bpy.data.cameras.new("HoldCam"))
@@ -368,6 +372,10 @@ def main():
         if crack is not None:
             crack.hide_render = True
             crack.hide_set(True)
+    for obj in bpy.data.objects:
+        if obj.type == "MESH" and obj.name.startswith("Leak"):
+            obj.hide_render = True
+            obj.hide_set(True)
 
     item = bpy.data.actions.get("hold_item")
     arm.animation_data.action = item

@@ -2,9 +2,11 @@ extends Node
 ## Quiet loop and short cues. No music.
 
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
+const _GameLog := preload("res://scripts/debug/game_log.gd")
 
 const BED_PATH := "res://assets/audio/bed.ogg"
 const CONVERTER_PATH := "res://assets/audio/matter-converter.ogg"
+const GAS_LEAK_PATH := "res://assets/audio/gas-leak.ogg"
 const CONVERTER_BLIP_SEC := 0.1
 const CUE_PATHS := {
 	"jump": "res://assets/audio/jump.ogg",
@@ -24,6 +26,7 @@ var _env: Node
 var _env_has_shelter := false
 var _converter_loop: AudioStreamPlayer
 var _converter_blip: AudioStreamPlayer
+var _gas_leak_loop: AudioStreamPlayer
 var _blip_left := 0.0
 var _open_volume := 0.50
 var _sheltered_volume := 0.12
@@ -59,6 +62,12 @@ func _ready() -> void:
 	_converter_blip.stream = _unlooped(CONVERTER_PATH)
 	_converter_blip.volume_db = _db(Balance.one_shot_volume)
 	add_child(_converter_blip)
+	_gas_leak_loop = AudioStreamPlayer.new()
+	_gas_leak_loop.name = "GasLeakLoop"
+	_gas_leak_loop.bus = &"Master"
+	_gas_leak_loop.stream = _looping_gas_leak()
+	_gas_leak_loop.volume_db = _db(Balance.one_shot_volume)
+	add_child(_gas_leak_loop)
 
 
 func _process(delta: float) -> void:
@@ -119,6 +128,18 @@ func set_converter_loop(active: bool) -> void:
 			_converter_loop.play()
 	elif _converter_loop.playing:
 		_converter_loop.stop()
+
+
+## Loops the suit gas leak while active. Safe to call every frame. Stops only this loop.
+func set_gas_leak_loop(active: bool) -> void:
+	if _gas_leak_loop == null or _gas_leak_loop.stream == null:
+		return
+	if active:
+		_gas_leak_loop.volume_db = _db(Balance.one_shot_volume)
+		if not _gas_leak_loop.playing:
+			_gas_leak_loop.play()
+	elif _gas_leak_loop.playing:
+		_gas_leak_loop.stop()
 
 
 ## Plays the converter clip for a short blip on its own player, so a mining loop keeps going.
@@ -217,6 +238,29 @@ func _wav_frames(wav: AudioStreamWAV) -> int:
 func _looping(path: String) -> AudioStream:
 	var copy := _copied_stream(path)
 	if copy == null:
+		return null
+	_force_loop(copy)
+	return copy
+
+
+## Load and loop the gas leak clip. A missing file warns and writes a named log line.
+func _looping_gas_leak() -> AudioStream:
+	var stream: AudioStream = null
+	# load() errors when the ogg has no import yet. Read the file directly in that case.
+	if ResourceLoader.exists(GAS_LEAK_PATH):
+		stream = load(GAS_LEAK_PATH) as AudioStream
+	elif FileAccess.file_exists(GAS_LEAK_PATH):
+		stream = AudioStreamOggVorbis.load_from_file(GAS_LEAK_PATH)
+	if stream == null:
+		var message := "SoundBoard gas leak loop missing %s" % GAS_LEAK_PATH
+		push_warning(message)
+		_GameLog.append_line(message)
+		return null
+	var copy := stream.duplicate() as AudioStream
+	if copy == null:
+		var message := "SoundBoard gas leak loop could not copy %s" % GAS_LEAK_PATH
+		push_warning(message)
+		_GameLog.append_line(message)
 		return null
 	_force_loop(copy)
 	return copy

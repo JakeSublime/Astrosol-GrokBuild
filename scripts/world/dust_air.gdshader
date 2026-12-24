@@ -38,10 +38,20 @@ shader_type spatial;
 // march does not split on 2 m planes, sample terrain color or voxels, or
 // run a shadow march. Terrain hits use drawn depth. Empty sky and far hits
 // may march up to 1024 m.
+// Depth test stays on so opaque HelmetRing and HelmetFloor can occlude this
+// overlay, and so visor pixels that already wrote nearer depth reject the haze.
+// Depth writes stay off so later transparents still draw. The overlay sits
+// past the helmet and visor and draws after VisorGlass, crack panes, and
+// VisorShade. Those panes write depth in the transparent pass. That
+// transparent depth is not in hint_depth_texture, which is copied after the
+// opaque pass, so the 0.42 m helmet skip still sees world depth through the
+// visor. Hardware depth test then rejects overlay fragments on visor pixels,
+// so the haze cannot paint layer lines on the glass. Godot 4.8 rejects return
+// in fragment(). Keep that return out. Skip with discard and if/else.
 // INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, SCREEN_UV, and CAMERA_POSITION_WORLD
 // stay in fragment(). Helpers must not name those builtins.
 
-render_mode unshaded, shadows_disabled, fog_disabled, cull_disabled, blend_mix, depth_draw_never, depth_test_disabled;
+render_mode unshaded, shadows_disabled, fog_disabled, cull_disabled, blend_mix, depth_draw_never, depth_test_default;
 
 uniform sampler2D depth_texture : hint_depth_texture, filter_nearest, repeat_disable;
 uniform sampler2D air_map : filter_linear, repeat_disable;
@@ -261,6 +271,15 @@ void fragment() {
 		float near_m = max(camera_near, 0.0001);
 		float far_m = max(camera_far, near_m + 0.0001);
 		drawn_m = (near_m * far_m) / (near_m + raw_depth * (far_m - near_m));
+	}
+	// Helmet interior sits inside this near band. Opaque HelmetRing and
+	// HelmetFloor write that depth. Skip dust there so it cannot paint the
+	// helmet interior even when a far helmet face sits behind the overlay quad.
+	// Sky stays far. VisorGlass writes transparent-pass depth that this opaque
+	// depth texture does not hold, so world dust through the visor stays past
+	// this band. Godot 4.8 rejects return in fragment().
+	if (raw_depth > 0.0001 && drawn_m < 0.42) {
+		discard;
 	}
 	vec3 cam = CAMERA_POSITION_WORLD;
 	vec3 ray_dir = vec3(0.0, 1.0, 0.0);

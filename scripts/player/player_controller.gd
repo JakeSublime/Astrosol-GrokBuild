@@ -3,7 +3,10 @@ extends CharacterBody3D
 ## First-person body. Gravity and jump speed come from config/player.cfg.
 ## Fall damage uses the threshold and scale in config/player.cfg.
 ## Feet are the bottom of the capsule; the body origin is the capsule center.
-## A shadows-only torso and legs ride on the body so the sun and gas giant can cast the suit.
+## The suit rig rides on the body. SuitDriver poses the lagged helmet and
+## places the camera at CameraSocket. Live mouse look stays on the camera
+## except during fall_damage, when the view follows the visor and movement locks.
+## When that clip ends, body yaw and _pitch adopt the ending camera look.
 
 const DevFlagsScript := preload("res://scripts/dev/dev_flags.gd")
 const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
@@ -12,15 +15,22 @@ const _GameLog := preload("res://scripts/debug/game_log.gd")
 const MOVE_SPEED: float = 5.0
 const FLY_SPEED: float = 8.0
 const MOUSE_SENSITIVITY: float = 0.0025
-const PITCH_LIMIT_DEG: float = 89.0
+## 85 degrees down and 85 degrees up. Straight down is 0 on the 0-180 scale,
+## so the lowest look is 5 and the highest look is 175.
+const PITCH_LIMIT_DEG: float = 85.0
 const SPAWN_CLEARANCE: float = 2.0
 const SPAWN_RETRY_SEC: float = 0.25
 const SPAWN_ATTEMPT_LIMIT: int = 40
 const HOVER_CLEARANCE: float = 50.0
-const STRIDE_SPEED: float = 0.2
-const STRIDE_RETURN: float = 8.0
 ## VoxelTerrain mesh blocks are 32 m. The gate tests that size and does not generate.
 const MESH_BLOCK_SIZE := 32
+## Extra visual layer for HelmetRing and HelmetFloor. Layer 1 stays on those
+## meshes so sun, giant, and HelmetLight still light them. The interior lamp
+## culls to this layer only, so terrain and visor panes stay unlit by it.
+const HELMET_INTERIOR_LAYER_BIT := 2
+const HELMET_INTERIOR_RANGE := 0.8
+const HELMET_INTERIOR_ENERGY := 0.12
+const HELMET_INTERIOR_COLOR := Color(0.95, 0.14, 0.10)
 
 var alive: bool = true
 ## First successful surface snap. Respawn returns here. Later items may move this.
@@ -55,15 +65,35 @@ var _stats: Node
 @onready var _head: Marker3D = $Head
 @onready var _camera: Camera3D = $Head/Camera3D
 var _lamp: SpotLight3D
-var _leg_left: Node3D
-var _leg_right: Node3D
-var _stride_phase: float = 0.0
+var _lamp_mounted: bool = false
+var _interior_lamp: OmniLight3D
+var _interior_lamp_mounted: bool = false
+var _suit: Node
+var _pitch: float = 0.0
+## True from a hard-land lock until the ending camera look is copied onto yaw and _pitch.
+var _hard_land_look_pending: bool = false
+var _hard_land_ending_logged: bool = false
+var _sunshade_action_warned: bool = false
+var _lamp_mount_wait_logged: bool = false
+var _interior_lamp_fail_logged: bool = false
 
 
 func _ready() -> void:
 	_cache_capsule()
 	_build_helmet_light()
-	_build_body_shadow()
+	_build_helmet_interior_light()
+	_suit = get_node_or_null(^"SuitDriver")
+	if _suit == null:
+		var message := "Player: SuitDriver node is missing, so the suit rig cannot pose or follow the camera."
+		push_warning(message)
+		_GameLog.append_line(message)
+	_try_mount_helmet_light()
+	_try_mount_helmet_interior_light()
+	if not InputMap.has_action(&"toggle_sunshade"):
+		_sunshade_action_warned = true
+		var missing := "Player: Input action toggle_sunshade is missing, so H cannot raise or lower the sunshade."
+		push_warning(missing)
+		_GameLog.append_line(missing)
 	# The load gate starts closed. Capture comes back in set_world_ready.
 	_apply_mouse_capture()
 	if get_node_or_null("/root/GameEvents") != null and not GameEvents.player_died.is_connected(_on_player_died):
@@ -77,33 +107,63 @@ func _ready() -> void:
 	_try_snap_to_surface()
 
 
+func _look_sensitivity() -> float:
+	var controls := get_node_or_null("/root/Controls")
+	if controls != null and "mouse_sensitivity" in controls:
+		return float(controls.mouse_sensitivity)
+	return MOUSE_SENSITIVITY
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	# Same lock as movement: a closed load gate does not rotate the head.
 	if not alive or _input_locked or not _world_ready:
 		return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		# Hard land holds the body facing. The camera follows the visor until
+		# fall_damage finishes. Adopt that ending look before mouse look returns.
+		_sync_hard_land_look()
+		if _hard_land_locked():
+			return
 		var motion := event as InputEventMouseMotion
-		rotate_y(-motion.relative.x * MOUSE_SENSITIVITY)
+		var sensitivity := _look_sensitivity()
+		# Body yaw stays immediate so WASD still follows the mouse. The helmet
+		# mesh lags that yaw; the camera look is applied on the render frame.
+		rotate_y(-motion.relative.x * sensitivity)
 		var limit := deg_to_rad(PITCH_LIMIT_DEG)
-		_head.rotation.x = clampf(_head.rotation.x - motion.relative.y * MOUSE_SENSITIVITY, -limit, limit)
+		_pitch = clampf(_pitch - motion.relative.y * sensitivity, -limit, limit)
+		_pass_live_look()
+		_drive_look(0.0, false)
 		return
 	if event.is_action_pressed(&"flashlight"):
 		_set_flashlight(not _lamp_on)
 		var viewport := get_viewport()
 		if viewport != null:
 			viewport.set_input_as_handled()
+		return
+	if InputMap.has_action(&"toggle_sunshade") and event.is_action_pressed(&"toggle_sunshade"):
+		if _suit != null and _suit.has_method(&"try_toggle_sunshade"):
+			_suit.call(&"try_toggle_sunshade")
+		var shade_view := get_viewport()
+		if shade_view != null:
+			shade_view.set_input_as_handled()
+
+
+## Mouse yaw and pitch arrive between physics frames. Camera follow has to run
+## here so the view stays locked to the mouse. No voxel work.
+func _process(delta: float) -> void:
+	_sync_hard_land_look()
+	_pass_live_look()
+	_drive_look(delta, true)
 
 
 func _physics_process(delta: float) -> void:
 	var spike_from := global_position
 	var spike_yaw := rotation.y
-	var spike_pitch := _head.rotation.x if _head != null else 0.0
+	var spike_pitch := _pitch
 	var spike_t0 := Time.get_ticks_usec()
 	_physics_body(delta)
 	var player_ms := float(Time.get_ticks_usec() - spike_t0) / 1000.0
-	var pitch_deg := NAN
-	if _head != null:
-		pitch_deg = rad_to_deg(angle_difference(spike_pitch, _head.rotation.x))
+	var pitch_deg := rad_to_deg(angle_difference(spike_pitch, _pitch))
 	_FrameSpikeLog.record_player(
 		player_ms,
 		spike_from.distance_to(global_position),
@@ -116,7 +176,8 @@ func _physics_body(delta: float) -> void:
 	if not _spawn_snapped:
 		velocity = Vector3.ZERO
 		_clear_fall_tracking()
-		_update_leg_stride(delta)
+		_drive_suit(delta, false)
+		_sync_hard_land_look()
 		return
 	if not _ground_ready:
 		# Collisions stream in after the viewer asks for chunks. Hold the spawn
@@ -129,7 +190,8 @@ func _physics_body(delta: float) -> void:
 			if not _ground_wait_warned and _ground_wait > 8.0:
 				_ground_wait_warned = true
 				push_warning("Player is still waiting for terrain collision under the spawn point.")
-			_update_leg_stride(delta)
+			_drive_suit(delta, false)
+			_sync_hard_land_look()
 			return
 		_ground_ready = true
 
@@ -139,11 +201,15 @@ func _physics_body(delta: float) -> void:
 		global_position = _spawn_hold
 		velocity = Vector3.ZERO
 		_clear_fall_tracking()
-		_update_leg_stride(delta)
+		_drive_suit(delta, false)
+		_sync_hard_land_look()
 		return
 
 	var flying := DevFlagsScript.fly and alive
-	var can_control := alive and _world_ready and not _input_locked
+	# fall_damage locks WASD, jump, and fly vertical. Gravity and the mesh
+	# gate still run. The tree is not paused.
+	var hard_land := _hard_land_locked()
+	var can_control := alive and _world_ready and not _input_locked and not hard_land
 	var wish := Vector3.ZERO
 	if can_control:
 		var input_dir := Input.get_vector(&"move_left", &"move_right", &"move_forward", &"move_back")
@@ -165,6 +231,8 @@ func _physics_body(delta: float) -> void:
 		if can_control and not flying and Input.is_action_just_pressed(&"jump") and is_on_floor():
 			velocity.y = Balance.jump_speed
 			SoundBoard.play_jump()
+			if _suit != null and _suit.has_method(&"notify_jump"):
+				_suit.call(&"notify_jump")
 
 		if terrain != null and not _horizontal_step_meshed(terrain, wish, speed, delta):
 			wish.x = 0.0
@@ -191,7 +259,8 @@ func _physics_body(delta: float) -> void:
 			_touched_ground = true
 		elif _touched_ground:
 			_was_airborne = true
-		_update_leg_stride(delta)
+		_drive_suit(delta, true)
+		_sync_hard_land_look()
 		return
 
 	# Positive downward speed is how fast the body is falling before the slide.
@@ -199,14 +268,20 @@ func _physics_body(delta: float) -> void:
 	var was_airborne := _was_airborne
 	move_and_slide()
 	if _touched_ground and was_airborne and is_on_floor():
+		var fall_damage := _downward_speed > Balance.fall_speed_threshold and not DevFlagsScript.fly
 		_apply_fall_impact(_downward_speed)
 		SoundBoard.play_land()
+		if _suit != null and _suit.has_method(&"notify_land"):
+			_suit.call(&"notify_land", fall_damage)
+		if fall_damage:
+			_hard_land_look_pending = true
 	if is_on_floor():
 		_touched_ground = true
 		_was_airborne = false
 	elif _touched_ground:
 		_was_airborne = true
-	_update_leg_stride(delta)
+	_drive_suit(delta, false)
+	_sync_hard_land_look()
 
 
 func set_world_ready(ready: bool) -> void:
@@ -237,8 +312,168 @@ func is_input_locked() -> bool:
 	return _input_locked or not _world_ready
 
 
+## SuitDriver holds this while fall_damage is latched or still playing.
+func _hard_land_locked() -> bool:
+	if _suit == null:
+		return false
+	if _suit.has_method(&"is_fall_damage_playing"):
+		return bool(_suit.call(&"is_fall_damage_playing"))
+	if _suit.has_method(&"hard_land_locked"):
+		return bool(_suit.call(&"hard_land_locked"))
+	return false
+
+
+## SuitDriver calls this before camera follow so the look adopt matches this frame.
+func sync_hard_land_look() -> void:
+	_sync_hard_land_look()
+
+
+## While fall_damage plays, remember that the ending look still has to be adopted.
+## When the clip ends, copy that camera yaw and pitch onto the player look.
+func _sync_hard_land_look() -> void:
+	if _hard_land_locked():
+		_hard_land_look_pending = true
+		return
+	if not _hard_land_look_pending:
+		return
+	_hard_land_look_pending = false
+	_adopt_hard_land_ending_look()
+
+
+## Copy the ending camera yaw and pitch onto body yaw and _pitch. Clamp pitch
+## to the current 85 degree limit. Snap helmet lag to that look. Do not restore
+## the pitch from before the fall.
+func _adopt_hard_land_ending_look() -> void:
+	var ending_var: Variant = _hard_land_ending_basis()
+	if not (ending_var is Basis):
+		_log_hard_land_ending_basis(
+			"Player: hard-land ending camera basis is missing, so the look cannot stay where fall_damage ended."
+		)
+		return
+	var ending := ending_var as Basis
+	if ending.z.length_squared() < 0.000001:
+		_log_hard_land_ending_basis(
+			"Player: hard-land ending camera basis is missing, so the look cannot stay where fall_damage ended."
+		)
+		return
+	var look := -ending.z
+	if look.length_squared() < 0.000001:
+		_log_hard_land_ending_basis(
+			"Player: hard-land ending camera look is missing, so the look cannot stay where fall_damage ended."
+		)
+		return
+	look = look.normalized()
+	var limit := deg_to_rad(PITCH_LIMIT_DEG)
+	var pitch := clampf(asin(clampf(look.y, -1.0, 1.0)), -limit, limit)
+	var yaw := global_rotation.y
+	var flat_len_sq := look.x * look.x + look.z * look.z
+	if flat_len_sq >= 0.000001:
+		yaw = atan2(-look.x, -look.z)
+	rotate_y(angle_difference(global_rotation.y, yaw))
+	_pitch = pitch
+	_pass_live_look()
+	if _suit == null:
+		_suit = get_node_or_null(^"SuitDriver")
+	if _suit != null and _suit.has_method(&"snap_helmet_lag"):
+		_suit.call(&"snap_helmet_lag")
+		return
+	_log_hard_land_ending_basis(
+		"Player: SuitDriver cannot snap helmet lag after fall_damage, so the helmet may keep the pre-fall look."
+	)
+
+
+## Ending look is the camera basis left by the visor follow. CameraSocket is the fallback.
+## Returns null when neither basis can be read.
+func _hard_land_ending_basis() -> Variant:
+	if _camera == null or not is_instance_valid(_camera):
+		_camera = get_node_or_null(^"Head/Camera3D") as Camera3D
+	if _camera != null and is_instance_valid(_camera):
+		var camera_basis := _camera.global_transform.basis
+		if camera_basis.z.length_squared() >= 0.000001:
+			return camera_basis.orthonormalized()
+		_log_hard_land_ending_basis(
+			"Player: hard-land ending camera basis is degenerate, so the look adopt tries CameraSocket."
+		)
+	else:
+		_log_hard_land_ending_basis(
+			"Player: hard-land ending camera basis is missing, so the look adopt tries CameraSocket."
+		)
+	if _suit == null:
+		_suit = get_node_or_null(^"SuitDriver")
+	if _suit != null and _suit.has_method(&"camera_socket"):
+		var socket := _suit.call(&"camera_socket") as Node3D
+		if socket != null and is_instance_valid(socket):
+			var socket_basis := socket.global_transform.basis
+			if socket_basis.z.length_squared() >= 0.000001:
+				return socket_basis.orthonormalized()
+	return null
+
+
+func _log_hard_land_ending_basis(message: String) -> void:
+	if _hard_land_ending_logged:
+		return
+	_hard_land_ending_logged = true
+	push_warning(message)
+	_GameLog.append_line(message)
+
+
 func get_camera() -> Camera3D:
 	return _camera
+
+
+func tool_socket() -> Node3D:
+	if _suit != null and _suit.has_method(&"tool_socket"):
+		return _suit.call(&"tool_socket") as Node3D
+	return null
+
+
+func hand_socket() -> Node3D:
+	if _suit != null and _suit.has_method(&"hand_socket"):
+		return _suit.call(&"hand_socket") as Node3D
+	return null
+
+
+func set_hold_item(holding_item: bool) -> void:
+	if _suit != null and _suit.has_method(&"set_hold_item"):
+		_suit.call(&"set_hold_item", holding_item)
+
+
+func is_sunshade_down() -> bool:
+	if _suit != null and _suit.has_method(&"is_sunshade_down"):
+		return bool(_suit.call(&"is_sunshade_down"))
+	return false
+
+
+## 0 while the shade is parked up, 1 while it is fully down. Slides follow clip progress.
+func sunshade_amount() -> float:
+	if _suit != null and _suit.has_method(&"sunshade_amount"):
+		return clampf(float(_suit.call(&"sunshade_amount")), 0.0, 1.0)
+	return 1.0 if is_sunshade_down() else 0.0
+
+
+func _pass_live_look() -> void:
+	if _suit == null:
+		return
+	if _suit.has_method(&"set_look"):
+		_suit.call(&"set_look", global_rotation.y, _pitch)
+		return
+	if _suit.has_method(&"set_pitch"):
+		_suit.call(&"set_pitch", _pitch)
+
+
+func _drive_look(delta: float, advance_lag: bool) -> void:
+	if _suit != null and _suit.has_method(&"drive_look"):
+		_suit.call(&"drive_look", delta, advance_lag)
+
+
+func _drive_suit(delta: float, flying: bool) -> void:
+	_pass_live_look()
+	if _suit != null and _suit.has_method(&"drive_physics"):
+		_suit.call(&"drive_physics", delta, flying)
+	if not _lamp_mounted:
+		_try_mount_helmet_light()
+	if not _interior_lamp_mounted:
+		_try_mount_helmet_interior_light()
 
 
 func _build_helmet_light() -> void:
@@ -257,8 +492,95 @@ func _build_helmet_light() -> void:
 	_lamp.spot_range = maxf(Balance.helmet_cutoff, 1.0)
 	_lamp.spot_angle = Balance.helmet_spot_angle
 	_lamp.spot_attenuation = 1.5
-	_camera.add_child(_lamp)
+	# Hold the lamp on the player until SuitDriver mounts it on the helmet.
+	# Do not parent it to the camera: the live look and the lagged helmet diverge.
+	add_child(_lamp)
 	_lamp_on = false
+	_lamp_mounted = false
+
+
+func helmet_light() -> SpotLight3D:
+	return _lamp
+
+
+func helmet_interior_light() -> OmniLight3D:
+	return _interior_lamp
+
+
+## SuitDriver owns the helmet pose. Retry on the physics tick until the rig can take the lamp.
+func _try_mount_helmet_light() -> void:
+	if _lamp_mounted or _lamp == null:
+		return
+	if _suit == null:
+		_suit = get_node_or_null(^"SuitDriver")
+	if _suit == null or not _suit.has_method(&"mount_helmet_light"):
+		if not _lamp_mount_wait_logged:
+			_lamp_mount_wait_logged = true
+			var missing := "Player: SuitDriver cannot mount HelmetLight, so the lamp stays off the camera until the suit rig is ready."
+			push_warning(missing)
+			_GameLog.append_line(missing)
+		return
+	_lamp_mounted = bool(_suit.call(&"mount_helmet_light", _lamp))
+
+
+## Always-on fill at the eye. Stays independent of the F lamp and of suit energy.
+func _build_helmet_interior_light() -> void:
+	_interior_lamp = OmniLight3D.new()
+	if _interior_lamp == null:
+		_log_interior_lamp_fail("Player: HelmetInteriorLight cannot be built, so the faint red interior lamp is missing.")
+		return
+	_interior_lamp.name = "HelmetInteriorLight"
+	_interior_lamp.visible = true
+	_interior_lamp.shadow_enabled = false
+	_interior_lamp.light_color = HELMET_INTERIOR_COLOR
+	_interior_lamp.light_energy = HELMET_INTERIOR_ENERGY
+	_interior_lamp.light_specular = 0.0
+	_interior_lamp.light_volumetric_fog_energy = 0.0
+	_interior_lamp.omni_range = HELMET_INTERIOR_RANGE
+	_interior_lamp.omni_attenuation = 1.0
+	# Layer 2 only. Terrain, visor panes, and the world stay on layer 1.
+	_interior_lamp.light_cull_mask = HELMET_INTERIOR_LAYER_BIT
+	add_child(_interior_lamp)
+	_interior_lamp_mounted = false
+
+
+## Parent to the camera so the fill stays at the eye. Camera follow already
+## copies CameraSocket position; look stays the live mouse. No extra frame work.
+func _try_mount_helmet_interior_light() -> void:
+	if _interior_lamp_mounted:
+		return
+	if _interior_lamp == null or not is_instance_valid(_interior_lamp):
+		_log_interior_lamp_fail("Player: HelmetInteriorLight cannot be built, so the faint red interior lamp is missing.")
+		return
+	if _camera == null:
+		_camera = get_node_or_null(^"Head/Camera3D") as Camera3D
+	if _camera == null:
+		_log_interior_lamp_fail("Player: Head/Camera3D is missing, so HelmetInteriorLight cannot sit at the helmet eye.")
+		return
+	if _interior_lamp.get_parent() != _camera:
+		if _interior_lamp.get_parent() != null:
+			_interior_lamp.reparent(_camera, false)
+		else:
+			_camera.add_child(_interior_lamp)
+	if _interior_lamp.get_parent() != _camera:
+		_log_interior_lamp_fail("Player: HelmetInteriorLight cannot mount on Head/Camera3D, so the interior lamp is not at the helmet eye.")
+		return
+	_interior_lamp.transform = Transform3D.IDENTITY
+	_interior_lamp.visible = true
+	_interior_lamp.light_cull_mask = HELMET_INTERIOR_LAYER_BIT
+	_interior_lamp_mounted = true
+	if _suit == null:
+		_suit = get_node_or_null(^"SuitDriver")
+	if _suit != null and _suit.has_method(&"mount_helmet_interior_light"):
+		_suit.call(&"mount_helmet_interior_light", _interior_lamp)
+
+
+func _log_interior_lamp_fail(message: String) -> void:
+	if _interior_lamp_fail_logged:
+		return
+	_interior_lamp_fail_logged = true
+	push_warning(message)
+	_GameLog.append_line(message)
 
 
 func _set_flashlight(enabled: bool) -> void:
@@ -294,77 +616,6 @@ func _cache_capsule() -> void:
 	_capsule = null
 	if _shape != null:
 		_capsule = _shape.shape as CapsuleShape3D
-
-
-func _build_body_shadow() -> void:
-	_cache_capsule()
-	var capsule := _capsule
-	if capsule == null:
-		return
-	var height := capsule.height
-	var radius := capsule.radius
-	var feet_y := _shape.position.y - height * 0.5
-	var hip_y := feet_y + height * 0.48
-	var shoulder_y := feet_y + height * 0.78
-	var torso_h := maxf(shoulder_y - hip_y, 0.1)
-	var root := Node3D.new()
-	root.name = "BodyShadow"
-	add_child(root)
-	var torso := _shadow_box(Vector3(radius * 1.55, torso_h, radius * 1.05))
-	torso.name = "Torso"
-	torso.position = Vector3(0.0, hip_y + torso_h * 0.5, 0.0)
-	root.add_child(torso)
-	var leg_len := maxf(hip_y - feet_y, 0.1)
-	var leg_size := Vector3(radius * 0.46, leg_len, radius * 0.5)
-	var spread := radius * 0.38
-	_leg_left = _shadow_leg(leg_size)
-	_leg_left.name = "LegLeft"
-	_leg_left.position = Vector3(-spread, hip_y, 0.0)
-	root.add_child(_leg_left)
-	_leg_right = _shadow_leg(leg_size)
-	_leg_right.name = "LegRight"
-	_leg_right.position = Vector3(spread, hip_y, 0.0)
-	root.add_child(_leg_right)
-
-
-func _shadow_box(size: Vector3) -> MeshInstance3D:
-	var mesh_instance := MeshInstance3D.new()
-	var box := BoxMesh.new()
-	box.size = size
-	mesh_instance.mesh = box
-	mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
-	mesh_instance.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-	return mesh_instance
-
-
-func _shadow_leg(size: Vector3) -> Node3D:
-	var pivot := Node3D.new()
-	var mesh_instance := _shadow_box(size)
-	mesh_instance.name = "Mesh"
-	# Hip pivot hangs the leg by half its length.
-	mesh_instance.position.y = -size.y * 0.5
-	pivot.add_child(mesh_instance)
-	return pivot
-
-
-func _update_leg_stride(delta: float) -> void:
-	if _leg_left == null or _leg_right == null:
-		return
-	var horizontal := Vector2(velocity.x, velocity.z).length()
-	if is_on_floor() and horizontal > STRIDE_SPEED:
-		# step_rate is footsteps per second. Both feet plant once per cycle, so the swing is half that.
-		_stride_phase += delta * Balance.step_rate * PI
-		var swing := sin(_stride_phase) * deg_to_rad(Balance.stride_deg)
-		_leg_left.rotation.x = swing
-		_leg_right.rotation.x = -swing
-		return
-	# Standing holds neutral. In the air the legs settle back instead of freezing mid-step.
-	_stride_phase = 0.0
-	if is_zero_approx(_leg_left.rotation.x) and is_zero_approx(_leg_right.rotation.x):
-		return
-	var blend := clampf(delta * STRIDE_RETURN, 0.0, 1.0)
-	_leg_left.rotation.x = lerpf(_leg_left.rotation.x, 0.0, blend)
-	_leg_right.rotation.x = lerpf(_leg_right.rotation.x, 0.0, blend)
 
 
 func _clear_fall_tracking() -> void:
@@ -470,6 +721,7 @@ func respawn_at_world_spawn() -> void:
 		_spawn_hold = world_spawn
 	velocity = Vector3.ZERO
 	_clear_fall_tracking()
+	_hard_land_look_pending = false
 	set_input_locked(false)
 
 

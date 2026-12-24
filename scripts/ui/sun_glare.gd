@@ -1,6 +1,8 @@
 extends CanvasLayer
 ## Screen glare when the camera looks at the drawn sun.
 ## The sky update calls apply_sun_glare. This node does not walk the world.
+## The sunshade fade amount scales the glare cut. Parked up keeps the current glare.
+## Fully down multiplies strength by 0.2. During the slide the cut follows that amount.
 ## Godot 4.8 canvas_item shaders cannot sample hint_depth_texture, so a window
 ## draws the same aura on a spatial overlay that reads the frame depth at 30
 ## points around the rim of the drawn sun disc.
@@ -17,6 +19,8 @@ const _SUN_DRAW_DISTANCE := 2500.0
 const _SUN_DISC_RADIUS := _SUN_DRAW_DISTANCE * (16.0 / 480.0) * 1.05
 ## Hide when drawn geometry is nearer than the sun card by more than this.
 const _DEPTH_MARGIN_M := 8.0
+## Full glare cut while the sunshade is fully down. Shade up keeps the current glare.
+const _SUNSHADE_GLARE_FACTOR := 0.2
 
 const _GLARE_SHADER_CODE := """shader_type canvas_item;
 render_mode blend_mix;
@@ -124,6 +128,8 @@ var _build_warned := false
 var _apply_warned := false
 ## One warning when the window depth overlay cannot be built.
 var _depth_warned := false
+## Cached player from group player. Looked up again only when the cache is gone.
+var _player: Node
 
 
 func _ready() -> void:
@@ -183,6 +189,9 @@ func apply_sun_glare(camera: Camera3D, sun_dir: Vector3, lamp_fraction: float, s
 	var look_weight := pow(clampf(facing, 0.0, 1.0), 1.55)
 	look_weight = lerpf(look_weight, 1.0, pow(clampf(facing, 0.0, 1.0), 10.0))
 	var strength := lamp * look_weight * (1.0 - cover)
+	var shade_amount := _sunshade_amount()
+	if shade_amount > 0.0:
+		strength *= lerpf(1.0, _SUNSHADE_GLARE_FACTOR, shade_amount)
 	if strength <= 0.01:
 		_hide_overlay()
 		return
@@ -265,6 +274,31 @@ func _world_to_screen_uv(camera: Camera3D, world_point: Vector3, view_size: Vect
 		return Vector2(-1.0, -1.0)
 	var screen := camera.unproject_position(world_point)
 	return Vector2(screen.x / view_size.x, screen.y / view_size.y)
+
+
+## 0 while the sunshade is parked up, 1 while it is fully down.
+## Missing player keeps the current glare. Prefer the faded amount; fall back
+## to the down bool only when the amount method is missing.
+func _sunshade_amount() -> float:
+	var player := _player_node()
+	if player == null:
+		return 0.0
+	if player.has_method(&"sunshade_amount"):
+		return clampf(float(player.call(&"sunshade_amount")), 0.0, 1.0)
+	if player.has_method(&"is_sunshade_down") and bool(player.call(&"is_sunshade_down")):
+		return 1.0
+	return 0.0
+
+
+func _player_node() -> Node:
+	if is_instance_valid(_player) and _player.is_in_group(&"player"):
+		return _player
+	_player = null
+	var tree := get_tree()
+	if tree == null:
+		return null
+	_player = tree.get_first_node_in_group(&"player")
+	return _player
 
 
 func _can_sample_scene_depth() -> bool:

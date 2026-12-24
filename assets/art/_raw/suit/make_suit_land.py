@@ -224,6 +224,10 @@ def render_checks(arm):
         obj = bpy.data.objects.get(name)
         if obj is not None:
             obj.hide_render = True
+    for obj in bpy.data.objects:
+        if obj.type == "MESH" and obj.name.startswith("Leak"):
+            obj.hide_render = True
+            obj.hide_set(True)
     os.makedirs(CHECK, exist_ok=True)
     shots = (
         (1, "land_01.png", (1.8, -2.2, 0.35)),

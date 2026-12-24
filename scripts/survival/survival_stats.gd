@@ -11,8 +11,6 @@ const _FrameSpikeLog := preload("res://scripts/debug/frame_spike_log.gd")
 
 const TICK_SEC := 1.0
 const MAX_CATCHUP := 5.0
-const OXYGEN_SUIT_DRAIN := 0.25
-const SUIT_LEAK_BELOW := 50.0
 const RAD_HIGH_AT := 40.0
 const NEED_CRITICAL_BELOW := 15.0
 ## These hurts damage health only. Any other cause also removes
@@ -31,7 +29,7 @@ var hunger: float = 80.0
 var thirst: float = 70.0
 var oxygen: float = START_OXYGEN
 var radiation: float = 0.0
-var suit_integrity: float = 65.0
+var suit_integrity: float = 50.0
 var suit_energy: float = 100.0
 var core_c: float = 37.0
 
@@ -101,6 +99,8 @@ func apply_item_use(kind: String, item_id: int = -1) -> void:
 			hunger = clampf(hunger + amount, 0.0, 100.0)
 		"health":
 			health = clampf(health + amount, 0.0, 100.0)
+		"suit_integrity":
+			suit_integrity = clampf(suit_integrity + amount, 0.0, 100.0)
 		_:
 			return
 	_emit_snapshot()
@@ -215,9 +215,10 @@ func _tick() -> void:
 	if not _stat_paused("thirst"):
 		thirst -= Balance.thirst_drain * TICK_SEC
 	if not _stat_paused("oxygen"):
-		oxygen -= Balance.oxygen_drain * TICK_SEC
-		if suit_integrity < SUIT_LEAK_BELOW:
-			oxygen -= OXYGEN_SUIT_DRAIN * TICK_SEC
+		var oxygen_rate := Balance.oxygen_drain
+		if suit_integrity < 20.0:
+			oxygen_rate *= 2.0
+		oxygen -= oxygen_rate * TICK_SEC
 	var lamp_on := _flashlight_on()
 	if lamp_on and not _stat_paused("suit_energy"):
 		suit_energy -= Balance.helmet_energy_drain * TICK_SEC

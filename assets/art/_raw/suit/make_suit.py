@@ -600,7 +600,11 @@ def join_named(name, objects, mat, meters, angle_deg):
 
 def place_helmet():
     """Drop the finished helmet on the collar. Eye height matches the player head."""
-    helmet = r"C:\Users\Jacob\Desktop\GitHub Projects\Astrosol (GrokBuild)\assets\art\equipment\helmet\helmet_interior.glb"
+    helmet = os.path.join(
+        PROJECT, "temp", "_asset-dump", "helmet", "raw", "helmet_interior.glb"
+    )
+    if not os.path.isfile(helmet):
+        raise RuntimeError("suit build missing helmet %s" % helmet)
     before = {obj.name for obj in bpy.data.objects}
     bpy.ops.import_scene.gltf(filepath=helmet)
     imported = [obj for obj in bpy.data.objects if obj.name not in before]

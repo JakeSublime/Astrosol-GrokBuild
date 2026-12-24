@@ -12,14 +12,20 @@ Day brightness: raise the brightness of the sun during the day, and raise the br
 Sun arc: set the sun lower in its arc over the sky, so craters always keep dark, shaded spots. The gas giant's angle may need the same pass so an eclipse can still happen.
 Ice in shade: the lower sun is what makes those shaded spots, so ice can sit in the dark areas of craters.
 
-### Health kits
-Implement health kits.
+### Visor camera
+The camera looks out through the helmet visor.
+
+### Mining beam
+Fix the mining beam. The matter converter mines and places. The beam runs from the muzzle to the crosshair, and the aimed block face keeps its thin outline. The suit now holds the converter in the right hand. Game scripts still parent the converter to the camera.
 
 ### Content files
 In `content`, each piece is a folder that holds `piece.cfg`, such as `voxels/crystal/piece.cfg`. Take those piece files out of the folders. Each content folder, such as voxels, holds the files themselves. Each file is named for the piece it was, such as `crystal`.
 
 ### Light bleed
 Fix the light that bleeds a tiny bit onto the bottom edges of some blocks. It shows while the sun is below the horizon, on blocks that sit below the horizon.
+
+### Helmet light shadows
+Set shadows for the helmet light. The light is offset from the camera now.
 
 ## Render distance
 
@@ -68,14 +74,6 @@ A sprint key. Shift is the key reserved for it.
 ### Jump height
 Adjust the jump so it rises to about two blocks and then stops. Clearing the second block lets you land on it and jump again at once. The hop currently goes to about two and a quarter blocks, so you wait through the rest of the rise and the fall before you can land and jump again.
 
-## Suit view
-
-### Visor camera
-The camera looks out through the helmet visor.
-
-### Mining beam
-Fix the mining beam. The matter converter mines and places. The beam runs from the muzzle to the crosshair, and the aimed block face keeps its thin outline. The suit now holds the converter in the right hand. Game scripts still parent the converter to the camera.
-
 ## Suit
 
 ### Temperature control
@@ -100,3 +98,8 @@ The F1 menu gets an All row. Pause all freezes every stat at once. Refill all fi
 
 ### Ground snap
 If spawn leaves the player high above the ground, place them on the ground before controls unlock, so they do not fall.
+
+## Sound
+
+### Audio crackle
+Get to the bottom of the crackle in the audio. It shows up sometimes when the CPU is loaded hard, and especially when the ambience track resets and loops.

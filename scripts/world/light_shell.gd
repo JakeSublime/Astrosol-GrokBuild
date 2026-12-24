@@ -356,12 +356,18 @@ func _box_half_extents(terrain: VoxelTerrain, camera: Camera3D) -> Vector2:
 
 
 func _viewer_of(camera: Camera3D) -> VoxelViewer:
-	if _viewer != null and is_instance_valid(_viewer) and _viewer.get_parent() == camera:
-		return _viewer
+	if _viewer != null and is_instance_valid(_viewer):
+		var parent := _viewer.get_parent()
+		if parent == camera or (camera != null and parent == camera.get_parent()):
+			return _viewer
 	_viewer = null
 	if camera == null:
 		return null
-	_viewer = camera.get_node_or_null(^"VoxelViewer") as VoxelViewer
+	var host := camera.get_parent()
+	if host != null:
+		_viewer = host.get_node_or_null(^"VoxelViewer") as VoxelViewer
+	if _viewer == null:
+		_viewer = camera.get_node_or_null(^"VoxelViewer") as VoxelViewer
 	return _viewer
 
 

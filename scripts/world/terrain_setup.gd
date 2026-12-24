@@ -1,5 +1,5 @@
 extends Node
-## Configures the parent VoxelTerrain and parents a VoxelViewer to the player camera.
+## Configures the parent VoxelTerrain and parents a VoxelViewer to the player Head.
 ## Must be a child of VoxelTerrain and earlier in the tree than the player, so the
 ## generator exists before the player tries to spawn.
 
@@ -163,13 +163,19 @@ func _ready() -> void:
 	if camera == null:
 		push_error("TerrainSetup could not find the player camera. Chunks will not load.")
 		return
+	# Head stays on the old eye point. CameraSocket sits a little toward -Z, and
+	# VoxelTerrain floordiv would then drop the viewer into the previous mesh cell.
+	var viewer_host := camera.get_parent() as Node3D
+	if viewer_host == null:
+		push_error("TerrainSetup could not find the player Head. Chunks will not load.")
+		return
 	var viewer := VoxelViewer.new()
 	viewer.name = &"VoxelViewer"
 	viewer.view_distance = _surface_view
 	viewer.view_distance_vertical_ratio = _viewer_vertical_m(0.0) / float(maxi(_surface_view, 1))
 	viewer.requires_visuals = true
 	viewer.requires_collisions = true
-	camera.add_child(viewer)
+	viewer_host.add_child(viewer)
 	_viewer = viewer
 	_publish_view_sphere(_shelter_amount())
 

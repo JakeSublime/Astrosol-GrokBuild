@@ -30,6 +30,7 @@ const ID_EMERGENCY_RATION := 26
 const ID_SURVIVAL_SUIT := 27
 const ID_SURVIVAL_MATTER_CONVERTER := 28
 const ID_MED_KIT := 29
+const ID_SUIT_REPAIR_KIT := 30
 
 const EQUIP_SUIT := "suit"
 const EQUIP_TOOL := "tool"
@@ -77,6 +78,8 @@ func _build_defs() -> void:
 			def["equip"] = str(piece["equip"])
 		if piece.has("converter_multiplier"):
 			def["converter_multiplier"] = float(piece["converter_multiplier"])
+		if piece.has("model"):
+			def["model"] = str(piece["model"])
 		_defs[int(id)] = def
 	_built = true
 
@@ -150,6 +153,13 @@ func picture_path(id: int) -> String:
 	if def.is_empty():
 		return ""
 	return str(def.get("picture", ""))
+
+
+func model_path(id: int) -> String:
+	var def := get_def(id)
+	if def.is_empty():
+		return ""
+	return str(def.get("model", ""))
 
 
 func is_voxel(id: int) -> bool:

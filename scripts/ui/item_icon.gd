@@ -3,8 +3,8 @@ extends RefCounted
 ## A single-output recipe picture stays 32, a nearest half-size copy of the slot picture.
 ## The ice recipe pair texture stays 64 for the queue: the two tank bottles, cropped and placed closer together.
 ## The craft row draws that pair in a 32 box, the same size as the other recipe pictures.
-## Carried item pictures load from assets/art/items. The converter picture stays in equipment.
-## Procedural drawings remain the fallback, and the suit picture stays the drawn one.
+## Carried item pictures load from assets/art/items. The converter and suit pictures stay in equipment.
+## Procedural drawings remain the fallback if a picture png fails to load.
 
 const SIZE := 64
 const RECIPE_SIZE := 32
@@ -31,7 +31,6 @@ static func texture_for(id: int) -> Texture2D:
 		image = _converter_png()
 	if image == null:
 		image = _carried_item_png(id)
-	# The suit picture stays the drawn one.
 	if image == null and _is_world_block(id):
 		var src := _world_face_image(id)
 		# The painted face is used whole. Do not sample a generated fleck map over a png.
@@ -257,8 +256,6 @@ static func _carried_item_png(id: int) -> Image:
 
 static func _item_icon_path(id: int) -> String:
 	if MaterialDB.has_method(&"is_voxel") and MaterialDB.is_voxel(id):
-		return ""
-	if id == MaterialDB.ID_SURVIVAL_SUIT:
 		return ""
 	if MaterialDB.has_method(&"picture_path"):
 		return str(MaterialDB.picture_path(id))

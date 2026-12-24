@@ -148,6 +148,9 @@ There is no minimap. From the wrist, set a waypoint and Grox remembers it. Choos
 ### Material energy
 Mined blocks become type-specific energy in the backpack. That energy converts back only into the same material or its refined forms. It has no physical bulk, which is why the pack can hold so much.
 
+### Backpack mass
+The backpack uses mass. There is no limit on how many of one block or item you can hold, and no need for separate stacks of the same block. The pack is full when the mass in use reaches its limit. The most entries the backpack can hold is still open. A limit on recharge-type items may come later. That is not decided. A different suit, or a suit upgrade, can raise the mass limit.
+
 ### Volatile uses
 Ice and other volatiles expand from oxygen and water into coolant, chemical feedstock, and propellant.
 

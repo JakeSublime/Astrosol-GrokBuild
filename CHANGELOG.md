@@ -1,4 +1,124 @@
-﻿# Astrosol changelog
+# Astrosol changelog
+
+## The sunshade is a stronger gold and cuts more light
+
+`VisorShade` keeps its scratches and shifts from a pale gold to a richer, darker gold. The pane alpha rises from 0.42 to 0.58, above the visor glass alpha of 0.18, so the lowered shade tints the view and lets less light through than the regular visor. The world stays readable through the shade. Code still does not paint a new tint. The finished suit is `assets/art/equipment/suit/suit_with_helmet_rig.glb`, with the eleven suit clips kept. No new per-frame work. The frame stays near 75 FPS.
+
+## A confirmed plan no longer starts with a context summary
+
+The executor no longer writes a short context summary before a confirmed plan starts building. The pre-build context rule file is gone. Older changelog sections stay as they were written. No new per-frame work. The frame stays near 75 FPS.
+
+## Look down and up open to 5 degrees off absolute
+
+Look down stops 5 degrees above straight down. Look up stops 5 degrees below straight up. On the 0-180 scale, straight down is 0 and straight up is 180, so the lowest look is 5 and the highest is 175. Mouse pitch and the hard-land ending pitch clamp to 85 degrees from horizontal. Neck nod stays. The camera still draws the helmet and both arms, not the chest or legs. No new per-frame work. The frame stays near 75 FPS.
+
+## H waits until the visor clip finishes
+
+H still toggles the sunshade. A second H does nothing until the current `visor_down` or `visor_up` clip time finishes. Key repeat does not start another slide. After the clip finishes, the next H starts the opposite slide from the start. The lock lasts for that full clip time. The visor one-shot idle flag does not release it. Shade fade stays on the player. No voxel sampling on the frame. The frame stays near 75 FPS.
+
+## Helmet lag stays within 12 degrees of the look
+
+The helmet mesh still follows the live look with a short soft lag of about a tenth of a second, then catches up when the mouse stops. After each lag step, helmet yaw and pitch stay within 12 degrees of that live look. A fast flick cannot swing the helmet far enough to show its back. Camera look stays locked to the mouse. Neck nod stays. Helmet lag stays on the player. No voxel sampling on the frame. The frame stays near 75 FPS.
+
+## The matter converter aims from the hold pose
+
+While the matter converter is held, aim starts from the `hold_tool` pose already on the skeleton that physics tick. `Shoulder.R` turns in yaw and pitch for the coarse aim, then `UpperArm.R` turns in yaw and pitch for the remainder, so the live muzzle points at the same crosshair point the beam already uses. The converter muzzle is local +X. `ToolSocket.R` holds the converter at identity. The hold-pose roll stays, so the glove and converter do not spin. Shoulder and upper-arm pose position and scale stay on the hold pose. The shoulder turn is clamped at 40 degrees. The upper-arm turn is clamped at 50 degrees. The aim reuses the physics-tick hit. There is no second aim ray. Aim pauses during `visor_down` and `visor_up`, and while the visor slide clip runs, so the shade-pull arm still plays. The hold-item pose stays. After the arm turns, the beam redraws from the live muzzle. The beam still starts at the live muzzle and ends on the crosshair. Arm aim stays on the player physics tick. No voxel sampling on the frame. The frame stays near 75 FPS.
+
+## Dust stays off the visor
+
+The air overlay still sits 0.50 m ahead of the camera, past the helmet and visor. `VisorGlass`, the light and heavy crack panes, and `VisorShade` stay see-through and write depth. The overlay now draws after those panes, and overlay depth test stays on, so visor pixels that already wrote nearer depth reject the haze. The haze no longer paints layer lines on the glass. Motes also draw after those panes. Opaque `HelmetRing` and `HelmetFloor` still occlude dust. The near-helmet dust skip stays 0.42 m. Dust density and mote counts stay. Godot 4.8 still rejects `return` in `fragment()`. The air shader keeps that `return` out. Visor depth and draw-order setup stays at load. Overlay placement still follows the camera on the sky update. No voxel sampling on the frame. The frame stays near 75 FPS.
+
+## The helmet neck hole is a black light block
+
+`HelmetFloor` is now a thick black disk across the neck hole, opaque on both sides. On the suit the collar rises through that hole, so the suit floor also carries a black cap over the collar. The cap stops short of the visor, so a forward look stays clear. Looking down from inside, the neck reads black and the suit collar stays hidden. Rays up through the neck hit that black layer. The finished suit is `assets/art/equipment/suit/suit_with_helmet_rig.glb`, with the eleven suit clips kept. No new per-frame work. The frame stays near 75 FPS.
+
+## A hard land keeps the look where the clip ended
+
+A damaging landing still plays `fall_damage`. During that clip the camera follows the visor, movement stays locked, and mouse look stays ignored. When the clip finishes, the ending camera yaw and pitch copy onto the player look, pitch stays inside the 75 degree limit, and the helmet lag snaps to that look. The view does not restore the pitch from before the fall. Look continues from the clip's last facing. Hard-land camera and the look adopt stay on the player. No voxel sampling on the frame. The frame stays near 75 FPS.
+
+## Every sunshade toggle slides, and the glare cut fades with the clip
+
+H still toggles the sunshade. Each toggle fires `visor_down` or `visor_up` and plays that clip from the start, so the shade and the pull arm run every time. The slide, the Visor bone, and the look-at-sun glare cut follow that clip time. The fade does not end just because the visor one-shot reports idle. The Visor bone snaps only after the clip time finishes. `VisorShade` stays unrendered while parked, and stays rendered from the start of `visor_down` through the end of `visor_up`. The glass keeps its golden tint from the art. Code does not paint that tint. Shade fade stays on the player. No voxel sampling on the frame. The frame stays near 75 FPS.
+
+## Looking down shows the helmet and both arms
+
+The camera draws the helmet and both arms. `SuitHard`, `SuitSoft`, `SuitMetal`, and `SuitRubber` stay as shadows only, so the full suit still casts the sun and gas-giant shadows. Camera-visible copies keep only triangles weighted to the shoulders, upper arms, forearms, and hands, with the same materials and skin. Helmet, visor, cracks, leak meshes, and held props stay on the camera. Neck nod stays. Pitch stays 75 degrees. The arm split runs once at suit load. No voxel sampling on the frame. The frame stays near 75 FPS.
+
+## Dust stays behind the face shield
+
+The air overlay sits 0.50 m ahead of the camera, past the helmet and visor, so the haze is outside the face shield. `VisorGlass`, the light and heavy crack panes, and `VisorShade` stay see-through and write depth, so dust and motes stay behind the glass. The world still shows through. The gold shade tint stays from the art. The overlay still draws before those panes. Opaque `HelmetRing` and `HelmetFloor` still occlude dust. The near-helmet dust skip stays 0.42 m. Dust density and mote counts stay. Godot 4.8 still rejects `return` in `fragment()`. The air shader keeps that `return` out. Visor depth setup stays at load. Overlay placement still follows the camera on the sky update. No voxel sampling on the frame. The frame stays near 75 FPS.
+
+## The matter converter aims at the crosshair
+
+While the matter converter is held, `Shoulder.R` and `UpperArm.R` turn so `ToolSocket.R` points at the same crosshair point the beam already uses. The aim reuses the physics-tick hit. There is no second aim ray. The shoulder turn is clamped so the arm stays readable. Aim pauses during `visor_down` and `visor_up`, so the shade-pull arm still plays. The hold-item pose stays. The beam still starts at the live muzzle and ends on the crosshair. Arm aim stays on the player physics tick. No voxel sampling on the frame. The frame stays near 75 FPS.
+
+## The sunshade renders with the slide, and the glare cut fades
+
+H still toggles the sunshade. `VisorShade` stays unrendered while it is parked up and out of view. The moment `visor_down` starts, the shade begins rendering and stays rendered while it is down. The moment `visor_up` starts, it keeps rendering through that slide, and rendering stops only when `visor_up` finishes. The glass keeps its golden tint from the art. Code does not paint that tint. The look-at-sun glare cut fades in and out with the slide instead of switching on the keypress. Shade fade stays on the player. No voxel sampling on the frame. The frame stays near 75 FPS.
+
+## Fly loops float, and a hard land drops the look
+
+Fly loops `float`. A jump plays `jump`, then `float` while airborne. A normal landing plays `land`. A damaging landing plays `fall_damage`. During `fall_damage` the camera follows the visor so the look drops toward the floor, and the player cannot move until that clip finishes. Hard-land camera and fly pose stay on the player. No voxel sampling on the frame. The frame stays near 75 FPS.
+
+## Dust stays outside the visor
+
+The air overlay depth-tests against opaque helmet geometry and draws before the see-through visor panes, so dust stays in the world and does not paint through the visor or helmet interior. Dust density and mote counts stay. Godot 4.8 still rejects `return` in `fragment()`. The air shader keeps that `return` out. No new per-frame work. The frame stays near 75 FPS.
+
+## The matter converter fires a take beam and a place beam
+
+The flat ribbon is a 3D blue beam built in code. Take pulses travel from the aimed voxel toward the muzzle. Place pulses travel from the muzzle toward the place cell. One place plays the place beam for 0.25 seconds. Holding place keeps that beam looping. Place stays instant. Place cooldown is 0.05 seconds. The beam still starts at the live muzzle. The face outline stays. Beam pose stays on the player physics tick. No second aim ray. The frame stays near 75 FPS.
+
+## A faint red lamp lights the helmet interior
+
+The upper-right `HelmetLight` stays. A second lamp sits at the camera inside the helmet. It stays on, very faint red, short range, and lights only the helmet interior meshes. It does not light terrain or the world outside the visor. It does not drain suit energy. The lamp mount stays on the player. No new per-frame work. The frame stays near 75 FPS.
+
+## A confirmed plan starts with a context summary
+
+Right before a confirmed plan starts building, the executor writes a short context summary: what the plan changes, what is already true, and what must stay untouched. The summary stays with the work so a later compact is less likely to land mid-slice. No new per-frame work. The frame stays near 75 FPS.
+
+## The sunshade sits centered on the visor
+
+The lowered sunshade now seats at 57 degrees, the angle that lands it on the glass. The earlier 58 degree seat left the shade low, with a larger gap at the top of the visor. `VisorShade` is 1 percent larger, so the lowered pane covers the visor rim. The shade still parks up out of the view. `visor_down` and `visor_up` keep the same hand motion. The eleven suit clips stay on the rig. No new per-frame work. The frame stays near 75 FPS.
+
+## The sunshade carries a light gold tint
+
+`VisorShade` is a light gold lens. The gold albedo stays. Alpha is 0.42, metallic is 0.06, and transmission is off, so the pane stays see-through and adds a light warm cast. Both faces stay drawn. The shade still parks up and comes down on `visor_down` and `visor_up`. The eleven suit clips stay on the rig. No new per-frame work. The frame stays near 75 FPS.
+
+## The visor crack panes look through to the world
+
+A new run starts at 50 percent suit integrity, so `CrackLight` is visible. That mesh is a full visor pane just in front of `VisorGlass`. The light and heavy crack panes are now see-through from inside the helmet: alpha blend, no depth write, both faces drawn, and a low pane alpha so the world shows through. The crack normal maps and per-pixel shading stay, so the light crack still reads at 50 percent and the heavy crack still reads below 20 percent. Sun and other lights still catch the glass, shade, and cracks. Crack visibility, leak meshes, and the ring and floor cull stay as they were. Crack material setup stays at load. Crack visibility stays on the player physics tick. No new per-frame work. The frame stays near 75 FPS.
+
+## The helmet ring opens at the visor
+
+`HelmetRing` had two flat cap faces just in front of the eye, left by the visor cut. Those faces sat on the ring and hid `VisorGlass` from inside the helmet. The caps are gone. The helmet frame stays. A look ray from `CameraSocket` now hits `VisorGlass` first. The eleven suit clips stay on the rig. No new per-frame work. The frame stays near 75 FPS.
+
+## The visor looks out, and the helmet follows the mouse
+
+The camera sits at `CameraSocket` and looks out through the visor. `VisorGlass` is see-through from inside the helmet: alpha blend, no depth write, and the imported normal map, roughness, and specular stay so lights still catch the glass. `HelmetRing` and `HelmetFloor` stay as the helmet frame. The black floor no longer fills a downward look from inside. A new run still starts at 50 percent integrity with the light crack. Mouse look stays locked to the view. The helmet mesh follows that look with a short soft lag of about a tenth of a second, then catches up when the mouse stops. Look down stops at 75 degrees. Look up stops at 75 degrees. Pitch nods the helmet from the neck instead of spinning it in place. The helmet lamp still starts off and toggles with F. It leaves the camera and sits on the upper right of the helmet, outside the shell, so the beam does not start inside the helmet. There is no lamp mesh. Energy stays 1.84. The cone stays 42 degrees. Shadows stay off. The voxel viewer stays on the player Head. Sun light energy, lamp energy, lamp cone, and landscape brightness stay. Camera follow runs on the render frame as well as the physics tick, because mouse yaw and pitch arrive between physics frames. Helmet lag, visor state, held props, and the lamp mount stay on the player. The frame does not sample voxels, generate, or rank chunks. The frame stays near 75 FPS.
+
+## The voxel viewer stays on the old eye point
+
+The camera sits on `CameraSocket`, about 0.16 m toward -Z from the old eye. The voxel viewer stayed on the camera, so VoxelTerrain put the viewer in the previous 32 m mesh cell. The +Z start-square meshes then waited on neighbor data that never loaded, and the loading bar stopped near three quarters. The viewer now rides on the player Head, which stays at the old eye point. The camera still looks through the visor. No new per-frame work. The frame stays near 75 FPS.
+
+## The player wears the suit in the world
+
+The first-person body is `suit_with_helmet_rig.glb`. The suit mesh casts the sun and gas-giant shadows. The camera sits at `CameraSocket` and looks through the visor. A placeable hotbar voxel, or an empty hotbar, keeps the matter converter on `ToolSocket.R`. Any other selected carried item uses the hold-item pose and shows that item's finished 3D model on `HandSocket.R`. H toggles the sunshade, which starts up and cuts look-at-sun glare while down. The survival suit keeps id 27 and uses `suit_item.png`. A new run starts at 50 percent suit integrity, so the light visor crack is visible from the start. Below 20 percent the heavy crack shows, the `oxygen_leak` clip and `gas-leak.ogg` loop, and oxygen drains at twice the normal rate. A suit repair kit restores 40 integrity, capped at 100. A new run starts with 3 kits. Nothing crafts it yet. A landing that deals fall damage plays `fall_damage`. Play controls and mouse sensitivity live in `settings/controls.cfg`. E is no longer a bind. Sun light energy and landscape brightness stay. Suit pose, camera follow, held prop, visor, cracks, and the leak stay on the player physics tick. Oxygen drain stays on the survival time tick. The frame stays near 75 FPS.
+
+## Heavy visor crack vents a small oxygen leak
+
+The suit-and-helmet rig has a looping `oxygen_leak` clip. The spray starts on the bash of `CrackHeavy` and follows the Head bone, so walk, jump, hold, and visor clips can keep playing under it. A short white jet leaves the outer pane. A light mist sits on the inner pane so the leak can still be noticed from the helmet camera. The leak meshes stay hidden by default and are marked to show with `CrackHeavy`. `CrackLight` stays dry. The ten earlier suit clips stay on the rig. Game scripts still do not show the crack or play this leak. No new per-frame work. The frame stays near 75 FPS.
+
+## Suit repair kit parts stay on one root
+
+Every mesh on `suit_repair_kit.glb` is parented to `SuitRepairKit`. The lid, handle, latches, bins, rails, feet, and REPAIR KIT mark move with that root. The picture and the model stay in `assets/art/items/rechargers/suit_repair_kit`. The 3D model is stored and is not set up in the game yet. No new per-frame work. The frame stays near 75 FPS.
+
+## The suit repair kit is a red toolbox with a top handle
+
+The suit repair kit picture and model live in `assets/art/items/rechargers/suit_repair_kit`. The picture is `suit_repair_kit_item.png`. The model is `suit_repair_kit.glb`. The kit is a red toolbox with a black lid, lid bins, front latches, side rails, and a top handle. The front reads REPAIR KIT. The 3D model is stored and is not set up in the game yet. No new per-frame work. The frame stays near 75 FPS.
+
+## Finished suit assets keep the rig and the suit picture
+
+The finished suit is `assets/art/equipment/suit/suit_with_helmet_rig.glb`. That rig already carries the helmet, the helmet interior, the sockets, and the suit clips. `suit_item.png` stays as the suit picture. The unrigged `suit.glb` and the standalone `helmet_interior.glb` stay in the temp suit and helmet folders for rebuilds. No new per-frame work. The frame stays near 75 FPS.
 
 ## A new run starts with 3 med kits that restore 40 health
 

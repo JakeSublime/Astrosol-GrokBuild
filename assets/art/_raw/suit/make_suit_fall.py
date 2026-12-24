@@ -245,6 +245,10 @@ def render_checks():
         obj = bpy.data.objects.get(name)
         if obj is not None:
             obj.hide_render = True
+    for obj in bpy.data.objects:
+        if obj.type == "MESH" and obj.name.startswith("Leak"):
+            obj.hide_render = True
+            obj.hide_set(True)
     os.makedirs(CHECK, exist_ok=True)
     if bpy.data.objects.get("FallGround") is None:
         bpy.ops.mesh.primitive_plane_add(size=6.0, location=(0.0, 0.5, -0.86))

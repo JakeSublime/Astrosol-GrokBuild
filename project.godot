@@ -26,6 +26,7 @@ GameEvents="*res://scripts/autoload/game_events.gd"
 VersionLabel="*res://scripts/autoload/version_label.gd"
 SoundBoard="*res://scripts/autoload/sound_board.gd"
 ScreenshotBoard="*res://scripts/autoload/screenshot_board.gd"
+Controls="*res://scripts/autoload/controls.gd"
 
 [display]
 
@@ -182,27 +183,6 @@ place={
 "canceled": false,
 "pressed": false,
 "double_click": false,
-"script": null
-)]
-}
-process_ice={
-"deadzone": 0.5,
-"events": [Object(InputEventKey,
-"resource_local_to_scene": false,
-"resource_name": "",
-"device": -1,
-"window_id": 0,
-"alt_pressed": false,
-"shift_pressed": false,
-"ctrl_pressed": false,
-"meta_pressed": false,
-"pressed": false,
-"keycode": 0,
-"physical_keycode": 69,
-"key_label": 0,
-"unicode": 101,
-"location": 0,
-"echo": false,
 "script": null
 )]
 }
@@ -432,6 +412,27 @@ flashlight={
 "physical_keycode": 70,
 "key_label": 0,
 "unicode": 102,
+"location": 0,
+"echo": false,
+"script": null
+)]
+}
+toggle_sunshade={
+"deadzone": 0.5,
+"events": [Object(InputEventKey,
+"resource_local_to_scene": false,
+"resource_name": "",
+"device": -1,
+"window_id": 0,
+"alt_pressed": false,
+"shift_pressed": false,
+"ctrl_pressed": false,
+"meta_pressed": false,
+"pressed": false,
+"keycode": 0,
+"physical_keycode": 72,
+"key_label": 0,
+"unicode": 104,
 "location": 0,
 "echo": false,
 "script": null
